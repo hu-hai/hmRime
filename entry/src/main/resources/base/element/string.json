@@ -1,0 +1,28 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "hmRime 输入法"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "hmRime"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "hmRime"
+    },
+    {
+      "name": "subtype_pinyin_label",
+      "value": "Rime 拼音"
+    },
+    {
+      "name": "ext_label",
+      "value": "hmRime 输入法"
+    },
+    {
+      "name": "ext_desc",
+      "value": "Rime 引擎驱动的鸿蒙输入法"
+    }
+  ]
+}

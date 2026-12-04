@@ -1,0 +1,11 @@
+{
+  "subtypes": [
+    {
+      "icon": "$media:app_icon",
+      "id": "rime_pinyin",
+      "label": "$string:subtype_pinyin_label",
+      "locale": "zh-CN",
+      "mode": "lower"
+    }
+  ]
+}

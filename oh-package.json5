@@ -1,0 +1,11 @@
+{
+  "modelVersion": "5.0.0",
+  "name": "hmrime",
+  "version": "0.1.0",
+  "description": "HarmonyOS PC Rime input method",
+  "main": "",
+  "author": "hmRime contributors",
+  "license": "BSD-3-Clause",
+  "dependencies": {},
+  "devDependencies": {}
+}

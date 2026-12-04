@@ -1,0 +1,9 @@
+{
+  "name": "entry",
+  "version": "0.1.0",
+  "description": "hmRime input method extension",
+  "main": "",
+  "author": "hmRime contributors",
+  "license": "BSD-3-Clause",
+  "dependencies": {}
+}
