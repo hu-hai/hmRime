@@ -5,5 +5,7 @@
   "main": "",
   "author": "hmRime contributors",
   "license": "BSD-3-Clause",
-  "dependencies": {}
+  "dependencies": {
+    "libhmrime.so": "file:./src/main/cpp/types/libhmrime"
+  }
 }

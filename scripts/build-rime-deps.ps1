@@ -1,10 +1,10 @@
-# 交叉编译 librime 及其依赖（Windows 宿主 → HarmonyOS arm64-v8a）
+﻿# 交叉编译 librime 及其依赖（Windows 宿主 → HarmonyOS arm64-v8a）
 #
 # 前置：D:\ohsdk 目录联接指向 DevEco SDK 的 native 目录（见 docs/交叉编译环境.md）
 # 用法：powershell -ExecutionPolicy Bypass -File scripts\build-rime-deps.ps1
 #
 # 产物：third_party\rime-prebuilt\<arch>\{include,lib}
-$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Continue'
 
 $Root      = Split-Path -Parent $PSScriptRoot
 $Arch      = if ($env:OHOS_ARCH) { $env:OHOS_ARCH } else { 'arm64-v8a' }
@@ -32,7 +32,9 @@ $CommonArgs = @(
     '-DCMAKE_INSTALL_PREFIX=' + $Prefix,
     '-DBUILD_SHARED_LIBS=OFF',
     '-DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=BOTH',
-    '-DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=BOTH'
+    '-DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=BOTH',
+    '-DCMAKE_C_FLAGS=-Wno-error=unused-command-line-argument',
+    '-DCMAKE_CXX_FLAGS=-Wno-error=unused-command-line-argument'
 )
 
 function Step([string]$Name, [scriptblock]$Body) {
@@ -96,6 +98,16 @@ Step 'boost (headers only)' {
     }
     # boost/config 等目录随 boost 一起复制，这里只校验
     if (-not (Test-Path (Join-Path $Prefix 'include\boost\version.hpp'))) { throw 'boost headers missing' }
+    # OHOS(musl) 补丁：声明缺失的 pthread_setcancelstate（见 third_party/patches/0001-*.patch）
+    $rel = 'boost\core\detail\sp_thread_sleep.hpp'
+    foreach ($base in @($boostDir, (Join-Path $Prefix 'include'))) {
+        $f = Join-Path $base $rel
+        if (Test-Path $f) {
+            $c = [System.IO.File]::ReadAllText($f)
+            $c2 = $c.Replace('#if defined(BOOST_HAS_PTHREADS) && !defined(__ANDROID__)', '#if defined(BOOST_HAS_PTHREADS) && !defined(__ANDROID__) && !defined(__OHOS__)')
+            if ($c2 -ne $c) { [System.IO.File]::WriteAllText($f, $c2, (New-Object System.Text.UTF8Encoding($false))) }
+        }
+    }
 }
 
 # ---------------------------------------------------------------- 1. yaml-cpp
@@ -136,7 +148,16 @@ Step 'opencc' {
         '-DENABLE_GTEST=OFF'
     )
     BuildAndLog 'opencc' $build @('libopencc')
-    Publish (FindArtifact $build 'opencc') @((Join-Path $Src 'OpenCC-ver.1.1.9\src'))
+    $art = FindArtifact $build 'opencc'
+    if (-not $art) { throw 'opencc artifact not found' }
+    Copy-Item $art -Destination (Join-Path $Prefix 'lib') -Force
+    # OpenCC 的公共头文件要落到 include/opencc/ 下（源码 include "opencc/Config.hpp"）
+    $ocInc = Join-Path $Prefix 'include\opencc'
+    New-Item -ItemType Directory -Force -Path $ocInc | Out-Null
+    Get-ChildItem (Join-Path $Src 'OpenCC-ver.1.1.9\src') -File |
+        Where-Object { $_.Extension -in '.h', '.hpp' -and $_.Name -notlike '*Test*' } |
+        ForEach-Object { Copy-Item $_.FullName -Destination $ocInc -Force }
+    Write-Host ('published {0}' -f $art.Name)
 }
 
 # ---------------------------------------------------------------- 5. librime
@@ -152,6 +173,8 @@ Step 'librime' {
         '-DENABLE_TIMESTAMP=OFF',
         '-DBUILD_MERGED_PLUGINS=ON',
         "-DBOOST_ROOT=$(Join-Path $Prefix 'include')",
+        "-DBoost_INCLUDE_DIR=$(Join-Path $Prefix 'include')",
+        "-DYamlCpp_NEW_API=$(Join-Path $Prefix 'include')",
         "-DYamlCpp_INCLUDE_PATH=$(Join-Path $Prefix 'include')",
         "-DYamlCpp_LIBRARY=$(Join-Path $Prefix 'lib\libyaml-cpp.a')",
         "-DLevelDb_INCLUDE_PATH=$(Join-Path $Prefix 'include')",
@@ -160,14 +183,21 @@ Step 'librime' {
         "-DMarisa_LIBRARY=$(Join-Path $Prefix 'lib\libmarisa.a')",
         "-DOpencc_INCLUDE_PATH=$(Join-Path $Prefix 'include')",
         "-DOpencc_LIBRARY=$(Join-Path $Prefix 'lib\libopencc.a')",
-        "-DCMAKE_CXX_FLAGS=-isystem $(Join-Path $Prefix 'include')"
+        "-DCMAKE_CXX_FLAGS=-Wno-error=unused-command-line-argument -isystem $(Join-Path $Prefix 'include')"
     )
-    BuildAndLog 'librime' $build @('rime')
+    BuildAndLog 'librime' $build @('librime.a')
     $art = Get-ChildItem -Path $build -Recurse -File -Include 'librime*.a' -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $art) {
         $art = Get-ChildItem -Path $build -Recurse -File -Include 'lib*.a' -ErrorAction SilentlyContinue | Select-Object -First 1
     }
-    Publish $art @((Join-Path $Src 'librime-1.17.0\src'), (Join-Path $Src 'librime-1.17.0\include'))
+    if (-not $art) { throw 'librime artifact not found' }
+    Copy-Item $art -Destination (Join-Path $Prefix 'lib') -Force
+    # 只发布公共头：include\ 下的目录树 + src\ 顶层的 rime_api*.h（避免把 .cc/.rc 也拷进去）
+    $librimeSrc = Join-Path $Src 'librime-1.17.0'
+    Copy-Item (Join-Path $librimeSrc 'include\*') -Destination (Join-Path $Prefix 'include') -Recurse -Force
+    Get-ChildItem (Join-Path $librimeSrc 'src') -File -Filter '*.h' |
+        ForEach-Object { Copy-Item $_.FullName -Destination (Join-Path $Prefix 'include') -Force }
+    Write-Host ('published {0}' -f $art.Name)
 }
 
 Write-Host ""

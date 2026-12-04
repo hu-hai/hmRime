@@ -26,3 +26,4 @@ third_party/spike/build/
 third_party/rimelib/build/
 third_party/rimelib/.xmake/
 .xmake/
+third_party/rime-prebuilt/
