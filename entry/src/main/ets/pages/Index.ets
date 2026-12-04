@@ -25,6 +25,7 @@ const TAG = 'HmRime/Index';
 @Component
 struct Index {
   @State log: string = '点击「1 初始化」开始';
+  @State inputText: string = ''
   private sharedDir: string = '';
   private userDir: string = '';
 
@@ -169,6 +170,21 @@ struct Index {
           this.append(`clear=${clearComposition()}`);
         })
       }
+
+      TextInput({ text: this.inputText, placeholder: '在这里敲 ni / nihao 试试输入法' })
+        .id('probeInput')
+        .width('100%')
+        .height(48)
+        .fontSize(16)
+        .backgroundColor('#FFFFFF')
+        .borderRadius(6)
+        .border({ width: 1, color: '#DDDDDD' })
+        .onChange((v: string) => {
+          this.inputText = v;
+        })
+        .onAppear(() => {
+          focusControl.requestFocus('probeInput');
+        })
 
       Scroll() {
         Text(this.log)

@@ -1,8 +1,19 @@
-import { inputMethodEngine, InputMethodExtensionAbility } from '@kit.IMEKit';
+/**
+ * 输入法扩展：把物理键盘事件转给 librime，并把结果写回宿主编辑框。
+ *
+ * 按键约定（真机 API 24 实测）：
+ * - `on('keyEvent')` 拿到的 multimodal KeyEvent 才有 unicodeChar / ctrlKey / altKey / shiftKey；
+ *   `keyDown` / `keyUp` 的 KeyEvent 只有 { keyCode, keyAction }，只做兜底日志。
+ * - 返回 true 表示输入法消费，宿主不会再收到这个键。
+ */
+import { inputMethodEngine } from '@kit.IMEKit';
+import { InputMethodExtensionAbility } from '@kit.IMEKit';
 import type { KeyEvent as InputKeyEvent } from '@ohos.multimodalInput.keyEvent';
-import { Want } from '@kit.AbilityKit';
-import { hilog } from '@kit.PerformanceAnalysisKit';
+import { Action } from '@ohos.multimodalInput.keyEvent';
 import { display } from '@kit.ArkUI';
+import { hilog } from '@kit.PerformanceAnalysisKit';
+import { Want } from '@kit.AbilityKit';
+import { RimeEngine, initPanelState, panelStorage, XK_BACKSPACE, XK_RETURN, XK_ESCAPE } from '../common/RimeEngine';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/Ext';
@@ -10,18 +21,14 @@ const TAG = 'HmRime/Ext';
 const PANEL_WIDTH = 560;
 const PANEL_HEIGHT = 64;
 
-/**
- * 最小输入法扩展骨架（M0 PoC-A）。
- *
- * 实测（HarmonyOS 6.1.1 / API 24 SDK）：
- * - keyDown/keyUp 的 KeyEvent 只有 { keyCode, keyAction }；
- * - 带 unicodeChar / ctrlKey / altKey / shiftKey 的是 on('keyEvent') 的 multimodalInput KeyEvent；
- * - createPanel 只有 Promise 形态，PanelInfo/PanelType/PanelFlag 用 inputMethodEngine 自己的定义；
- * - cursorContextChange 挂在 KeyboardDelegate 上。
- */
+/** @ohos.multimodalInput.keyCode 常用值 */
+const KEYCODE_DEL = 2055;
+const KEYCODE_FORWARD_DEL = 2071;
+const KEYCODE_ENTER = 2054;
+const KEYCODE_ESCAPE = 2070;
+const KEYCODE_SPACE = 2050;
+
 export default class InputMethodExtAbility extends InputMethodExtensionAbility {
-  private imeAbility: inputMethodEngine.InputMethodAbility | undefined = undefined;
-  private keyDelegate: inputMethodEngine.KeyboardDelegate | undefined = undefined;
   private client: inputMethodEngine.InputClient | undefined = undefined;
   private controller: inputMethodEngine.KeyboardController | undefined = undefined;
   private panel: inputMethodEngine.Panel | undefined = undefined;
@@ -29,65 +36,156 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
 
   onCreate(want: Want): void {
     hilog.info(DOMAIN, TAG, 'onCreate');
+    initPanelState();
 
     const ime = inputMethodEngine.getInputMethodAbility();
     const kb = inputMethodEngine.getKeyboardDelegate();
-    this.imeAbility = ime;
-    this.keyDelegate = kb;
 
     ime.on('inputStart',
       (kbController: inputMethodEngine.KeyboardController, textClient: inputMethodEngine.InputClient) => {
         this.controller = kbController;
         this.client = textClient;
         hilog.info(DOMAIN, TAG, 'inputStart');
-        try {
-          const attr = textClient.getEditorAttributeSync();
-          hilog.info(DOMAIN, TAG, 'editor attribute: %{public}s', JSON.stringify(attr));
-        } catch (e) {
-          hilog.error(DOMAIN, TAG, 'getEditorAttribute failed');
-        }
+        RimeEngine.setCommitSink((text: string) => {
+          this.insertAndClear(text);
+        });
+        RimeEngine.ensureReady(this.context)
+          .then((ok: boolean) => {
+            hilog.info(DOMAIN, TAG, 'engine ready=%{public}s', String(ok));
+            RimeEngine.publish();
+          })
+          .catch((err: Error) => {
+            hilog.error(DOMAIN, TAG, 'ensureReady failed: %{public}s', err.message);
+          });
         this.showPanel();
       });
 
     ime.on('inputStop', () => {
       hilog.info(DOMAIN, TAG, 'inputStop');
+      RimeEngine.clear();
       this.client = undefined;
       this.hidePanel();
     });
 
     kb.on('keyDown', (event: inputMethodEngine.KeyEvent) => {
-      hilog.info(DOMAIN, TAG, 'keyDown code=%{public}d action=%{public}d', event.keyCode, event.keyAction);
       return false;
     });
 
     kb.on('keyUp', (event: inputMethodEngine.KeyEvent) => {
-      hilog.info(DOMAIN, TAG, 'keyUp code=%{public}d action=%{public}d', event.keyCode, event.keyAction);
       return false;
     });
 
     kb.on('keyEvent', (event: InputKeyEvent) => {
-      hilog.info(DOMAIN, TAG, 'keyEvent raw=%{public}s', JSON.stringify(event));
-      return false;
+      return this.handleKeyEvent(event);
     });
 
     kb.on('cursorContextChange', (x: number, y: number, height: number) => {
-      hilog.info(DOMAIN, TAG, 'cursorContext x=%{public}d y=%{public}d h=%{public}d', x, y, height);
       this.movePanel(x, y);
     });
   }
+
+  // ---------------------------------------------------------------- 按键
+
+  private handleKeyEvent(event: InputKeyEvent): boolean {
+    hilog.info(DOMAIN, TAG, 'ev action=%{public}d uni=%{public}d code=%{public}d ctrl=%{public}s alt=%{public}s',
+      event.action, event.unicodeChar, event.key.code, String(event.ctrlKey), String(event.altKey));
+    // 按下与抬起各来一次，只处理按下，否则字符会重复、退格会删两次
+    if (event.action !== Action.DOWN) {
+      return false;
+    }
+    if (!RimeEngine.isReady()) {
+      return false;
+    }
+    if (event.ctrlKey || event.altKey) {
+      return false;
+    }
+
+    const sym: number = this.toKeysym(event);
+    if (sym < 0) {
+      return false;
+    }
+
+    const consumed: boolean = RimeEngine.key(sym, 0);
+    this.syncEditor(consumed);
+    return consumed;
+  }
+
+  /** multimodal KeyEvent → X11 keysym；无法映射返回 -1 */
+  private toKeysym(event: InputKeyEvent): number {
+    if (event.unicodeChar !== undefined && event.unicodeChar > 0) {
+      return event.unicodeChar;
+    }
+    const code: number = event.key.code;
+    if (code === KEYCODE_DEL || code === KEYCODE_FORWARD_DEL) {
+      return XK_BACKSPACE;
+    }
+    if (code === KEYCODE_ENTER) {
+      return XK_RETURN;
+    }
+    if (code === KEYCODE_ESCAPE) {
+      return XK_ESCAPE;
+    }
+    if (code === KEYCODE_SPACE) {
+      return 0x20;
+    }
+    return -1;
+  }
+
+  /** 上屏文本写入宿主编辑框 */
+  private insertAndClear(text: string): void {
+    const client = this.client;
+    if (client === undefined) {
+      return;
+    }
+    try {
+      client.insertText(text);
+      client.finishTextPreview();
+    } catch (e) {
+      hilog.error(DOMAIN, TAG, 'insertText failed: %{public}s', (e as Error).message);
+    }
+  }
+
+  /**
+   * 把组合态回显到编辑框：用预上屏（setPreviewText）显示拼音，
+   * 部分编辑框不支持预上屏（12800011），此时降级为只更新候选窗。
+   */
+  private syncEditor(consumed: boolean): void {
+    // 预上屏（setPreviewText）的 range 语义是“被替换的文本范围”，
+    // 传 {0,0} 会把文本插到行首、导致光标跳走与内容错乱；MVP 先不预上屏，
+    // 组合态只在候选窗里显示拼音。
+    const ctx = RimeEngine.context();
+    if (consumed) {
+      hilog.info(DOMAIN, TAG, 'preedit="%{public}s" cands=%{public}d',
+        ctx.preedit, ctx.candidates.length);
+    }
+  }
+
+  // ---------------------------------------------------------------- 面板
 
   private async createPanelOnce(): Promise<void> {
     if (this.panelReady) {
       return;
     }
-    const info: inputMethodEngine.PanelInfo = {
+    // 优先浮动面板（能跟着光标走）；部分设备/模式只允许固定面板，失败则回退。
+    let panel: inputMethodEngine.Panel | undefined = undefined;
+    const floating: inputMethodEngine.PanelInfo = {
       type: inputMethodEngine.PanelType.SOFT_KEYBOARD,
-      flag: inputMethodEngine.PanelFlag.FLG_FIXED
+      flag: inputMethodEngine.PanelFlag.FLG_FLOATING
     };
-    const panel: inputMethodEngine.Panel =
-      await inputMethodEngine.getInputMethodAbility().createPanel(this.context, info);
+    try {
+      panel = await inputMethodEngine.getInputMethodAbility().createPanel(this.context, floating);
+      hilog.info(DOMAIN, TAG, 'floating panel created');
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'floating panel rejected: %{public}s', (e as Error).message);
+      const fixed: inputMethodEngine.PanelInfo = {
+        type: inputMethodEngine.PanelType.SOFT_KEYBOARD,
+        flag: inputMethodEngine.PanelFlag.FLG_FIXED
+      };
+      panel = await inputMethodEngine.getInputMethodAbility().createPanel(this.context, fixed);
+      hilog.info(DOMAIN, TAG, 'fixed panel created');
+    }
     this.panel = panel;
-    await panel.setUiContent('inputmethod/pages/Panel');
+    await panel.setUiContent('inputmethod/pages/Panel', panelStorage);
     let width = PANEL_WIDTH;
     const height = PANEL_HEIGHT;
     try {
@@ -138,10 +236,10 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
 
   onDestroy(): void {
     hilog.info(DOMAIN, TAG, 'onDestroy');
-    this.keyDelegate?.off('keyDown');
-    this.keyDelegate?.off('keyUp');
-    this.keyDelegate?.off('keyEvent');
-    this.keyDelegate?.off('cursorContextChange');
+    inputMethodEngine.getKeyboardDelegate().off('keyDown');
+    inputMethodEngine.getKeyboardDelegate().off('keyUp');
+    inputMethodEngine.getKeyboardDelegate().off('keyEvent');
+    inputMethodEngine.getKeyboardDelegate().off('cursorContextChange');
     this.client = undefined;
     this.controller = undefined;
     this.panel = undefined;

@@ -1,31 +1,55 @@
 /**
- * 候选窗面板（PoC 阶段：静态假数据）。
- * Task 8 接入 Rime 后改为从 LocalStorage 读取真实 preedit / candidates。
+ * 候选窗面板：从 LocalStorage（由扩展通过 setUiContent 传入）读 preedit / 候选，点击选词。
  */
+import { hilog } from '@kit.PerformanceAnalysisKit';
+import { RimeEngine, KEY_PREEDIT, KEY_CANDIDATES, KEY_HIGHLIGHTED } from '../../common/RimeEngine';
+
+const DOMAIN = 0x0A21;
+const TAG = 'HmRime/Panel';
+
 @Entry
 @Component
 struct CandidatePanel {
-  @State candidates: string[] = ['你好', '你', '拟好', '尼', '泥'];
-  @State preedit: string = 'nihao';
+  @LocalStorageLink(KEY_PREEDIT) preedit: string = '';
+  @LocalStorageLink(KEY_CANDIDATES) candRaw: string = '[]';
+  @LocalStorageLink(KEY_HIGHLIGHTED) highlighted: number = 0;
+
+  private candidates(): string[] {
+    if (this.candRaw.length === 0) {
+      return [];
+    }
+    try {
+      return JSON.parse(this.candRaw) as string[];
+    } catch (e) {
+      hilog.error(DOMAIN, TAG, 'parse candidates failed');
+      return [];
+    }
+  }
+
+  private pick(idx: number): void {
+    hilog.info(DOMAIN, TAG, 'pick %{public}d', idx);
+    RimeEngine.selectFromPanel(idx);
+  }
 
   build() {
-    Column({ space: 4 }) {
-      Row({ space: 12 }) {
-        ForEach(this.candidates, (text: string, idx: number) => {
-          Row({ space: 4 }) {
-            Text(`${idx + 1}`).fontSize(10).fontColor('#888888')
-            Text(text).fontSize(18).fontColor('#222222')
+    Column({ space: 2 }) {
+      Row({ space: 10 }) {
+        ForEach(this.candidates(), (text: string, idx: number) => {
+          Row({ space: 3 }) {
+            Text(`${idx + 1}`).fontSize(9).fontColor('#9AA0A6')
+            Text(text).fontSize(17).fontColor('#202124')
           }
           .padding({ left: 6, right: 6, top: 2, bottom: 2 })
           .borderRadius(4)
-          .backgroundColor(idx === 0 ? '#E8F0FE' : Color.Transparent)
-        }, (text: string) => text)
+          .backgroundColor(idx === this.highlighted ? '#E8F0FE' : Color.Transparent)
+          .onClick(() => this.pick(idx))
+        }, (text: string, idx: number) => `${idx}-${text}`)
       }
       .width('100%')
       .justifyContent(FlexAlign.Start)
 
       if (this.preedit.length > 0) {
-        Text(this.preedit).fontSize(11).fontColor('#999999').width('100%')
+        Text(this.preedit).fontSize(10).fontColor('#9AA0A6').width('100%')
       }
     }
     .width('100%')
@@ -35,6 +59,5 @@ struct CandidatePanel {
     .justifyContent(FlexAlign.Center)
     .backgroundColor('#FFFFFF')
     .borderRadius(8)
-    .border({ width: 1, color: '#DDDDDD' })
   }
 }

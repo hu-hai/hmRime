@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Rime 数据准备：把 rawfile 里的方案数据铺到应用沙箱，供 librime 直接读文件路径。
  *
  * librime 只认真实文件路径（RimeTraits.shared_data_dir / user_data_dir），
@@ -47,7 +47,7 @@ function ensureDir(path: string): void {
 /**
  * 返回 sharedDataDir；重复调用时仅在缺失文件或版本变化时重新拷贝。
  */
-export function prepareRimeData(context: common.UIAbilityContext): string {
+export function prepareRimeData(context: common.Context): string {
   const sharedDir = `${context.filesDir}/rime-shared`;
   const stamp = `${sharedDir}/.data-version`;
   ensureDir(sharedDir);
@@ -99,4 +99,10 @@ export function prepareRimeData(context: common.UIAbilityContext): string {
   }
 
   return sharedDir;
+}
+/** 用户数据目录（可写）：librime 放 user dict、编译产物与日志 */
+export function prepareUserData(context: common.Context): string {
+  const userDir = `${context.filesDir}/rime-user`;
+  ensureDir(userDir);
+  return userDir;
 }
