@@ -1,4 +1,4 @@
-# 一键构建 → 安装 → 启用输入法扩展（需要先在 DevEco 里生成过签名配置）
+﻿# 一键构建 → 安装 → 启用输入法扩展（需要先在 DevEco 里生成过签名配置）
 param(
   [string]$Target = "",
   [string]$Bundle = "org.hmrime.ime"

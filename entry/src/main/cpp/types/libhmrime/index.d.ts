@@ -47,3 +47,6 @@ export const selectCandidate: (index: number) => boolean;
 export const clearComposition: () => boolean;
 /** 最近一次错误描述 */
 export const lastError: () => string;
+export const getOption: (name: string) => boolean;
+
+export const openccProbe: (configPath: string) => string;

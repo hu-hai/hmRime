@@ -160,6 +160,29 @@ Step 'opencc' {
     Write-Host ('published {0}' -f $art.Name)
 }
 
+# ---------------------------------------------------------------- 4b. glog（仅 ENABLE_LOGGING=ON 时需要）
+Step 'glog' {
+    $glog = Join-Path $Src 'glog-0.7.1'
+    if (-not (Test-Path $glog)) {
+        $zip = Join-Path (Join-Path $Root '.tmp') 'glog.tar.gz'
+        curl.exe -L --retry 3 -o $zip 'https://codeload.github.com/google/glog/tar.gz/refs/tags/v0.7.1'
+        & 'C:\Windows\System32\tar.exe' xf $zip -C $Src
+    }
+    $build = Configure 'glog' $glog @(
+        '-DBUILD_SHARED_LIBS=OFF',
+        '-DWITH_GFLAGS=OFF',
+        '-DWITH_GTEST=OFF',
+        '-DBUILD_TESTING=OFF',
+        '-DWITH_SYMBOLIZE=OFF',
+        '-DWITH_UNWIND=OFF'
+    )
+    BuildAndLog 'glog' $build @()
+    $inc = Join-Path $Prefix 'include\glog'
+    New-Item -ItemType Directory -Force $inc | Out-Null
+    Copy-Item (Join-Path $glog 'src\glog\*.h') $inc -Force
+    Copy-Item (Join-Path $build 'glog\export.h') $inc -Force
+    Publish (FindArtifact $build 'glog')
+}
 # ---------------------------------------------------------------- 5. librime
 Step 'librime' {
     $build = Configure 'librime' (Join-Path $Src 'librime-1.17.0') @(
@@ -168,12 +191,15 @@ Step 'librime' {
         '-DBUILD_TEST=OFF',
         '-DBUILD_DATA=OFF',
         '-DBUILD_SAMPLE=OFF',
-        '-DENABLE_LOGGING=OFF',
+        '-DENABLE_LOGGING=ON',
         '-DENABLE_THREADING=ON',
         '-DENABLE_TIMESTAMP=OFF',
         '-DBUILD_MERGED_PLUGINS=ON',
         "-DBOOST_ROOT=$(Join-Path $Prefix 'include')",
         "-DBoost_INCLUDE_DIR=$(Join-Path $Prefix 'include')",
+        '-DGlog_STATIC=ON',
+        "-DGlog_INCLUDE_PATH=$(Join-Path $Prefix 'include')",
+        "-DGlog_LIBRARY=$(Join-Path $Prefix 'lib\libglog.a')",
         "-DYamlCpp_NEW_API=$(Join-Path $Prefix 'include')",
         "-DYamlCpp_INCLUDE_PATH=$(Join-Path $Prefix 'include')",
         "-DYamlCpp_LIBRARY=$(Join-Path $Prefix 'lib\libyaml-cpp.a')",

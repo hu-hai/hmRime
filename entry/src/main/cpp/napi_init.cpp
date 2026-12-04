@@ -12,6 +12,9 @@
 
 #include "napi/native_api.h"
 #include "rime_api.h"
+#include <opencc/Config.hpp>
+#include <opencc/Converter.hpp>
+#include <opencc/Exception.hpp>
 
 namespace {
 
@@ -20,6 +23,12 @@ RimeApi* g_api = nullptr;
 RimeSessionId g_session = 0;
 bool g_ready = false;
 std::string g_last_error;
+
+// 初始化参数必须留到部署完成后复用：librime 的 start_maintenance 会 finalize 引擎，
+// 部署结束后重新 initialize 时若不带 shared/user/log 目录，会退回到默认路径导致“方案未加载”。
+std::string g_shared_dir;
+std::string g_user_dir;
+std::string g_log_dir;
 
 RimeApi* Api() {
   if (g_api == nullptr) {
@@ -133,6 +142,17 @@ bool EnsureReady() {
   return true;
 }
 
+// 统一的 traits 构造：所有 initialize 调用都必须走这里，避免路径丢失。
+void FillTraits(RimeTraits* traits) {
+  traits->shared_data_dir = g_shared_dir.c_str();
+  traits->user_data_dir = g_user_dir.c_str();
+  traits->log_dir = g_log_dir.empty() ? nullptr : g_log_dir.c_str();
+  traits->distribution_name = "HmRime";
+  traits->distribution_code_name = "hmrime";
+  traits->distribution_version = "0.1.0";
+  traits->app_name = "rime.hmrime";
+  traits->min_log_level = 0;
+}
 // ---------------------------------------------------------------- initEngine
 
 napi_value InitEngine(napi_env env, napi_callback_info info) {
@@ -166,16 +186,14 @@ napi_value InitEngine(napi_env env, napi_callback_info info) {
     g_session = 0;
   }
 
-  RIME_STRUCT(RimeTraits, traits);
-  traits.shared_data_dir = shared_dir.c_str();
-  traits.user_data_dir = user_dir.c_str();
-  traits.log_dir = log_dir.empty() ? nullptr : log_dir.c_str();
-  traits.distribution_name = "HmRime";
-  traits.distribution_code_name = "hmrime";
-  traits.distribution_version = "0.1.0";
-  traits.app_name = "rime.hmrime";
-  traits.min_log_level = 2;
+  g_shared_dir = shared_dir;
+  g_user_dir = user_dir;
+  g_log_dir = log_dir;
 
+  RIME_STRUCT(RimeTraits, traits);
+  FillTraits(&traits);
+
+  api->setup(&traits);
   api->initialize(&traits);
   g_session = api->create_session();
   g_ready = g_session != 0;
@@ -204,14 +222,11 @@ void DeployExecute(napi_env /*env*/, void* data) {
     return;
   }
   api->join_maintenance_thread();
-  // 部署完成后必须重新 initialize，才会加载新编译的方案
+  // 部署完成后必须重新 initialize，才会加载新编译的方案；traits 必须与原初始化一致
   api->finalize();
   RIME_STRUCT(RimeTraits, traits);
-  traits.distribution_name = "HmRime";
-  traits.distribution_code_name = "hmrime";
-  traits.distribution_version = "0.1.0";
-  traits.app_name = "rime.hmrime";
-  traits.min_log_level = 2;
+  FillTraits(&traits);
+  api->setup(&traits);
   api->initialize(&traits);
   g_session = api->create_session();
   g_ready = g_session != 0;
@@ -244,6 +259,31 @@ napi_value DeployEngine(napi_env env, napi_callback_info /*info*/) {
   napi_create_async_work(env, nullptr, resource_name, DeployExecute, DeployComplete, ctx, &ctx->work);
   napi_queue_async_work(env, ctx->work);
   return promise;
+}
+
+// ---------------------------------------------------------------- getOption
+
+napi_value GetOption(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value args[1] = {nullptr};
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+
+  std::string name;
+  if (argc < 1 || TypeOf(env, args[0]) != napi_string) {
+    napi_throw_type_error(env, nullptr, "getOption(name) requires a string");
+    return nullptr;
+  }
+  size_t len = 0;
+  napi_get_value_string_utf8(env, args[0], nullptr, 0, &len);
+  std::vector<char> buf(len + 1, '\0');
+  napi_get_value_string_utf8(env, args[0], buf.data(), buf.size(), &len);
+  name.assign(buf.data(), len);
+
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (!EnsureReady()) {
+    return MakeBool(env, false);
+  }
+  return MakeBool(env, Api()->get_option(g_session, name.c_str()) != 0);
 }
 
 // ---------------------------------------------------------------- processKey
@@ -336,6 +376,39 @@ napi_value NativePing(napi_env env, napi_callback_info /*info*/) {
   return MakeString(env, "pong");
 }
 
+// 诊断用：直接调用 opencc 加载指定配置并转换「擬」，返回结果或异常文本。
+napi_value OpenccProbe(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value args[1] = {nullptr};
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+  size_t len = 0;
+  napi_get_value_string_utf8(env, args[0], nullptr, 0, &len);
+  std::string path(len, '\0');
+  napi_get_value_string_utf8(env, args[0], &path[0], len + 1, &len);
+  opencc::ConverterPtr converter;
+  try {
+    opencc::Config config;
+    converter = config.NewFromFile(path);
+  } catch (const opencc::Exception& e) {
+    return MakeString(env, (std::string("load opencc-exception: ") + e.what()).c_str());
+  } catch (const std::exception& e) {
+    return MakeString(env, (std::string("load std-exception: ") + e.what()).c_str());
+  } catch (...) {
+    return MakeString(env, "load non-std exception");
+  }
+  if (converter == nullptr) {
+    return MakeString(env, "converter is null");
+  }
+  try {
+    const std::string out = converter->Convert("擬");
+    return MakeString(env, ("ok: " + out).c_str());
+  } catch (const std::exception& e) {
+    return MakeString(env, (std::string("convert std-exception: ") + e.what()).c_str());
+  } catch (...) {
+    return MakeString(env, "convert non-std exception");
+  }
+}
+
 napi_value RimeVersion(napi_env env, napi_callback_info /*info*/) {
   RimeApi* api = Api();
   if (api == nullptr || api->get_version == nullptr) {
@@ -354,10 +427,12 @@ napi_value LastError(napi_env env, napi_callback_info /*info*/) {
 static napi_value Init(napi_env env, napi_value exports) {
   napi_property_descriptor desc[] = {
     {"nativePing", nullptr, NativePing, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"openccProbe", nullptr, OpenccProbe, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"rimeVersion", nullptr, RimeVersion, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"initEngine", nullptr, InitEngine, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"deployEngine", nullptr, DeployEngine, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"processKey", nullptr, ProcessKey, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"getOption", nullptr, GetOption, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"getContext", nullptr, GetContext, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"getCommit", nullptr, GetCommit, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"selectCandidate", nullptr, SelectCandidate, nullptr, nullptr, nullptr, napi_default, nullptr},

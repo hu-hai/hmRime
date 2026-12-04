@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Rime 数据准备：把 rawfile 里的方案数据铺到应用沙箱，供 librime 直接读文件路径。
  *
  * librime 只认真实文件路径（RimeTraits.shared_data_dir / user_data_dir），
@@ -20,11 +20,19 @@ const RIME_FILES: string[] = [
   'punctuation.yaml',
   'symbols.yaml',
   'luna_pinyin.schema.yaml',
-  'luna_pinyin.dict.yaml'
+  'luna_pinyin.dict.yaml',
+  'pinyin.yaml',
+  'essay.txt',
+  'opencc/t2s.json',
+  'opencc/s2t.json',
+  'opencc/CJK_Compatibility_Ideographs.ocd2',
+  'opencc/TSPhrases.ocd2',
+  'opencc/TSCharactersExt.ocd2',
+  'opencc/TSCharacters.ocd2'
 ];
 
 /** 数据版本；方案数据更新后 +1 可触发重新铺盘 */
-const DATA_VERSION = '1';
+const DATA_VERSION = '7';
 
 function ensureDir(path: string): void {
   try {
@@ -59,6 +67,10 @@ export function prepareRimeData(context: common.UIAbilityContext): string {
   const rm = context.resourceManager;
   for (const name of RIME_FILES) {
     const target = `${sharedDir}/${name}`;
+    const slash = name.lastIndexOf('/');
+    if (slash > 0) {
+      ensureDir(`${sharedDir}/${name.substring(0, slash)}`);
+    }
     try {
       const content = rm.getRawFileContentSync(`rime/${name}`);
       const file = fs.openSync(target, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
@@ -74,5 +86,17 @@ export function prepareRimeData(context: common.UIAbilityContext): string {
   const file = fs.openSync(stamp, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
   fs.writeSync(file.fd, DATA_VERSION);
   fs.closeSync(file);
+
+  // 方案数据变了就必须作废已编译产物，否则 librime 会继续用旧 table/prism（候选顺序、简繁都还是旧的）。
+  const userBuild = `${context.filesDir}/rime-user/build`;
+  try {
+    if (fs.accessSync(userBuild)) {
+      fs.rmdirSync(userBuild);
+      hilog.info(DOMAIN, TAG, 'invalidated build dir %{public}s', userBuild);
+    }
+  } catch (e) {
+    hilog.warn(DOMAIN, TAG, 'invalidate build dir failed: %{public}s', (e as BusinessError).message);
+  }
+
   return sharedDir;
 }

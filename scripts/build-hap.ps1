@@ -1,4 +1,4 @@
-# 构建 HAP（Windows / DevEco 自带工具链）
+﻿# 构建 HAP（Windows / DevEco 自带工具链）
 # 用法: powershell -ExecutionPolicy Bypass -File scripts\build-hap.ps1 [-Task assembleHap]
 param(
     [string]$Task = 'assembleHap',

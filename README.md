@@ -1,7 +1,7 @@
 # hmRime —— 鸿蒙 PC 版 Rime 输入法移植
 
 把 [rime/librime](https://github.com/rime/librime)（C++17 输入法引擎，BSD-3-Clause）移植到 **HarmonyOS PC（设备形态 `2in1`）**，做成一个可安装、可启用的第三方输入法。
-
+> 当前状态：**M0 可行性验证已通过（真机跑通引擎链路）**；M1 起进入实现。引擎侧实机结果见 [docs/M0-验证报告.md](docs/M0-验证报告.md)。
 > 当前状态：**需求分析与任务拆解（评审稿）**。按约定，本阶段不写实现代码。
 
 ## 一句话结论
@@ -40,17 +40,15 @@ InputMethodExtensionAbility（独立进程/沙箱）
 
 ## 下一步
 
-1. **装工具链**（M0 Task 0，需人工）：DevEco Studio + HarmonyOS SDK（API 20+，含 NDK/Full SDK）+ 连接 2in1 真机 + 调试签名。本机当前没有 hdc/DevEco/ohpm/xmake。
-2. 按 [M0 实施计划](docs/superpowers/plans/2026-12-04-m0-poc.md) 执行 Task 1–9：先跑 PoC-A（纯 ArkTS 骨架 → 键事件 → 候选窗 → 预上屏矩阵），再跑 PoC-B（librime 交叉编译 → NAPI → 端到端）。
-3. 产出 `docs/Go-NoGo-报告.md`，据实测回写需求文档并决定是否进入 M1。
+1. **（已完成）** 工具链与真机：DevEco Studio + HarmonyOS SDK 6.1.1(24) + NDK、2in1 真机 `172.28.117.52:40299`、调试签名均已就绪。
+2. **（已完成）** M0 Task 1–8：可编译 HAP → librime arm64 静态库 → NAPI 链入 → 真机部署 → 候选与简繁转换全链路通过。
+3. **（下一步）** M1：把 NAPI 打磨成完整引擎接口（会话/选项/分页/用户词典落盘），并接上输入法扩展的 `inputStart`/物理键盘事件。
 
-## 许可
+## 里程碑进度
 
-本项目代码以 **BSD-3-Clause** 开源（见 [LICENSE](LICENSE)），与 librime 一致；第三方依赖与输入方案许可见需求分析 §12 §15。
-
-## 参考
-
-- [rime/librime](https://github.com/rime/librime) · [librime xmake 包（含 harmony）](https://packages.xmake.io/packages/librime/)
-- [OpenHarmony SIG 移植版 + OHOS 交叉编译脚本](https://gitcode.com/ohos_port/applications_inputmethod)
-- [实现一个输入法应用（OpenHarmony 文档）](https://gitee.com/openharmony/docs/blob/master/zh-cn/application-dev/inputmethod/inputmethod-application-guide.md) · [KikaInput 样例](https://gitcode.com/openharmony/applications_app_samples/tree/master/code/Solutions/InputMethod/KikaInput)
-- 既有鸿蒙 Rime 移植：[曦码鸿蒙版（ximeharmony）](https://ime.ximei.me/harmony/install) · [水杉输入法 msime](https://github.com/metasequoiaime/msime) · [简学输入法（鸿蒙 PC）](https://gitcode.com/Harmony_DEV/jianxue-ime)
+| 里程碑 | 状态 | 说明 |
+| --- | --- | --- |
+| M0 可行性验证 | **通过** | 真机 `ni` → 你/拟/尼/泥/呢，简体转换与词频排序正确 |
+| M1 引擎与数据 | 待开始 | NAPI 接口、线程模型、部署流水线、日志与降级 |
+| M2 输入闭环 | 待开始 | 键盘映射、消费/透传、组合态、上屏、候选窗 |
+| M3–M5 | 待开始 | 设置与数据管理、稳定性/性能、发布 |
