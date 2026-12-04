@@ -12,6 +12,7 @@ import {
 import { util } from '@kit.ArkTS';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
+import { prepareRimeData } from '../common/EngineData';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 
@@ -27,9 +28,13 @@ struct Index {
 
   aboutToAppear(): void {
     const context = getContext(this) as common.UIAbilityContext;
-    this.sharedDir = `${context.filesDir}/rime-shared`;
+    try {
+      this.sharedDir = prepareRimeData(context);
+    } catch (e) {
+      this.log = `数据铺盘失败: ${(e as BusinessError).message}`;
+      return;
+    }
     this.userDir = `${context.filesDir}/rime-user`;
-    this.ensureDir(this.sharedDir);
     this.ensureDir(this.userDir);
     this.log = `NAPI=${nativePing()}  librime=${rimeVersion()}\nshared=${this.sharedDir}`;
   }
@@ -84,9 +89,10 @@ struct Index {
           this.append(`processKey n=${consumedN} i=${consumedI}`);
           this.append(`context=${getContext()}`);
         })
-        Button('4 上屏').onClick(() => {
+        Button('4 空格上屏').onClick(() => {
+          const consumed: boolean = processKey(32, 0); // space
           const text: string = getCommit();
-          this.append(`commit="${text}"`);
+          this.append(`space= commit="${text}"`);
         })
         Button('清空').onClick(() => {
           this.append(`clear=${clearComposition()}`);
