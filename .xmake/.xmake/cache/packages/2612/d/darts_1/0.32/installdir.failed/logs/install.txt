@@ -1,1 +1,0 @@
-runv(D:\09code\hmRime\tools\xmake\xmake.exe f --yes -y -c --plat=windows --arch=x64 --mode=release --kind=static --builddir=build_d930f648) failed(-1)

@@ -25,3 +25,4 @@ third_party/build/
 third_party/spike/build/
 third_party/rimelib/build/
 third_party/rimelib/.xmake/
+.xmake/

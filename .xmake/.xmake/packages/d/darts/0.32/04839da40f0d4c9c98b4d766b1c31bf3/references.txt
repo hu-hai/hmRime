@@ -1,3 +1,0 @@
-{
-    ["D:\\09code\\hmRime\\third_party\\rimelib"] = "261204"
-}
