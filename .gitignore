@@ -1,0 +1,23 @@
+# HarmonyOS / hvigor
+build/
+.hvigor/
+.cxx/
+oh_modules/
+local.properties
+*.hap
+*.hsp
+*.app
+
+# 签名与本地配置
+signing/
+signing.local.json5
+*.p12
+*.cer
+*.p7b
+
+# 预编译原生库（由 scripts/build-librime.sh 生成，不入库）
+third_party/rime-prebuilt/
+
+# 日志与临时文件
+*.log
+keylog-*.txt

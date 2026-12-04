@@ -12,9 +12,10 @@
 
 | 文档 | 内容 |
 | --- | --- |
-| [docs/需求分析.md](docs/需求分析.md) | 背景、平台约束、场景、范围、FR/NFR、架构决策 D1–D8、风险登记、验收标准、开放问题 |
+| [docs/需求分析.md](docs/需求分析.md) | 背景、平台约束、场景、范围、FR/NFR、架构决策 D1–D8、风险登记、验收标准、开源策略、开放问题 |
 | [docs/任务拆解.md](docs/任务拆解.md) | M0–M5 里程碑、逐任务 WBS（产出/依赖/估时/验证）、环境清单、测试计划、排期与 DoD |
 | [docs/superpowers/specs/2026-12-04-harmonyos-pc-rime-ime-design.md](docs/superpowers/specs/2026-12-04-harmonyos-pc-rime-ime-design.md) | 设计说明与 ADR 记录 |
+| [docs/superpowers/plans/2026-12-04-m0-poc.md](docs/superpowers/plans/2026-12-04-m0-poc.md) | **M0 实施计划**：9 个任务、逐步骤命令与代码，可直接照做 |
 
 ## 技术路线（概览）
 
@@ -32,14 +33,20 @@ InputMethodExtensionAbility（独立进程/沙箱）
 
 | 范围 | 人日 | 双人并行 |
 | --- | --- | --- |
-| MVP（M0–M2，能打字） | 41.5 | 约 5–6 周 |
-| V1.0（M0–M5，可发布） | 72 | 约 12 周（含缓冲） |
+| MVP（M0–M2，能打字） | 44.5 | 约 6–7 周 |
+| V1.0（M0–M5，可发布） | 75 | 约 13 周（含缓冲） |
+
+已确认：内测侧载（不上架）、仅朙月拼音简体、仅物理键盘、**开源（BSD-3-Clause）**、lua 插件默认关闭但提供 `ENABLE_LUA_PLUGIN` 可选编译。
 
 ## 下一步
 
-1. 确认 [需求分析 §14](docs/需求分析.md#14-开放问题需产品技术负责人确认) 的 Q1–Q7（交付目标、首版范围、软键盘、lua 插件、设备基线、人力、开源）。
-2. 确认后进入 M0：先做 T0.2（IME 骨架）与 T0.4（librime 交叉编译）两个 PoC，用真机数据验证 R1/R2/R3/R5。
-3. 若 M0 出现 No-Go，按决策表落的兜底方案（固定候选条 / 编码条降级 / CMake 通道）调整后再进入实现。
+1. **装工具链**（M0 Task 0，需人工）：DevEco Studio + HarmonyOS SDK（API 20+，含 NDK/Full SDK）+ 连接 2in1 真机 + 调试签名。本机当前没有 hdc/DevEco/ohpm/xmake。
+2. 按 [M0 实施计划](docs/superpowers/plans/2026-12-04-m0-poc.md) 执行 Task 1–9：先跑 PoC-A（纯 ArkTS 骨架 → 键事件 → 候选窗 → 预上屏矩阵），再跑 PoC-B（librime 交叉编译 → NAPI → 端到端）。
+3. 产出 `docs/Go-NoGo-报告.md`，据实测回写需求文档并决定是否进入 M1。
+
+## 许可
+
+本项目代码以 **BSD-3-Clause** 开源（见 [LICENSE](LICENSE)），与 librime 一致；第三方依赖与输入方案许可见需求分析 §12 §15。
 
 ## 参考
 
