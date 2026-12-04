@@ -1,4 +1,4 @@
-# HarmonyOS / hvigor
+﻿# HarmonyOS / hvigor
 build/
 .hvigor/
 .cxx/
@@ -8,16 +8,20 @@ local.properties
 *.hsp
 *.app
 
-# 签名与本地配置
-signing/
+# 绛惧悕涓庢湰鍦伴厤缃?signing/
 signing.local.json5
 *.p12
 *.cer
 *.p7b
 
-# 预编译原生库（由 scripts/build-librime.sh 生成，不入库）
-third_party/rime-prebuilt/
+# 棰勭紪璇戝師鐢熷簱锛堢敱 scripts/build-librime.sh 鐢熸垚锛屼笉鍏ュ簱锛?third_party/rime-prebuilt/
 
-# 日志与临时文件
-*.log
+# 鏃ュ織涓庝复鏃舵枃浠?*.log
 keylog-*.txt
+.tmp/
+tools/xmake/
+third_party/src/
+third_party/build/
+third_party/spike/build/
+third_party/rimelib/build/
+third_party/rimelib/.xmake/

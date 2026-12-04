@@ -1,0 +1,41 @@
+{
+    ["hdk_arch_arm64-v8a_plat_harmony"] = {
+        plat = "harmony",
+        sysroot = [[D:\ohsdk\sysroot]],
+        sdkdir = [[D:\ohsdk]],
+        __checked = true,
+        __global = true,
+        arch = "arm64-v8a",
+        bindir = [[D:\ohsdk\llvm\bin]]
+    },
+    ["tool_target_probe_harmony_arm64-v8a_cxx"] = {
+        program = [[D:\ohsdk\llvm\bin\clang++]],
+        toolchain_info = {
+            arch = "arm64-v8a",
+            plat = "harmony",
+            cachekey = "hdk_arch_arm64-v8a_plat_harmony",
+            name = "hdk"
+        },
+        toolname = "clangxx"
+    },
+    ["tool_target_probe_harmony_arm64-v8a_ar"] = {
+        program = [[D:\ohsdk\llvm\bin\llvm-ar]],
+        toolchain_info = {
+            arch = "arm64-v8a",
+            plat = "harmony",
+            cachekey = "hdk_arch_arm64-v8a_plat_harmony",
+            name = "hdk"
+        },
+        toolname = "llvm_ar"
+    },
+    ["tool_target_probe_harmony_arm64-v8a_cc"] = {
+        program = [[D:\ohsdk\llvm\bin\clang]],
+        toolchain_info = {
+            arch = "arm64-v8a",
+            plat = "harmony",
+            cachekey = "hdk_arch_arm64-v8a_plat_harmony",
+            name = "hdk"
+        },
+        toolname = "clang"
+    }
+}

@@ -1,0 +1,12 @@
+{
+    mtimes = {
+        ["xmake.lua"] = 1796377363.74958
+    },
+    options = {
+        toolchain = "hdk",
+        plat = "harmony",
+        sdk = [[D:\ohsdk]],
+        arch = "arm64-v8a"
+    },
+    recheck = false
+}

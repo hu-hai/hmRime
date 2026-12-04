@@ -1,0 +1,18 @@
+{
+    cmdlines = {
+        [[xmake f -p harmony -a arm64-v8a "--sdk=D:\\Program Files\\Huawei\\DevEco Studio\\sdk\\default\\openharmony\\native" -y]],
+        "xmake -v",
+        [[xmake f -p harmony -a arm64-v8a "--sdk=D:\\Program Files\\Huawei\\DevEco Studio\\sdk\\default\\openharmony\\native" -y -v]],
+        [[xmake f -p harmony -a arm64-v8a "--sdk=D:\\Program Files\\Huawei\\DevEco Studio\\sdk\\default\\openharmony" -y -v]],
+        "xmake f -p harmony -a arm64-v8a --toolchain=hdk -y -vD",
+        "xmake -v",
+        [[xmake f -p harmony -a arm64-v8a --toolchain=hdk "--sdk=D:\\Program Files\\Huawei\\DevEco Studio\\sdk\\default\\openharmony\\native" -y]],
+        "xmake -v",
+        "xmake build",
+        "xmake build",
+        [[xmake lua D:\09code\hmRime\tools\xmake\modules\private\utils\statistics.lua]],
+        [[xmake lua D:\09code\hmRime\tools\xmake\actions\build\cleaner.lua]],
+        [[xmake f -p harmony -a arm64-v8a --toolchain=hdk --sdk=D:\ohsdk -y]],
+        "xmake build"
+    }
+}
