@@ -15,7 +15,7 @@ import { hilog, hidebug } from '@kit.PerformanceAnalysisKit';
 import { Want } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { prepareUserData } from '../common/EngineData';
-import { loadSettings } from '../common/Settings';
+import { loadSettings, subscribeSettings } from '../common/Settings';
 import {
   RimeEngine, initPanelState, panelStorage,
   XK_BACKSPACE, XK_RETURN, XK_ESCAPE, XK_LEFT, XK_UP, XK_RIGHT, XK_DOWN, XK_PRIOR, XK_NEXT
@@ -85,6 +85,12 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   onCreate(want: Want): void {
     hilog.info(DOMAIN, TAG, 'onCreate');
     initPanelState();
+    // 设置页在另一个进程，跨进程只能靠公共事件传过来；收到后立刻刷新候选与尺寸
+    subscribeSettings((next) => {
+      hilog.info(DOMAIN, TAG, 'settings event applied limit=%{public}d size=%{public}d dark=%{public}s',
+        next.candidateLimit, next.fontSize, next.darkMode);
+      RimeEngine.publish();
+    });
     RimeEngine.setResizeSink((w: number) => {
       this.applyPanelWidth(w);
     });
