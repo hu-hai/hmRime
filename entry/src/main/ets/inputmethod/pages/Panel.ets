@@ -17,7 +17,7 @@ import {
   KEY_SIMPLIFIED, KEY_PUNCT, KEY_PAGE, KEY_LAST_PAGE, KEY_ERROR
 } from '../../common/RimeEngine';
 import {
-  currentSettings, settingsVersion, saveSettings, RimeSettings, DARK_LIGHT, DARK_DARK
+  currentSettings, settingsVersion, saveSettings, RimeSettings, DARK_AUTO, DARK_LIGHT, DARK_DARK
 } from '../../common/Settings';
 import { common } from '@kit.AbilityKit';
 
@@ -51,6 +51,8 @@ struct CandidatePanel {
   private timer: number = -1;
   private tick: number = 0;
   private reportedWidth: number = 0;
+
+  @State view: string = 'input';
 
   aboutToAppear(): void {
     this.pull();
@@ -199,8 +201,8 @@ struct CandidatePanel {
     if (!hasContent && this.errorText.length === 0) {
       return;
     }
-    let sum: number = 4 * CHIP_W;
-    let children: number = 3;
+    let sum: number = 5 * CHIP_W;
+    let children: number = 4;
 
     if (this.preedit.length > 0) {
       // preedit Row（内部 space 2）+ Divider（1vp）
@@ -273,6 +275,47 @@ struct CandidatePanel {
     this.pull();
   }
 
+  /** 打开/关闭设置视图：面板临时长高，离开时收回候选条高度 */
+  private toggleView(): void {
+    if (this.view === 'settings') {
+      this.view = 'input';
+      RimeEngine.requestPanelHeight(64);
+      this.reportWidth();
+    } else {
+      this.view = 'settings';
+      RimeEngine.requestPanelHeight(196);
+    }
+    hilog.info(DOMAIN, TAG, 'view=%{public}s', this.view);
+  }
+
+  private applySettings(next: RimeSettings): void {
+    const ctx: common.Context = getContext(this) as common.Context;
+    const ok: boolean = saveSettings(ctx, next);
+    hilog.info(DOMAIN, TAG, 'save settings limit=%{public}d font=%{public}d dark=%{public}s ok=%{public}s',
+      next.candidateLimit, next.fontSize, next.darkMode, String(ok));
+    this.candLimit = next.candidateLimit;
+    this.fontSize = next.fontSize;
+    if (next.darkMode !== this.darkMode) {
+      this.darkMode = next.darkMode;
+      this.applyDarkMode();
+    }
+    this.reportWidth();
+  }
+
+  private stepLimit(delta: number): void {
+    const next: number = Math.max(3, Math.min(9, this.candLimit + delta));
+    this.applySettings({ candidateLimit: next, fontSize: this.fontSize, darkMode: this.darkMode, showComment: false });
+  }
+
+  private stepFont(delta: number): void {
+    const next: number = Math.max(12, Math.min(24, this.fontSize + delta));
+    this.applySettings({ candidateLimit: this.candLimit, fontSize: next, darkMode: this.darkMode, showComment: false });
+  }
+
+  private setDarkMode(mode: string): void {
+    this.applySettings({ candidateLimit: this.candLimit, fontSize: this.fontSize, darkMode: mode, showComment: false });
+  }
+
   private goPage(prev: boolean): void {
     if (prev) {
       RimeEngine.pagePrev();
@@ -309,6 +352,123 @@ struct CandidatePanel {
   }
 
   build() {
+    Column() {
+      if (this.view === 'settings') {
+        this.settingsView()
+      } else {
+        this.candidateView()
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(this.bgColor())
+    .borderRadius(8)
+  }
+
+  @Builder
+  settingsView() {
+    Column({ space: 10 }) {
+      Row() {
+        Text('面板设置').fontSize(12).fontColor(this.mainColor()).layoutWeight(1)
+        Text('✕')
+          .fontSize(13)
+          .fontColor(this.hintColor())
+          .width(24)
+          .height(CHIP_H)
+          .textAlign(TextAlign.Center)
+          .onClick(() => this.toggleView())
+      }
+      .width('100%')
+
+      Row({ space: 6 }) {
+        Text('候选数').fontSize(12).fontColor(this.hintColor()).width(64)
+        Text('−')
+          .fontSize(15)
+          .fontColor(this.mainColor())
+          .width(24)
+          .height(CHIP_H)
+          .textAlign(TextAlign.Center)
+          .backgroundColor(this.dark ? '#3C4043' : '#F1F3F4')
+          .borderRadius(4)
+          .onClick(() => this.stepLimit(-2))
+        Text(`${this.candLimit}`)
+          .fontSize(13)
+          .fontColor(this.mainColor())
+          .width(26)
+          .textAlign(TextAlign.Center)
+        Text('＋')
+          .fontSize(15)
+          .fontColor(this.mainColor())
+          .width(24)
+          .height(CHIP_H)
+          .textAlign(TextAlign.Center)
+          .backgroundColor(this.dark ? '#3C4043' : '#F1F3F4')
+          .borderRadius(4)
+          .onClick(() => this.stepLimit(2))
+      }
+      .width('100%')
+
+      Row({ space: 6 }) {
+        Text('字号').fontSize(12).fontColor(this.hintColor()).width(64)
+        Text('−')
+          .fontSize(15)
+          .fontColor(this.mainColor())
+          .width(24)
+          .height(CHIP_H)
+          .textAlign(TextAlign.Center)
+          .backgroundColor(this.dark ? '#3C4043' : '#F1F3F4')
+          .borderRadius(4)
+          .onClick(() => this.stepFont(-1))
+        Text(`${this.fontSize}`)
+          .fontSize(13)
+          .fontColor(this.mainColor())
+          .width(26)
+          .textAlign(TextAlign.Center)
+        Text('＋')
+          .fontSize(15)
+          .fontColor(this.mainColor())
+          .width(24)
+          .height(CHIP_H)
+          .textAlign(TextAlign.Center)
+          .backgroundColor(this.dark ? '#3C4043' : '#F1F3F4')
+          .borderRadius(4)
+          .onClick(() => this.stepFont(1))
+      }
+      .width('100%')
+
+      Row({ space: 6 }) {
+        Text('外观').fontSize(12).fontColor(this.hintColor()).width(64)
+        this.modeChip('跟随系统', DARK_AUTO)
+        this.modeChip('浅色', DARK_LIGHT)
+        this.modeChip('深色', DARK_DARK)
+      }
+      .width('100%')
+
+      Text('皮肤（weasel 风格）后续接入 Rime 外观配置')
+        .fontSize(10)
+        .fontColor(this.hintColor())
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  modeChip(label: string, mode: string) {
+    Text(label)
+      .fontSize(11)
+      .fontColor(this.darkMode === mode ? Color.White : this.mainColor())
+      .backgroundColor(this.darkMode === mode ? this.accentColor() : (this.dark ? '#3C4043' : '#F1F3F4'))
+      .borderRadius(4)
+      .height(CHIP_H)
+      .padding({ left: 8, right: 8 })
+      .textAlign(TextAlign.Center)
+      .onClick(() => this.setDarkMode(mode))
+  }
+
+  @Builder
+  candidateView() {
     Row({ space: GAP }) {
       // 中/英：蓝=中文，灰=英文（Shift 轻按切换）
       Text(this.ascii ? '英' : '中')
@@ -337,6 +497,13 @@ struct CandidatePanel {
         .backgroundColor(this.dark ? '#3C4043' : '#F1F3F4')
         .borderRadius(4).width(CHIP_W).height(CHIP_H).textAlign(TextAlign.Center)
         .onClick(() => this.cycleLimit())
+
+      // 设置：打开面板内置设置页（同一进程，改完立即生效）
+      Text('⚙')
+        .fontSize(12).fontColor(this.mainColor())
+        .backgroundColor(this.dark ? '#3C4043' : '#F1F3F4')
+        .borderRadius(4).width(CHIP_W).height(CHIP_H).textAlign(TextAlign.Center)
+        .onClick(() => this.toggleView())
 
       if (this.errorText.length > 0) {
         Text(this.errorText)
@@ -416,7 +583,6 @@ struct CandidatePanel {
     .height('100%')
     .padding({ left: 10, right: 10 })
     .alignItems(VerticalAlign.Center)
-    .backgroundColor(this.bgColor())
-    .borderRadius(8)
+    .backgroundColor(Color.Transparent)
   }
 }

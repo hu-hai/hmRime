@@ -74,6 +74,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   private editorChain: Promise<void> = Promise.resolve();
   /** 面板当前宽度（vp），由面板按内容上报（A 阶段：宽度自适应） */
   private panelVpWidth: number = 320;
+  private panelVpHeight: number = PANEL_HEIGHT;
   /** Ctrl/Alt 组合键：keyEvent 通道能拿到修饰键，keyDown 拿不到，用它桥接 */
   private ctrlSuppressSym: number = -1;
   private ctrlSuppressUntil: number = 0;
@@ -93,6 +94,9 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     });
     RimeEngine.setResizeSink((w: number) => {
       this.applyPanelWidth(w);
+    });
+    RimeEngine.setHeightSink((h: number) => {
+      this.applyPanelHeight(h);
     });
     RimeEngine.setRetrySink(() => {
       RimeEngine.retry(this.context);
@@ -500,7 +504,12 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     if (panel === undefined) {
       return;
     }
-    const clamped: number = Math.max(200, Math.min(vpWidth, PANEL_WIDTH));
+    // 面板宽度上限不再写死：候选多的时候（page_size=9）内容会超过 560vp，
+    // 硬夹到 560 会把最右侧的翻页/候选裁掉。改成「屏幕宽度 - 两侧留白」。
+    const d0 = display.getDefaultDisplaySync();
+    const density0: number = d0.densityPixels > 0 ? d0.densityPixels : 1;
+    const maxVp: number = Math.max(200, Math.floor(d0.width / density0) - 24);
+    const clamped: number = Math.max(200, Math.min(vpWidth, maxVp));
     if (Math.abs(clamped - this.panelVpWidth) < 2) {
       return;
     }
@@ -509,7 +518,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       const d = display.getDefaultDisplaySync();
       const density: number = d.densityPixels > 0 ? d.densityPixels : 1;
       const w: number = Math.round(Math.min(clamped * density, d.width));
-      const h: number = Math.round(PANEL_HEIGHT * density);
+      const h: number = Math.round(this.panelVpHeight * density);
       panel.resize(w, h)
         .then(() => {
           hilog.info(DOMAIN, TAG, 'panel resized %{public}dx%{public}d vp=%{public}d', w, h, clamped);
@@ -522,6 +531,33 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
         });
     } catch (e) {
       hilog.error(DOMAIN, TAG, 'applyPanelWidth failed');
+    }
+  }
+
+  private applyPanelHeight(vpHeight: number): void {
+    const panel = this.panel;
+    if (panel === undefined) {
+      return;
+    }
+    const clamped: number = Math.max(56, Math.min(vpHeight, 360));
+    this.panelVpHeight = clamped;
+    try {
+      const d = display.getDefaultDisplaySync();
+      const density: number = d.densityPixels > 0 ? d.densityPixels : 1;
+      const w: number = Math.round(Math.min(this.panelVpWidth * density, d.width));
+      const h: number = Math.round(clamped * density);
+      panel.resize(w, h)
+        .then(() => {
+          hilog.info(DOMAIN, TAG, 'panel height -> vp=%{public}d px=%{public}d', clamped, h);
+          if (this.panelVisible) {
+            this.placePanel();
+          }
+        })
+        .catch((err: Error) => {
+          hilog.error(DOMAIN, TAG, 'panel height failed: %{public}s', err.message);
+        });
+    } catch (e) {
+      hilog.error(DOMAIN, TAG, 'applyPanelHeight failed');
     }
   }
 

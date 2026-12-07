@@ -100,6 +100,8 @@ class RimeEngineImpl {
   private initializing: Promise<boolean> | undefined = undefined;
   private commitSink: ((text: string) => void) | undefined = undefined;
   private resizeSink: ((vpWidth: number) => void) | undefined = undefined;
+  private heightSink: ((vpHeight: number) => void) | undefined = undefined;
+  private lastRequestedHeight: number = 0;
   private lastRequestedWidth: number = 0;
   /** 最近一次失败原因，面板据此显示兜底文案 */
   private errorText: string = '';
@@ -581,6 +583,22 @@ class RimeEngineImpl {
     const sink = this.resizeSink;
     if (sink !== undefined) {
       sink(vpWidth);
+    }
+  }
+
+  /** 面板把想要的高度（vp）报给扩展：设置视图比候选条高 */
+  setHeightSink(sink: (vpHeight: number) => void): void {
+    this.heightSink = sink;
+  }
+
+  requestPanelHeight(vpHeight: number): void {
+    if (Math.abs(vpHeight - this.lastRequestedHeight) < 4) {
+      return;
+    }
+    this.lastRequestedHeight = vpHeight;
+    const sink = this.heightSink;
+    if (sink !== undefined) {
+      sink(vpHeight);
     }
   }
 
