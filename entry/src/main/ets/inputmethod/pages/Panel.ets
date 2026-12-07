@@ -6,7 +6,7 @@
  * 与扩展写的是同一个实例，所以这里改为定时读 panelStorage 并写进 @State。
  */
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { RimeEngine, panelStorage, KEY_PREEDIT, KEY_CANDIDATES, KEY_HIGHLIGHTED, KEY_CURSOR }
+import { RimeEngine, panelStorage, KEY_PREEDIT, KEY_CANDIDATES, KEY_HIGHLIGHTED, KEY_CURSOR, KEY_ASCII }
   from '../../common/RimeEngine';
 
 const DOMAIN = 0x0A21;
@@ -20,6 +20,7 @@ struct CandidatePanel {
   @State candRaw: string = '[]';
   @State highlighted: number = 0;
   @State cursor: number = 0;
+  @State ascii: boolean = false;
   private timer: number = -1;
 
   aboutToAppear(): void {
@@ -41,13 +42,16 @@ struct CandidatePanel {
     const c: string = panelStorage.get<string>(KEY_CANDIDATES) ?? '[]';
     const h: number = panelStorage.get<number>(KEY_HIGHLIGHTED) ?? 0;
     const cur: number = panelStorage.get<number>(KEY_CURSOR) ?? 0;
-    if (p === this.preedit && c === this.candRaw && h === this.highlighted && cur === this.cursor) {
+    const asc: boolean = panelStorage.get<boolean>(KEY_ASCII) ?? false;
+    if (p === this.preedit && c === this.candRaw && h === this.highlighted && cur === this.cursor
+      && asc === this.ascii) {
       return;
     }
     this.preedit = p;
     this.candRaw = c;
     this.highlighted = h;
     this.cursor = cur;
+    this.ascii = asc;
     hilog.info(DOMAIN, TAG, 'state preedit="%{public}s" cands=%{public}d hl=%{public}d cur=%{public}d',
       p, c.length, h, cur);
   }
@@ -82,6 +86,15 @@ struct CandidatePanel {
 
   build() {
     Row({ space: 10 }) {
+      // 中/英状态：蓝色=中文，灰色=英文（Shift 轻按切换）
+      Text(this.ascii ? '英' : '中')
+        .fontSize(11)
+        .fontColor(Color.White)
+        .backgroundColor(this.ascii ? '#9AA0A6' : '#1A73E8')
+        .borderRadius(4)
+        .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+        .textAlign(TextAlign.Center)
+
       if (this.preedit.length > 0) {
         Text(this.preeditWithCaret())
           .fontSize(17)

@@ -286,6 +286,41 @@ napi_value GetOption(napi_env env, napi_callback_info info) {
   return MakeBool(env, Api()->get_option(g_session, name.c_str()) != 0);
 }
 
+// ---------------------------------------------------------------- setOption
+
+napi_value SetOption(napi_env env, napi_callback_info info) {
+  size_t argc = 2;
+  napi_value args[2] = {nullptr, nullptr};
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+
+  if (argc < 2 || TypeOf(env, args[0]) != napi_string) {
+    napi_throw_type_error(env, nullptr, "setOption(name, value) requires a string and a boolean");
+    return nullptr;
+  }
+  size_t len = 0;
+  napi_get_value_string_utf8(env, args[0], nullptr, 0, &len);
+  std::vector<char> buf(len + 1, '\0');
+  napi_get_value_string_utf8(env, args[0], buf.data(), buf.size(), &len);
+  std::string name(buf.data(), len);
+
+  bool value = false;
+  napi_valuetype vt = TypeOf(env, args[1]);
+  if (vt == napi_boolean) {
+    napi_get_value_bool(env, args[1], &value);
+  } else if (vt == napi_number) {
+    int32_t num = 0;
+    napi_get_value_int32(env, args[1], &num);
+    value = num != 0;
+  }
+
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (!EnsureReady()) {
+    return MakeBool(env, false);
+  }
+  Api()->set_option(g_session, name.c_str(), value ? 1 : 0);
+  return MakeBool(env, true);
+}
+
 // ---------------------------------------------------------------- processKey
 
 napi_value ProcessKey(napi_env env, napi_callback_info info) {
@@ -433,6 +468,7 @@ static napi_value Init(napi_env env, napi_value exports) {
     {"deployEngine", nullptr, DeployEngine, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"processKey", nullptr, ProcessKey, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"getOption", nullptr, GetOption, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"setOption", nullptr, SetOption, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"getContext", nullptr, GetContext, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"getCommit", nullptr, GetCommit, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"selectCandidate", nullptr, SelectCandidate, nullptr, nullptr, nullptr, napi_default, nullptr},

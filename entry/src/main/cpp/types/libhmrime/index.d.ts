@@ -1,4 +1,4 @@
-/**
+﻿/**
  * hmRime native 模块（librime 静态链接）的 ArkTS 类型声明。
  * 与 entry/src/main/cpp/napi_init.cpp 的注册表保持一致。
  */
@@ -48,5 +48,7 @@ export const clearComposition: () => boolean;
 /** 最近一次错误描述 */
 export const lastError: () => string;
 export const getOption: (name: string) => boolean;
+/** 设置引擎选项（如 ascii_mode / simplification）；返回是否成功 */
+export const setOption: (name: string, value: boolean) => boolean;
 
 export const openccProbe: (configPath: string) => string;

@@ -1,4 +1,4 @@
-﻿/**
+/**
  * librime 会话封装（进程内单例）。
  *
  * 设计要点：
@@ -11,7 +11,7 @@ import { common } from '@kit.AbilityKit';
 import { prepareRimeData, prepareUserData } from './EngineData';
 import {
   initEngine, deployEngine, processKey, getContext, getCommit,
-  selectCandidate, clearComposition, lastError, getOption
+  selectCandidate, clearComposition, lastError, getOption, setOption
 } from 'libhmrime.so';
 import type { RimeContext, EngineOptions } from 'libhmrime.so';
 
@@ -34,6 +34,7 @@ export const KEY_PREEDIT = 'rimePreedit';
 export const KEY_CANDIDATES = 'rimeCandidates';
 export const KEY_HIGHLIGHTED = 'rimeHighlighted';
 export const KEY_CURSOR = 'rimeCursor';
+export const KEY_ASCII = 'rimeAscii';
 
 /**
  * 面板窗口独立的 LocalStorage。
@@ -45,13 +46,15 @@ interface PanelState {
   rimeCandidates: string;
   rimeHighlighted: number;
   rimeCursor: number;
+  rimeAscii: boolean;
 }
 
 const INITIAL_PANEL_STATE: PanelState = {
   rimePreedit: '',
   rimeCandidates: '[]',
   rimeHighlighted: 0,
-  rimeCursor: 0
+  rimeCursor: 0,
+  rimeAscii: false
 };
 
 export const panelStorage: LocalStorage = new LocalStorage(INITIAL_PANEL_STATE);
@@ -62,6 +65,7 @@ export function initPanelState(): void {
   panelStorage.setOrCreate<string>(KEY_CANDIDATES, '[]');
   panelStorage.setOrCreate<number>(KEY_HIGHLIGHTED, 0);
   panelStorage.setOrCreate<number>(KEY_CURSOR, 0);
+  panelStorage.setOrCreate<boolean>(KEY_ASCII, false);
 }
 
 class RimeEngineImpl {
@@ -193,6 +197,22 @@ class RimeEngineImpl {
   }
 
   /** 把 preedit / 候选广播给面板页 */
+  /** 中英切换：librime 的 ascii_mode */
+  toggleAscii(): boolean {
+    if (!this.ready) {
+      return false;
+    }
+    const next: boolean = !getOption('ascii_mode');
+    setOption('ascii_mode', next);
+    hilog.info(DOMAIN, TAG, 'ascii_mode=%{public}s', String(next));
+    this.publish();
+    return next;
+  }
+
+  isAscii(): boolean {
+    return this.ready ? getOption('ascii_mode') : false;
+  }
+
   publish(): void {
     const ctx: RimeContext = this.context();
     const texts: string[] = [];
@@ -204,6 +224,7 @@ class RimeEngineImpl {
     panelStorage.setOrCreate<string>(KEY_CANDIDATES, JSON.stringify(texts));
     panelStorage.setOrCreate<number>(KEY_HIGHLIGHTED, ctx.highlighted);
     panelStorage.setOrCreate<number>(KEY_CURSOR, ctx.cursor);
+    panelStorage.setOrCreate<boolean>(KEY_ASCII, this.isAscii());
   }
 }
 

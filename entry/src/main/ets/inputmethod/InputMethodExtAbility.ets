@@ -36,6 +36,8 @@ const KEYCODE_DPAD_LEFT = 2014;
 const KEYCODE_DPAD_RIGHT = 2015;
 const KEYCODE_PAGE_UP = 2068;
 const KEYCODE_PAGE_DOWN = 2069;
+const KEYCODE_SHIFT_LEFT = 2047;
+const KEYCODE_SHIFT_RIGHT = 2048;
 
 export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   private client: inputMethodEngine.InputClient | undefined = undefined;
@@ -47,6 +49,9 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   private caretX: number = 0;
   private caretY: number = 0;
   private caretH: number = 0;
+  /** Shift 单独按一下 = 中英切换 */
+  private shiftDownAt: number = 0;
+  private otherKeyDuringShift: boolean = false;
   private recentKeys: Map<number, number> = new Map();
   private recentResult: Map<number, boolean> = new Map();
   /** 已写进宿主编辑框的预上屏字符数（0 表示没有预上屏） */
@@ -92,8 +97,14 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     });
 
     kb.on('keyDown', (event: inputMethodEngine.KeyEvent) => {
+      const code: number = event.keyCode;
+      if (code === KEYCODE_SHIFT_LEFT || code === KEYCODE_SHIFT_RIGHT) {
+        this.shiftDownAt = Date.now();
+        this.otherKeyDuringShift = false;
+        return false;
+      }
       // 空格/回车/退格/ESC 不走 keyEvent 通道（真机实测），这里补一条通路。
-      const sym: number = this.keyCodeToSym(event.keyCode);
+      const sym: number = this.keyCodeToSym(code);
       if (sym < 0) {
         return false;
       }
@@ -101,6 +112,16 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     });
 
     kb.on('keyUp', (event: inputMethodEngine.KeyEvent) => {
+      const code: number = event.keyCode;
+      if (code === KEYCODE_SHIFT_LEFT || code === KEYCODE_SHIFT_RIGHT) {
+        // 只按了 Shift、期间没按别的键 → 切换中英
+        if (this.shiftDownAt > 0 && !this.otherKeyDuringShift) {
+          const ascii: boolean = RimeEngine.toggleAscii();
+          hilog.info(DOMAIN, TAG, 'shift tapped, ascii_mode=%{public}s', String(ascii));
+        }
+        this.shiftDownAt = 0;
+        return false;
+      }
       return false;
     });
 
@@ -142,6 +163,9 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
    * 同一 keysym 在 20ms 内只处理一次，避免重复上字。
    */
   private processSymbol(sym: number): boolean {
+    if (this.shiftDownAt > 0) {
+      this.otherKeyDuringShift = true;
+    }
     if (!RimeEngine.isReady()) {
       return false;
     }
