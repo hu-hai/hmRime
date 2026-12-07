@@ -17,8 +17,9 @@ import {
   KEY_SIMPLIFIED, KEY_PUNCT, KEY_PAGE, KEY_LAST_PAGE, KEY_ERROR
 } from '../../common/RimeEngine';
 import {
-  currentSettings, settingsVersion, RimeSettings, DARK_LIGHT, DARK_DARK
+  currentSettings, settingsVersion, saveSettings, RimeSettings, DARK_LIGHT, DARK_DARK
 } from '../../common/Settings';
+import { common } from '@kit.AbilityKit';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/Panel';
@@ -198,7 +199,7 @@ struct CandidatePanel {
     if (!hasContent && this.errorText.length === 0) {
       return;
     }
-    let sum: number = 3 * CHIP_W;
+    let sum: number = 4 * CHIP_W;
     let children: number = 3;
 
     if (this.preedit.length > 0) {
@@ -251,6 +252,24 @@ struct CandidatePanel {
 
   private togglePunct(): void {
     RimeEngine.togglePunct();
+    this.pull();
+  }
+
+  /** 候选数循环 3 → 5 → 7 → 9：面板自己存，扩展进程读自己的沙箱文件 */
+  private cycleLimit(): void {
+    const cur: number = this.candLimit;
+    const next: number = cur >= 9 ? 3 : (cur <= 3 ? 5 : cur + 2);
+    const next_settings: RimeSettings = {
+      candidateLimit: next,
+      fontSize: this.fontSize,
+      darkMode: this.darkMode,
+      showComment: false
+    };
+    const ctx: common.Context = getContext(this) as common.Context;
+    const ok: boolean = saveSettings(ctx, next_settings);
+    hilog.info(DOMAIN, TAG, 'cycle limit %{public}d -> %{public}d ok=%{public}s',
+      cur, next, String(ok));
+    this.candLimit = next;
     this.pull();
   }
 
@@ -311,6 +330,13 @@ struct CandidatePanel {
         .backgroundColor(this.punct ? this.accentColor() : this.hintColor())
         .borderRadius(4).width(CHIP_W).height(CHIP_H).textAlign(TextAlign.Center)
         .onClick(() => this.togglePunct())
+
+      // 候选数：点一下循环 3/5/7/9
+      Text(this.candLimit.toString())
+        .fontSize(11).fontColor(this.mainColor())
+        .backgroundColor(this.dark ? '#3C4043' : '#F1F3F4')
+        .borderRadius(4).width(CHIP_W).height(CHIP_H).textAlign(TextAlign.Center)
+        .onClick(() => this.cycleLimit())
 
       if (this.errorText.length > 0) {
         Text(this.errorText)

@@ -18,6 +18,8 @@ import type { RimeContext, EngineOptions } from 'libhmrime.so';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/Engine';
+/** 改动 rawfile/rime 下的方案数据时 +1，已装设备才会重新部署 */
+const DATA_VERSION = 2;
 
 /** librime 用的 X11 keysym（mask 恒为 0） */
 export const XK_BACKSPACE = 0xFF08;
@@ -144,8 +146,9 @@ class RimeEngineImpl {
       const userDir = prepareUserData(context);
       // 上次会话没正常结束（崩溃/被杀）：librime 的 build 缓存可能半成品，先清掉重来
       if (this.detectCrash(userDir)) {
-        hilog.warn(DOMAIN, TAG, 'previous session did not exit cleanly, rebuild index');
-        this.removeTree(`${userDir}/build`);
+        // 不删 build：删掉后 librime 的增量部署可能只补 yaml、不重建词典，
+        // 反而让引擎“能组字、无候选”。这里只记一笔，部署是否真的缺件交给指纹判断。
+        hilog.warn(DOMAIN, TAG, 'previous session did not exit cleanly');
       }
       this.writeMarker(userDir);
       const options: EngineOptions = {
@@ -168,6 +171,11 @@ class RimeEngineImpl {
       this.errorText = '';
       hilog.info(DOMAIN, TAG, 'ready %{public}dms, zh_hans=%{public}s',
         Date.now() - started, String(getOption('zh_hans')));
+      // 自检：立刻送一个 'n'，看引擎是否真的接了会话
+      const probeConsumed: boolean = processKey(0x6E, 0);
+      hilog.info(DOMAIN, TAG, 'selftest n consumed=%{public}s ctx=%{public}s',
+        String(probeConsumed), getContext());
+      clearComposition();
       return true;
     } catch (e) {
       hilog.error(DOMAIN, TAG, 'init failed: %{public}s', (e as Error).message);
@@ -184,6 +192,10 @@ class RimeEngineImpl {
     }
     const t0: number = Date.now();
     const consumed: boolean = processKey(keycode, mask);
+    if (!consumed) {
+      hilog.info(DOMAIN, TAG, 'not consumed sym=%{public}s ctx=%{public}s',
+        String(keycode), getContext());
+    }
     // 必须先把 librime 的 commit 取出来交给宿主，再刷新候选窗：
     // 空格/回车/标点在 processKey 内部就完成了上屏，只留在 commit 缓冲里。
     this.flushCommit();
@@ -198,17 +210,18 @@ class RimeEngineImpl {
    * 指纹随之变化，自动触发一次重建索引。
    */
   private fingerprint(userDir: string): string {
-    let schemaSize: number = 0;
+    let tableSize: number = 0;
     try {
-      schemaSize = fs.statSync(userDir + '/build/luna_pinyin.schema.yaml').size;
+      tableSize = fs.statSync(userDir + '/build/luna_pinyin.table.bin').size;
     } catch (e) {
-      schemaSize = 0;
+      tableSize = 0;
     }
-    if (schemaSize === 0) {
-      // build 目录里没有方案副本，说明还没部署过
+    if (tableSize === 0) {
+      // 词典表缺失 = 部署不完整，必须重新部署
       return '';
     }
-    return rimeVersion() + ':' + schemaSize;
+    // DATA_VERSION 在改动 rawfile 里的方案数据时手动 +1，强制已装设备重建索引
+    return rimeVersion() + ':v' + DATA_VERSION + ':' + tableSize;
   }
 
   private async deployIfChanged(userDir: string): Promise<boolean> {
@@ -226,6 +239,10 @@ class RimeEngineImpl {
     }
     const ok: boolean = await deployEngine();
     if (ok) {
+      // librime 的部署在后台线程里跑，JS 的 promise 会提前 resolve。
+      // 必须等词典表真的落盘，否则这段时间用户敲字就是「字母原样进编辑框、没候选」。
+      const built: boolean = await this.waitBuildDone(userDir, 90000);
+      hilog.info(DOMAIN, TAG, 'deploy build done=%{public}s', String(built));
       const nextFp: string = this.fingerprint(userDir);
       try {
         const file = fs.openSync(stampPath, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
@@ -236,6 +253,25 @@ class RimeEngineImpl {
       }
     }
     return ok;
+  }
+
+  /** 轮询等 build/luna_pinyin.table.bin 出现（部署真正完成的标志） */
+  private async waitBuildDone(userDir: string, timeoutMs: number): Promise<boolean> {
+    const tablePath: string = `${userDir}/build/luna_pinyin.table.bin`;
+    const started: number = Date.now();
+    while (Date.now() - started < timeoutMs) {
+      try {
+        if (fs.statSync(tablePath).size > 1024) {
+          return true;
+        }
+      } catch (e) {
+        // 还没生成，继续等
+      }
+      await new Promise<void>((resolve) => {
+        setTimeout(() => resolve(), 250);
+      });
+    }
+    return false;
   }
 
   // ------------------------------------------------ 诊断：耗时与失败兜底

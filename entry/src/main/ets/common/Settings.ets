@@ -61,9 +61,11 @@ export function settingsVersion(): number {
 }
 
 function settingsPath(context: common.Context): string {
-  // 用应用级目录：输入法扩展进程与 UIAbility 进程的沙箱 filesDir 不是一个物理目录，
-  // 只有 getApplicationContext().filesDir 才是整个应用共享的那一份。
-  return context.getApplicationContext().filesDir + '/' + FILE_NAME;
+  // 走「模块级」filesDir：UIAbility 与 InputMethodExtensionAbility 都指向
+  // /data/storage/el2/base/haps/entry/files，是同一个物理目录，能直接共享一个 JSON。
+  // （getApplicationContext().filesDir 指向 /data/storage/el2/base/files，
+  //   实测两边写入并不落盘，不能用作跨进程通道。）
+  return context.filesDir + '/' + FILE_NAME;
 }
 
 function clampInt(value: number, min: number, max: number, fallback: number): number {
@@ -124,6 +126,7 @@ function parse(text: string): RimeSettings {
 export function loadSettings(context: common.Context): RimeSettings {
   const path: string = settingsPath(context);
   const now: number = fileStamp(path);
+  hilog.info(DOMAIN, TAG, 'settings path=%{public}s stamp=%{public}d', path, now);
   if (now < 0) {
     // 文件还不存在：先落一份默认值，避免每个进程都去 stat 一个不存在的路径（原生层会刷错误日志）
     saveSettings(context, cache);
@@ -197,11 +200,13 @@ function toJson(s: RimeSettings): string {
 export function publishSettings(next: RimeSettings): void {
   const payload: string = toJson(next);
   const parameters: Record<string, Object> = { 'hmrimeSettings': payload };
-  const options: commonEventManager.CommonEventPublishData = { parameters: parameters };
+  const data: commonEventManager.CommonEventPublishData = { parameters: parameters };
+  // 跨进程不靠这个事件（本 SDK 未开放有序事件给三方），设置文件才是唯一通道；
+  // 这里保留一次同进程广播，方便调试面板/设置页在同一进程时的即时刷新。
   try {
-    commonEventManager.publish(SETTINGS_EVENT, options, (err: Error) => {
+    commonEventManager.publish(SETTINGS_EVENT, data, (err: Error) => {
       if (err) {
-        hilog.error(DOMAIN, TAG, 'publish failed: %{public}s', JSON.stringify(err));
+        hilog.warn(DOMAIN, TAG, 'publish failed: %{public}s', JSON.stringify(err));
         return;
       }
       hilog.info(DOMAIN, TAG, 'published settings event');
@@ -236,6 +241,11 @@ export function subscribeSettings(onApply: (next: RimeSettings) => void): void {
             hilog.info(DOMAIN, TAG, 'remote settings limit=%{public}d size=%{public}d dark=%{public}s',
               cache.candidateLimit, cache.fontSize, cache.darkMode);
             onApply(cache);
+            try {
+              subscriber.finishCommonEvent();
+            } catch (e) {
+              hilog.warn(DOMAIN, TAG, 'finishCommonEvent failed: %{public}s', String(e));
+            }
           });
         hilog.info(DOMAIN, TAG, 'subscribed settings event');
       });
