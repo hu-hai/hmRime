@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 输入法扩展：把物理键盘事件转给 librime，并把结果写回宿主编辑框。
  *
  * 按键约定（真机 API 24 实测）：
@@ -42,6 +42,11 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   private controller: inputMethodEngine.KeyboardController | undefined = undefined;
   private panel: inputMethodEngine.Panel | undefined = undefined;
   private panelReady: boolean = false;
+  private panelVisible: boolean = false;
+  /** 光标位置（px，来自 cursorContextChange） */
+  private caretX: number = 0;
+  private caretY: number = 0;
+  private caretH: number = 0;
   private recentKeys: Map<number, number> = new Map();
   private recentResult: Map<number, boolean> = new Map();
   /** 已写进宿主编辑框的预上屏字符数（0 表示没有预上屏） */
@@ -104,7 +109,12 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     });
 
     kb.on('cursorContextChange', (x: number, y: number, height: number) => {
-      this.movePanel(x, y);
+      this.caretX = x;
+      this.caretY = y;
+      this.caretH = height;
+      if (this.panelVisible) {
+        this.placePanel();
+      }
     });
   }
 
@@ -153,6 +163,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     const consumed: boolean = RimeEngine.key(sym, 0);
     this.recentResult.set(sym, consumed);
     this.syncEditor(consumed);
+    this.updatePanelVisibility();
     return consumed;
   }
 
@@ -251,6 +262,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       try {
         client.insertTextSync(text);
         hilog.info(DOMAIN, TAG, 'insertText len=%{public}d', text.length);
+        this.updatePanelVisibility();
       } catch (e) {
         hilog.error(DOMAIN, TAG, 'insertText failed: %{public}s', (e as Error).message);
       }
@@ -363,7 +375,9 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
         const panel = this.panel;
         if (panel !== undefined) {
           return panel.show().then(() => {
-            hilog.info(DOMAIN, TAG, 'panel shown');
+            this.panelVisible = true;
+            this.placePanel();
+            hilog.info(DOMAIN, TAG, 'panel shown at %{public}d,%{public}d', this.caretX, this.caretY);
           });
         }
         return Promise.resolve();
@@ -375,22 +389,47 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
 
   private hidePanel(): void {
     const panel = this.panel;
-    if (panel !== undefined) {
-      panel.hide().catch((err: Error) => {
-        hilog.error(DOMAIN, TAG, 'hidePanel failed: %{public}s', err.message);
-      });
+    if (panel === undefined || !this.panelVisible) {
+      return;
+    }
+    this.panelVisible = false;
+    panel.hide().catch((err: Error) => {
+      hilog.error(DOMAIN, TAG, 'hidePanel failed: %{public}s', err.message);
+    });
+  }
+
+  /** 组合中/有候选才显示面板；其余时候收起来，避免挡住编辑内容 */
+  private updatePanelVisibility(): void {
+    const ctx = RimeEngine.context();
+    const composing: boolean = ctx.preedit.length > 0 || ctx.candidates.length > 0;
+    if (composing && !this.panelVisible) {
+      this.showPanel();
+    } else if (!composing && this.panelVisible) {
+      this.hidePanel();
     }
   }
 
-  private movePanel(x: number, y: number): void {
+  /** 面板摆到光标下方；底部放不下时翻到光标上方 */
+  private placePanel(): void {
     const panel = this.panel;
     if (panel === undefined) {
       return;
     }
-    const top = Math.max(0, y - PANEL_HEIGHT);
-    panel.moveTo(x, top).catch((err: Error) => {
-      hilog.error(DOMAIN, TAG, 'moveTo failed: %{public}s', err.message);
-    });
+    try {
+      const d = display.getDefaultDisplaySync();
+      const density: number = d.densityPixels > 0 ? d.densityPixels : 1;
+      const panelH: number = Math.round(PANEL_HEIGHT * density);
+      const left: number = Math.max(0, Math.min(this.caretX, d.width - 200));
+      let top: number = this.caretY + this.caretH + 6;
+      if (top + panelH > d.height) {
+        top = Math.max(0, this.caretY - panelH - 6);
+      }
+      panel.moveTo(left, top).catch((err: Error) => {
+        hilog.error(DOMAIN, TAG, 'moveTo failed: %{public}s', err.message);
+      });
+    } catch (e) {
+      hilog.error(DOMAIN, TAG, 'placePanel failed');
+    }
   }
 
   onDestroy(): void {
