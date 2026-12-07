@@ -16,6 +16,9 @@ import {
   RimeEngine, panelStorage, KEY_PREEDIT, KEY_CANDIDATES, KEY_HIGHLIGHTED, KEY_CURSOR, KEY_ASCII,
   KEY_SIMPLIFIED, KEY_PUNCT, KEY_PAGE, KEY_LAST_PAGE, KEY_ERROR
 } from '../../common/RimeEngine';
+import {
+  currentSettings, settingsVersion, RimeSettings, DARK_LIGHT, DARK_DARK
+} from '../../common/Settings';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/Panel';
@@ -40,6 +43,10 @@ struct CandidatePanel {
   @State lastPage: boolean = true;
   @State errorText: string = '';
   @State dark: boolean = false;
+  @State candLimit: number = 5;
+  @State fontSize: number = 17;
+  @State darkMode: string = 'auto';
+  private seenSettings: number = -1;
   private timer: number = -1;
   private tick: number = 0;
   private reportedWidth: number = 0;
@@ -73,11 +80,22 @@ struct CandidatePanel {
     const pg: number = panelStorage.get<number>(KEY_PAGE) ?? 0;
     const last: boolean = panelStorage.get<boolean>(KEY_LAST_PAGE) ?? true;
     const err: string = panelStorage.get<string>(KEY_ERROR) ?? '';
+    const s: RimeSettings = currentSettings();
+    const ver: number = settingsVersion();
+    const settingsChanged: boolean = ver !== this.seenSettings || s.candidateLimit !== this.candLimit
+      || s.fontSize !== this.fontSize || s.darkMode !== this.darkMode;
     const changed: boolean = p !== this.preedit || c !== this.candRaw || h !== this.highlighted
       || cur !== this.cursor || asc !== this.ascii || sim !== this.simplified || pun !== this.punct
-      || pg !== this.page || last !== this.lastPage || err !== this.errorText;
+      || pg !== this.page || last !== this.lastPage || err !== this.errorText || settingsChanged;
     if (!changed) {
       return;
+    }
+    this.seenSettings = ver;
+    this.candLimit = s.candidateLimit;
+    this.fontSize = s.fontSize;
+    if (s.darkMode !== this.darkMode) {
+      this.darkMode = s.darkMode;
+      this.applyDarkMode();
     }
     this.preedit = p;
     this.candRaw = c;
@@ -94,8 +112,24 @@ struct CandidatePanel {
     this.reportWidth();
   }
 
+  /** 深色模式：设置里指定了 light/dark 就用它，auto 才跟随系统 */
+  private applyDarkMode(): void {
+    if (this.darkMode === DARK_DARK) {
+      this.dark = true;
+      return;
+    }
+    if (this.darkMode === DARK_LIGHT) {
+      this.dark = false;
+      return;
+    }
+    this.refreshDark();
+  }
+
   /** 跟随系统深浅色（每 8 个 tick 读一次，避免频繁读配置） */
   private refreshDark(): void {
+    if (this.darkMode !== 'auto') {
+      return;
+    }
     try {
       const ctx = this.getUIContext().getHostContext();
       if (ctx === undefined) {
@@ -110,6 +144,13 @@ struct CandidatePanel {
     } catch (e) {
       // 拿不到就保持浅色
     }
+  }
+
+  /** 按设置的候选数截断，超出的靠翻页看 */
+  private visibleCandidates(): string[] {
+    const all: string[] = this.candidates();
+    const limit: number = Math.max(3, this.candLimit);
+    return all.length > limit ? all.slice(0, limit) : all;
   }
 
   private candidates(): string[] {
@@ -152,7 +193,7 @@ struct CandidatePanel {
    * 这里按「子元素宽度之和 + GAP*(n-1) + 内边距 + 余量」算。
    */
   private reportWidth(): void {
-    const cands: string[] = this.candidates();
+    const cands: string[] = this.visibleCandidates();
     const hasContent: boolean = this.preedit.length > 0 || cands.length > 0;
     if (!hasContent && this.errorText.length === 0) {
       return;
@@ -294,7 +335,7 @@ struct CandidatePanel {
       if (this.preedit.length > 0) {
         Row({ space: 2 }) {
           Text(this.preeditWithCaret())
-            .fontSize(17)
+            .fontSize(this.fontSize)
             .fontColor(this.accentColor())
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -311,10 +352,10 @@ struct CandidatePanel {
           .fontColor(this.hintColor())
       } else {
         Row({ space: GAP }) {
-          ForEach(this.candidates(), (text: string, idx: number) => {
+          ForEach(this.visibleCandidates(), (text: string, idx: number) => {
             Row({ space: 3 }) {
               Text(`${idx + 1}`).fontSize(9).fontColor(this.hintColor())
-              Text(text).fontSize(17).fontColor(this.mainColor())
+              Text(text).fontSize(this.fontSize).fontColor(this.mainColor())
             }
             .padding({ left: 6, right: 6, top: 2, bottom: 2 })
             .borderRadius(4)

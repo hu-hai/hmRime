@@ -15,6 +15,11 @@ import { util } from '@kit.ArkTS';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
 import { prepareRimeData } from '../common/EngineData';
+import { RimeEngine } from '../common/RimeEngine';
+import {
+  loadSettings, saveSettings, resetSettings, currentSettings, RimeSettings,
+  DARK_AUTO, DARK_LIGHT, DARK_DARK
+} from '../common/Settings';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 
@@ -26,6 +31,12 @@ const TAG = 'HmRime/Index';
 struct Index {
   @State log: string = '点击「1 初始化」开始';
   @State inputText: string = ''
+  @State candidateLimit: number = 5;
+  @State fontSize: number = 17;
+  @State darkMode: string = DARK_AUTO;
+  @State showComment: boolean = false;
+  @State settingsHint: string = '';
+  private settingsCtx: common.Context | undefined = undefined;
   private sharedDir: string = '';
   private userDir: string = '';
 
@@ -111,6 +122,43 @@ struct Index {
     }
   }
 
+  /** 把存储里的设置读进页面状态（进页/重置后调用） */
+  private syncSettingsFromStore(): void {
+    if (this.settingsCtx === undefined) {
+      return;
+    }
+    const s: RimeSettings = loadSettings(this.settingsCtx);
+    this.candidateLimit = s.candidateLimit;
+    this.fontSize = s.fontSize;
+    this.darkMode = s.darkMode;
+    this.showComment = s.showComment;
+  }
+
+  private async clearLearning(): Promise<void> {
+    try {
+      this.append('清空学习记录 ...');
+      const ok: boolean = await RimeEngine.resetUserData(getContext(this) as common.Context);
+      this.append('清空学习记录 => ' + ok);
+    } catch (e) {
+      this.append('清空学习记录失败: ' + (e as BusinessError).message);
+    }
+  }
+
+  private persistSettings(): void {
+    if (this.settingsCtx === undefined) {
+      return;
+    }
+    const next: RimeSettings = {
+      candidateLimit: this.candidateLimit,
+      fontSize: this.fontSize,
+      darkMode: this.darkMode,
+      showComment: this.showComment
+    };
+    this.settingsHint = saveSettings(this.settingsCtx, next) ? '已保存 · 下次唤出键盘生效' : '保存失败';
+    hilog.info(DOMAIN, TAG, 'settings saved limit=%{public}d size=%{public}d dark=%{public}s',
+      next.candidateLimit, next.fontSize, next.darkMode);
+  }
+
   private ensureDir(path: string): void {
     try {
       if (!fs.accessSync(path)) {
@@ -185,6 +233,76 @@ struct Index {
         .onAppear(() => {
           focusControl.requestFocus('probeInput');
         })
+
+      Row({ space: 6 }) {
+        Text('候选数 ' + this.candidateLimit).fontSize(12)
+        Slider({ value: this.candidateLimit, min: 3, max: 9, step: 1, style: SliderStyle.OutSet })
+          .layoutWeight(1)
+          .onChange((v: number) => {
+            this.candidateLimit = Math.round(v);
+            this.persistSettings();
+          })
+      }
+
+      Row({ space: 6 }) {
+        Text('候选字号 ' + this.fontSize).fontSize(12)
+        Slider({ value: this.fontSize, min: 12, max: 24, step: 1, style: SliderStyle.OutSet })
+          .layoutWeight(1)
+          .onChange((v: number) => {
+            this.fontSize = Math.round(v);
+            this.persistSettings();
+          })
+      }
+
+      Row({ space: 6 }) {
+        Text('外观').fontSize(12)
+        Button('跟随系统').fontSize(11).height(30)
+          .type(this.darkMode === DARK_AUTO ? ButtonType.Capsule : ButtonType.Normal)
+          .onClick(() => {
+            this.darkMode = DARK_AUTO;
+            this.persistSettings();
+          })
+        Button('浅色').fontSize(11).height(30)
+          .type(this.darkMode === DARK_LIGHT ? ButtonType.Capsule : ButtonType.Normal)
+          .onClick(() => {
+            this.darkMode = DARK_LIGHT;
+            this.persistSettings();
+          })
+        Button('深色').fontSize(11).height(30)
+          .type(this.darkMode === DARK_DARK ? ButtonType.Capsule : ButtonType.Normal)
+          .onClick(() => {
+            this.darkMode = DARK_DARK;
+            this.persistSettings();
+          })
+        Blank()
+        Button('恢复默认').fontSize(11).height(30).backgroundColor('#EEEEEE').fontColor('#333333')
+          .onClick(() => {
+            if (this.settingsCtx !== undefined) {
+              resetSettings(this.settingsCtx);
+              this.syncSettingsFromStore();
+              this.settingsHint = '已恢复默认';
+            }
+          })
+      }
+
+      Row({ space: 6 }) {
+        Text('显示候选注释').fontSize(12)
+        Toggle({ type: ToggleType.Switch, isOn: this.showComment })
+          .onChange((on: boolean) => {
+            this.showComment = on;
+            this.persistSettings();
+          })
+        Text(this.settingsHint).fontSize(10).fontColor('#888888')
+      }
+
+      Row({ space: 6 }) {
+        Text('用户词库').fontSize(12)
+        Button('清空学习记录').fontSize(11).height(30).backgroundColor('#FDECEA').fontColor('#C5221F')
+          .onClick(() => {
+            this.clearLearning();
+          })
+        Text('（删除 userdb 与部署缓存后重新部署）').fontSize(10).fontColor('#888888')
+      }
 
       Scroll() {
         Text(this.log)

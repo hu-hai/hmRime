@@ -15,6 +15,7 @@ import { hilog, hidebug } from '@kit.PerformanceAnalysisKit';
 import { Want } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { prepareUserData } from '../common/EngineData';
+import { loadSettings } from '../common/Settings';
 import {
   RimeEngine, initPanelState, panelStorage,
   XK_BACKSPACE, XK_RETURN, XK_ESCAPE, XK_LEFT, XK_UP, XK_RIGHT, XK_DOWN, XK_PRIOR, XK_NEXT
@@ -78,6 +79,8 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   private ctrlSuppressUntil: number = 0;
   /** 内存采样定时器（60s 一次，只打日志） */
   private memTimer: number = -1;
+  /** 设置轮询：设置页在另一个进程写 preferences，扩展这边定时重读 */
+  private settingsTimer: number = -1;
 
   onCreate(want: Want): void {
     hilog.info(DOMAIN, TAG, 'onCreate');
@@ -116,6 +119,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
           .catch((err: Error) => {
             hilog.error(DOMAIN, TAG, 'ensureReady failed: %{public}s', err.message);
           });
+        this.startSettingsPolling();
         this.showPanel();
       });
 
@@ -515,6 +519,24 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     }
   }
 
+  /** 设置页与扩展不同进程，轮询重读才能让改动在当前会话内生效 */
+  private startSettingsPolling(): void {
+    if (this.settingsTimer >= 0) {
+      return;
+    }
+    loadSettings(this.context);
+    this.settingsTimer = setInterval(() => {
+      loadSettings(this.context);
+    }, 2000);
+  }
+
+  private stopSettingsPolling(): void {
+    if (this.settingsTimer >= 0) {
+      clearInterval(this.settingsTimer);
+      this.settingsTimer = -1;
+    }
+  }
+
   /** 每 60s 记一次进程内存（PSS，单位 KB），用于长期观察泄漏 */
   private startMemorySampling(): void {
     if (this.memTimer >= 0) {
@@ -601,6 +623,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       clearInterval(this.memTimer);
       this.memTimer = -1;
     }
+    this.stopSettingsPolling();
     RimeEngine.logLatency();
     RimeEngine.markSessionEnd(prepareUserData(this.context));
     inputMethodEngine.getKeyboardDelegate().off('keyDown');

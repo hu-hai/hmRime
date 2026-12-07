@@ -260,6 +260,39 @@ class RimeEngineImpl {
     }
   }
 
+  /**
+   * 清空用户学习数据（用户词典 + 部署缓存），然后重新部署。
+   * librime 的 LevelDB 用户词典没有导出接口，能做到的是「重置」，
+   * 想备份就直接拷 rime-user 目录。
+   */
+  async resetUserData(context: common.Context): Promise<boolean> {
+    const userDir: string = prepareUserData(context);
+    hilog.info(DOMAIN, TAG, 'reset user data at %{public}s', userDir);
+    this.removeTree(userDir + '/build');
+    this.removeTree(userDir + '/userdb');
+    this.removeTree(userDir + '/luna_pinyin.userdb');
+    try {
+      const names: string[] = fs.listFileSync(userDir);
+      for (let i = 0; i < names.length; i++) {
+        if (names[i].endsWith('.userdb') || names[i].endsWith('.userdb.txt')) {
+          const target: string = userDir + '/' + names[i];
+          if (fs.statSync(target).isDirectory()) {
+            this.removeTree(target);
+          } else {
+            fs.unlinkSync(target);
+          }
+        }
+      }
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'scan userDataDir failed');
+    }
+    this.writeMarker(userDir);
+    const ok: boolean = await deployEngine();
+    hilog.info(DOMAIN, TAG, 'reset redeploy=%{public}s', String(ok));
+    this.publish();
+    return ok;
+  }
+
   // ------------------------------------------------ 崩溃自恢复
 
   private markerPath(userDir: string): string {
