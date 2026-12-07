@@ -37,6 +37,8 @@ export interface RimeSettings {
   simplified: boolean;
   /** 中文标点（librime ascii_punct 取反） */
   punct: boolean;
+  /** 输入方案 id（luna_pinyin / double_pinyin_flypy …） */
+  schema: string;
 }
 
 export const DEFAULT_SETTINGS: RimeSettings = {
@@ -46,7 +48,8 @@ export const DEFAULT_SETTINGS: RimeSettings = {
   showComment: false,
   ascii: false,
   simplified: true,
-  punct: true
+  punct: true,
+  schema: 'luna_pinyin'
 };
 
 let cache: RimeSettings = {
@@ -56,7 +59,8 @@ let cache: RimeSettings = {
   showComment: DEFAULT_SETTINGS.showComment,
   ascii: DEFAULT_SETTINGS.ascii,
   simplified: DEFAULT_SETTINGS.simplified,
-  punct: DEFAULT_SETTINGS.punct
+  punct: DEFAULT_SETTINGS.punct,
+  schema: DEFAULT_SETTINGS.schema
 };
 let version: number = 0;
 /** 上次读到的文件戳（mtime*1e3 + size），用来判断要不要重新解析 */
@@ -111,7 +115,8 @@ function parse(text: string): RimeSettings {
     showComment: DEFAULT_SETTINGS.showComment,
     ascii: DEFAULT_SETTINGS.ascii,
     simplified: DEFAULT_SETTINGS.simplified,
-    punct: DEFAULT_SETTINGS.punct
+    punct: DEFAULT_SETTINGS.punct,
+    schema: DEFAULT_SETTINGS.schema
   };
   try {
     const obj: Record<string, Object> = JSON.parse(text) as Record<string, Object>;
@@ -142,6 +147,10 @@ function parse(text: string): RimeSettings {
     }
     if (typeof punctObj === 'boolean') {
       out.punct = punctObj as boolean;
+    }
+    const schemaObj: Object = obj['schema'];
+    if (typeof schemaObj === 'string' && (schemaObj as string).length > 0) {
+      out.schema = schemaObj as string;
     }
   } catch (e) {
     hilog.warn(DOMAIN, TAG, 'parse failed, keep defaults');
@@ -184,14 +193,16 @@ export function saveSettings(context: common.Context, next: RimeSettings): boole
     showComment: next.showComment,
     ascii: next.ascii,
     simplified: next.simplified,
-    punct: next.punct
+    punct: next.punct,
+    schema: next.schema
   };
   cache = clean;
   version++;
   const path: string = settingsPath(context);
   const json: string = '{"candidateLimit":' + clean.candidateLimit + ',"fontSize":' + clean.fontSize
     + ',"darkMode":"' + clean.darkMode + '","showComment":' + clean.showComment
-    + ',"ascii":' + clean.ascii + ',"simplified":' + clean.simplified + ',"punct":' + clean.punct + '}';
+    + ',"ascii":' + clean.ascii + ',"simplified":' + clean.simplified + ',"punct":' + clean.punct
+    + ',"schema":"' + clean.schema + '"}';
   try {
     const file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
     try {

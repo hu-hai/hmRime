@@ -13,14 +13,14 @@ import { prepareRimeData, prepareUserData, prepareCustomData } from './EngineDat
 import { currentSettings, saveSettings, RimeSettings } from './Settings';
 import {
   initEngine, deployEngine, processKey, getContext, getCommit,
-  selectCandidate, clearComposition, lastError, getOption, setOption, rimeVersion
+  selectCandidate, clearComposition, lastError, getOption, setOption, rimeVersion, selectSchema
 } from 'libhmrime.so';
 import type { RimeContext, EngineOptions } from 'libhmrime.so';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/Engine';
 /** 改动 rawfile/rime 下的方案数据时 +1，已装设备才会重新部署 */
-const DATA_VERSION = 2;
+const DATA_VERSION = 3;
 
 /** librime 用的 X11 keysym（mask 恒为 0） */
 export const XK_BACKSPACE = 0xFF08;
@@ -33,6 +33,22 @@ export const XK_DOWN = 0xFF54;
 export const XK_PRIOR = 0xFF55;
 export const XK_NEXT = 0xFF56;
 export const XK_SPACE = 0x0020;
+
+/** 可用方案（与 rawfile/rime 下随包附带的 *.schema.yaml 对应） */
+export interface SchemaInfo {
+  id: string;
+  label: string;
+}
+
+export const SCHEMAS: SchemaInfo[] = [
+  { id: 'luna_pinyin', label: '全拼' },
+  { id: 'double_pinyin', label: '自然码' },
+  { id: 'double_pinyin_flypy', label: '小鹤' },
+  { id: 'double_pinyin_mspy', label: '微软' },
+  { id: 'double_pinyin_abc', label: '智能ABC' },
+  { id: 'double_pinyin_pyjj', label: '拼音加加' },
+  { id: 'double_pinyin_st', label: '搜狗双拼' }
+];
 
 export const KEY_PREEDIT = 'rimePreedit';
 export const KEY_CANDIDATES = 'rimeCandidates';
@@ -163,7 +179,7 @@ class RimeEngineImpl {
       const options: EngineOptions = {
         sharedDataDir: sharedDir,
         userDataDir: userDir,
-        logDir: `${userDir}/logs`
+        logDir: `${userDir}/log`
       };
       const ok: boolean = initEngine(options);
       hilog.info(DOMAIN, TAG, 'initEngine=%{public}s %{public}dms err=%{public}s',
@@ -574,16 +590,75 @@ class RimeEngineImpl {
       showComment: cur.showComment,
       ascii: this.isAscii(),
       simplified: this.isSimplified(),
-      punct: this.isChinesePunct()
+      punct: this.isChinesePunct(),
+      schema: currentSettings().schema
     };
     saveSettings(ctx, next);
   }
 
+  /** 当前生效的方案 id */
+  currentSchema(): string {
+    return currentSettings().schema;
+  }
+
+  /** 当前方案的显示名 */
+  currentSchemaLabel(): string {
+    const id: string = this.currentSchema();
+    for (const it of SCHEMAS) {
+      if (it.id === id) {
+        return it.label;
+      }
+    }
+    return '全拼';
+  }
+
+  /** 切换输入方案：立即生效并写入设置（下次启动自动恢复） */
+  applySchema(id: string, context?: common.Context): boolean {
+    if (!this.ready) {
+      return false;
+    }
+    const ok: boolean = selectSchema(id);
+    hilog.info(DOMAIN, TAG, 'select schema %{public}s => %{public}s', id, String(ok));
+    if (!ok) {
+      return false;
+    }
+    const ctx: common.Context | undefined = context;
+    if (ctx !== undefined) {
+      const cur: RimeSettings = currentSettings();
+      const next: RimeSettings = {
+        candidateLimit: cur.candidateLimit, fontSize: cur.fontSize, darkMode: cur.darkMode,
+        showComment: cur.showComment, ascii: cur.ascii, simplified: cur.simplified,
+        punct: cur.punct, schema: id
+      };
+      saveSettings(ctx, next);
+    }
+    this.publish();
+    return true;
+  }
+
+  /** 在方案列表里循环切换（面板「方案」行用） */
+  cycleSchema(context: common.Context): string {
+    const cur: string = this.currentSchema();
+    let idx: number = 0;
+    for (let i = 0; i < SCHEMAS.length; i++) {
+      if (SCHEMAS[i].id === cur) {
+        idx = i;
+        break;
+      }
+    }
+    const next: SchemaInfo = SCHEMAS[(idx + 1) % SCHEMAS.length];
+    const ok: boolean = this.applySchema(next.id, context);
+    return ok ? next.label : this.currentSchemaLabel();
+  }
   private applySavedModes(): void {
     const s: RimeSettings = currentSettings();
     setOption('ascii_mode', s.ascii);
     setOption('zh_hans', s.simplified);
     setOption('ascii_punct', !s.punct);
+    if (s.schema.length > 0 && s.schema !== 'luna_pinyin') {
+      const ok: boolean = selectSchema(s.schema);
+      hilog.info(DOMAIN, TAG, 'restore schema %{public}s => %{public}s', s.schema, String(ok));
+    }
     hilog.info(DOMAIN, TAG, 'restore modes ascii=%{public}s zh_hans=%{public}s punct=%{public}s',
       String(s.ascii), String(s.simplified), String(s.punct));
   }

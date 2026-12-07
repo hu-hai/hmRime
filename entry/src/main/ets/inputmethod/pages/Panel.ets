@@ -12,6 +12,7 @@
  * 与扩展写的是同一个实例，所以这里改为定时读 panelStorage 并写进 @State。
  */
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { common } from '@kit.AbilityKit';
 import {
   RimeEngine, panelStorage, KEY_OPEN_SETTINGS, KEY_PREEDIT, KEY_CANDIDATES, KEY_HIGHLIGHTED, KEY_CURSOR, KEY_ASCII,
   KEY_SIMPLIFIED, KEY_PUNCT, KEY_PAGE, KEY_LAST_PAGE, KEY_ERROR
@@ -19,7 +20,6 @@ import {
 import {
   currentSettings, settingsVersion, saveSettings, RimeSettings, DARK_AUTO, DARK_LIGHT, DARK_DARK
 } from '../../common/Settings';
-import { common } from '@kit.AbilityKit';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/Panel';
@@ -46,6 +46,7 @@ struct CandidatePanel {
   @State dark: boolean = false;
   @State candLimit: number = 5;
   @State fontSize: number = 17;
+  @State schemaLabel: string = RimeEngine.currentSchemaLabel();
   @State darkMode: string = 'auto';
   private seenSettings: number = -1;
   private timer: number = -1;
@@ -103,6 +104,7 @@ struct CandidatePanel {
     }
     this.seenSettings = ver;
     this.candLimit = s.candidateLimit;
+    this.schemaLabel = RimeEngine.currentSchemaLabel();
     this.fontSize = s.fontSize;
     if (s.darkMode !== this.darkMode) {
       this.darkMode = s.darkMode;
@@ -327,7 +329,8 @@ struct CandidatePanel {
       showComment: cur.showComment,
       ascii: RimeEngine.isAscii(),
       simplified: RimeEngine.isSimplified(),
-      punct: RimeEngine.isChinesePunct()
+      punct: RimeEngine.isChinesePunct(),
+      schema: RimeEngine.currentSchema()
     };
   }
 
@@ -462,6 +465,19 @@ struct CandidatePanel {
           .backgroundColor(this.dark ? '#3C4043' : '#F1F3F4')
           .borderRadius(4)
           .onClick(() => this.stepFont(1))
+      }
+      .width('100%')
+
+      Row({ space: 6 }) {
+        Text('方案').fontSize(12).fontColor(this.hintColor()).width(64)
+        this.optChip(this.schemaLabel, true, () => {
+          const ctx: Context | undefined = this.getUIContext().getHostContext();
+          if (ctx !== undefined) {
+            this.schemaLabel = RimeEngine.cycleSchema(ctx as common.Context);
+            hilog.info(DOMAIN, TAG, 'schema switched to %{public}s', this.schemaLabel);
+          }
+        })
+        Text('点按切换全拼/双拼').fontSize(10).fontColor('#9AA0A6')
       }
       .width('100%')
 

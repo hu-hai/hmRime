@@ -9,6 +9,7 @@ import {
   openccProbe,
   processKey,
   getOption,
+  selectSchema,
   rimeVersion,
 } from 'libhmrime.so';
 import { util } from '@kit.ArkTS';
@@ -51,7 +52,44 @@ struct Index {
     this.userDir = `${context.filesDir}/rime-user`;
     this.ensureDir(this.userDir);
     this.log = `NAPI=${nativePing()}  librime=${rimeVersion()}\nshared=${this.sharedDir}`;
-    this.autoRun();
+    this.dumpRimeLog();
+  }
+
+  /** 读 librime 最新日志（扩展/应用同 userDir），把部署报错暴露到 hilog */
+  private dumpRimeLog(): void {
+    const dir = this.userDir + '/log';
+    try {
+      const names: string[] = fs.listFileSync(dir);
+      names.sort((a: string, b: string) => (a < b ? 1 : (a > b ? -1 : 0)));
+      console.info('HmRime/Index: log files=' + names.length);
+      let shown: number = 0;
+      for (const n of names) {
+        if (n.indexOf('ERROR') < 0 && shown > 0) {
+          continue;
+        }
+        const full = dir + '/' + n;
+        let text: string = '';
+        try {
+          text = fs.readTextSync(full);
+        } catch (e) {
+          continue;
+        }
+        const lines: string[] = text.split('\n');
+        const tail: string[] = lines.slice(Math.max(0, lines.length - 25));
+        console.info('HmRime/Index: ===== ' + n);
+        for (const ln of tail) {
+          if (ln.trim().length > 0) {
+            console.info('HmRime/RimeLog: ' + ln.trim());
+          }
+        }
+        shown++;
+        if (shown >= 2) {
+          break;
+        }
+      }
+    } catch (e) {
+      console.error('HmRime/Index: dump log failed ' + (e as BusinessError).message);
+    }
   }
 
   private dumpConfigs(): void {
@@ -156,7 +194,8 @@ struct Index {
       showComment: this.showComment,
       ascii: cur.ascii,
       simplified: cur.simplified,
-      punct: cur.punct
+      punct: cur.punct,
+      schema: cur.schema
     };
     this.settingsHint = saveSettings(this.settingsCtx, next) ? '已保存 · 下次唤出键盘生效' : '保存失败';
     hilog.info(DOMAIN, TAG, 'settings saved limit=%{public}d size=%{public}d dark=%{public}s',
@@ -212,6 +251,7 @@ struct Index {
           const consumedI: boolean = processKey(105, 0); // 'i'
           this.append(`processKey n=${consumedN} i=${consumedI}`);
           this.append(`context=${rimeGetContext()}`);
+          this.append(`schema=${selectSchema('luna_pinyin')}`);
         })
         Button('4 空格上屏').onClick(() => {
           const consumed: boolean = processKey(32, 0); // space
@@ -220,6 +260,18 @@ struct Index {
         })
         Button('清空').onClick(() => {
           this.append(`clear=${clearComposition()}`);
+        })
+      }
+
+      Row({ space: 8 }) {
+        Button('3b 键入 nihao').onClick(() => {
+          const k: number[] = [110, 105, 104, 97, 111]; // n i h a o
+          let s: string = '';
+          for (let i = 0; i < k.length; i++) {
+            s += String(processKey(k[i], 0)) + ',';
+          }
+          this.append(`nihao consumed=${s}`);
+          this.append(`context=${rimeGetContext()}`);
         })
       }
 

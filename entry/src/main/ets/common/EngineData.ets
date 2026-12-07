@@ -32,7 +32,7 @@ const RIME_FILES: string[] = [
 ];
 
 /** 数据版本；方案数据更新后 +1 可触发重新铺盘 */
-const DATA_VERSION = '8';
+const DATA_VERSION = '14';
 
 function ensureDir(path: string): void {
   try {

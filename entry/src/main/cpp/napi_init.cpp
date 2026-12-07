@@ -323,6 +323,35 @@ napi_value SetOption(napi_env env, napi_callback_info info) {
 
 // ---------------------------------------------------------------- processKey
 
+// 切换输入方案：schemaId 为空表示回到默认方案（luna_pinyin）
+napi_value SelectSchema(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value args[1] = {nullptr};
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+
+  std::string schema;
+  if (argc >= 1 && TypeOf(env, args[0]) == napi_string) {
+    size_t len = 0;
+    napi_get_value_string_utf8(env, args[0], nullptr, 0, &len);
+    std::vector<char> buf(len + 1, '\0');
+    napi_get_value_string_utf8(env, args[0], buf.data(), buf.size(), &len);
+    schema.assign(buf.data(), len);
+  }
+
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (!g_ready || g_session == 0) {
+    g_last_error = "engine not ready";
+    return MakeBool(env, false);
+  }
+  const char* id = schema.empty() ? nullptr : schema.c_str();
+  bool ok = Api()->select_schema(g_session, id) != 0;
+  if (ok) {
+    g_last_error.clear();
+  } else {
+    g_last_error = "select_schema failed: " + schema;
+  }
+  return MakeBool(env, ok);
+}
 napi_value ProcessKey(napi_env env, napi_callback_info info) {
   size_t argc = 2;
   napi_value args[2] = {nullptr, nullptr};
@@ -469,6 +498,7 @@ static napi_value Init(napi_env env, napi_value exports) {
     {"processKey", nullptr, ProcessKey, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"getOption", nullptr, GetOption, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"setOption", nullptr, SetOption, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"selectSchema", nullptr, SelectSchema, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"getContext", nullptr, GetContext, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"getCommit", nullptr, GetCommit, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"selectCandidate", nullptr, SelectCandidate, nullptr, nullptr, nullptr, napi_default, nullptr},
