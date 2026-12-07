@@ -12,7 +12,7 @@ import { fileIo as fs } from '@kit.CoreFileKit';
 import { prepareRimeData, prepareUserData } from './EngineData';
 import {
   initEngine, deployEngine, processKey, getContext, getCommit,
-  selectCandidate, clearComposition, lastError, getOption, setOption
+  selectCandidate, clearComposition, lastError, getOption, setOption, rimeVersion
 } from 'libhmrime.so';
 import type { RimeContext, EngineOptions } from 'libhmrime.so';
 
@@ -161,7 +161,7 @@ class RimeEngineImpl {
         this.initializing = undefined;
         return false;
       }
-      const deployed: boolean = await deployEngine();
+      const deployed: boolean = await this.deployIfChanged(userDir);
       hilog.info(DOMAIN, TAG, 'deployEngine=%{public}s %{public}dms err=%{public}s',
         String(deployed), Date.now() - started, lastError());
       this.ready = true;
@@ -190,6 +190,52 @@ class RimeEngineImpl {
     this.publish();
     this.recordLatency(Date.now() - t0);
     return consumed;
+  }
+
+  /**
+   * 只在「数据指纹变了」才重新部署。
+   * 指纹 = librime 版本 + 方案文件大小；HAP 升级会带来新方案文件，
+   * 指纹随之变化，自动触发一次重建索引。
+   */
+  private fingerprint(userDir: string): string {
+    let schemaSize: number = 0;
+    try {
+      schemaSize = fs.statSync(userDir + '/build/luna_pinyin.schema.yaml').size;
+    } catch (e) {
+      schemaSize = 0;
+    }
+    if (schemaSize === 0) {
+      // build 目录里没有方案副本，说明还没部署过
+      return '';
+    }
+    return rimeVersion() + ':' + schemaSize;
+  }
+
+  private async deployIfChanged(userDir: string): Promise<boolean> {
+    const stampPath: string = userDir + '/.deployed';
+    const fp: string = this.fingerprint(userDir);
+    let last: string = '';
+    try {
+      last = fs.readTextSync(stampPath);
+    } catch (e) {
+      last = '';
+    }
+    if (fp.length > 0 && fp === last) {
+      hilog.info(DOMAIN, TAG, 'deploy skipped (fingerprint unchanged)');
+      return true;
+    }
+    const ok: boolean = await deployEngine();
+    if (ok) {
+      const nextFp: string = this.fingerprint(userDir);
+      try {
+        const file = fs.openSync(stampPath, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+        fs.writeSync(file.fd, nextFp);
+        fs.closeSync(file);
+      } catch (e) {
+        hilog.warn(DOMAIN, TAG, 'write deploy stamp failed');
+      }
+    }
+    return ok;
   }
 
   // ------------------------------------------------ 诊断：耗时与失败兜底

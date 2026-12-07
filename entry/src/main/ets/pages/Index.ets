@@ -234,6 +234,16 @@ struct Index {
           focusControl.requestFocus('probeInput');
         })
 
+      Text('首次使用（3 步）').fontSize(13).fontWeight(FontWeight.Medium)
+      Text('1. 设置 → 输入法与语言 → 输入法管理，启用「鸿蒙 Rime」并设为默认；\n'
+        + '2. 任意编辑框点一下，底部出现候选条即可打拼音；\n'
+        + '3. 候选条上：中/英 切换、简/繁 切换、逗号切中英标点、‹ › 翻页。\n'
+        + '提示：若输入法被限制为「基础访问模式」，网络/剪贴板相关能力不可用，打字不受影响；'
+        + '调试时可执行 hdc shell ime -e org.hmrime.ime -f 打开完整体验模式。')
+        .fontSize(11)
+        .fontColor('#666666')
+        .lineHeight(17)
+
       Row({ space: 6 }) {
         Text('候选数 ' + this.candidateLimit).fontSize(12)
         Slider({ value: this.candidateLimit, min: 3, max: 9, step: 1, style: SliderStyle.OutSet })
