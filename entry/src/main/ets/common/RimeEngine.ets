@@ -231,20 +231,23 @@ class RimeEngineImpl {
     return this.ready ? getOption('ascii_mode') : false;
   }
 
-  /** 简/繁：librime 的 simplification 选项（方案里默认 true） */
+  /**
+   * 简/繁：这个方案的 simplifier 用的是 option_name: zh_hans
+   * （见 luna_pinyin.schema.yaml 的 simplifier 段），不是 librime 默认的 simplification。
+   */
   toggleSimplified(): boolean {
     if (!this.ready) {
       return false;
     }
-    const next: boolean = !getOption('simplification');
-    setOption('simplification', next);
-    hilog.info(DOMAIN, TAG, 'simplification=%{public}s', String(next));
+    const next: boolean = !getOption('zh_hans');
+    setOption('zh_hans', next);
+    hilog.info(DOMAIN, TAG, 'zh_hans=%{public}s', String(next));
     this.publish();
     return next;
   }
 
   isSimplified(): boolean {
-    return this.ready ? getOption('simplification') : true;
+    return this.ready ? getOption('zh_hans') : true;
   }
 
   /** 中文/英文标点：ascii_punct=false 即中文标点 */

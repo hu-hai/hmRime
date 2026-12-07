@@ -141,29 +141,54 @@ struct CandidatePanel {
     return w;
   }
 
-  /** 估出这一帧需要的宽度并上报；内容变化才上报，避免抖动 */
+  /**
+   * 估出这一帧需要的宽度并上报。
+   *
+   * 以前漏算了外层 Row 的 space：外层每个子元素之间都有 GAP，
+   * 子元素个数算少了就会把翻页箭头挤到窗口外（真机反馈：右侧被裁）。
+   * 这里按「子元素宽度之和 + GAP*(n-1) + 内边距 + 余量」算。
+   */
   private reportWidth(): void {
-    const hasContent: boolean = this.preedit.length > 0 || this.candidates().length > 0;
+    const cands: string[] = this.candidates();
+    const hasContent: boolean = this.preedit.length > 0 || cands.length > 0;
     if (!hasContent) {
       return;
     }
-    let w: number = PAD + 3 * CHIP_W + 2 * GAP;
+    let sum: number = 3 * CHIP_W;
+    let children: number = 3;
+
     if (this.preedit.length > 0) {
-      w += GAP + this.textWidth(this.preeditWithCaret(), 17, 9) + GAP + 2;
+      // preedit Row（内部 space 2）+ Divider（1vp）
+      sum += this.textWidth(this.preeditWithCaret(), 17, 9) + 2 + 1;
+      children += 2;
     }
-    const cands: string[] = this.candidates();
-    for (let i = 0; i < cands.length; i++) {
-      w += GAP + 12 + this.textWidth(cands[i], 17, 9);
+    if (cands.length > 0) {
+      let cw: number = 0;
+      for (let i = 0; i < cands.length; i++) {
+        // 每个候选：左右 padding 12 + 序号 6 + 候选项宽度，候选之间再留 GAP
+        cw += 12 + 6 + this.textWidth(cands[i], 17, 9);
+        if (i > 0) {
+          cw += GAP;
+        }
+      }
+      sum += cw;
+      children += 1;
+    } else {
+      sum += this.textWidth('鸿蒙 Rime · 就绪', 11, 9);
+      children += 1;
     }
     if (this.page > 0 || !this.lastPage) {
-      w += GAP + 2 * ARROW_W + 12;
+      // 翻页块：‹(ARROW_W) + 2 + 页码 + 2 + ›(ARROW_W)
+      sum += 2 * ARROW_W + 4 + 9;
+      children += 1;
     }
+    const w: number = PAD + sum + GAP * (children - 1) + 12;
     if (Math.abs(w - this.reportedWidth) >= 8) {
       this.reportedWidth = w;
+      hilog.info(DOMAIN, TAG, 'report width=%{public}d children=%{public}d', w, children);
       RimeEngine.requestPanelWidth(w);
     }
   }
-
   private pick(idx: number): void {
     hilog.info(DOMAIN, TAG, 'pick %{public}d', idx);
     RimeEngine.selectFromPanel(idx);
