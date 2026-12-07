@@ -65,6 +65,7 @@ let cache: RimeSettings = {
 let version: number = 0;
 /** 上次读到的文件戳（mtime*1e3 + size），用来判断要不要重新解析 */
 let stamp: number = -1;
+let lastText: string = '';
 
 /** 当前生效的设置（内存缓存，读不到存储时的兜底也是它） */
 export function currentSettings(): RimeSettings {
@@ -81,6 +82,8 @@ function settingsPath(context: common.Context): string {
   // /data/storage/el2/base/haps/entry/files，是同一个物理目录，能直接共享一个 JSON。
   // （getApplicationContext().filesDir 指向 /data/storage/el2/base/files，
   //   实测两边写入并不落盘，不能用作跨进程通道。）
+  // 实测：UIAbility 与 InputMethodExtensionAbility 的 filesDir 落到同一个物理目录
+  // /data/app/el2/100/base/<bundle>/haps/entry/files，两边能共享同一个 JSON。
   return context.filesDir + '/' + FILE_NAME;
 }
 
@@ -161,20 +164,24 @@ function parse(text: string): RimeSettings {
 /** 从共享文件读一次（文件没变就直接用缓存），写进缓存并返回 */
 export function loadSettings(context: common.Context): RimeSettings {
   const path: string = settingsPath(context);
-  const now: number = fileStamp(path);
-  hilog.info(DOMAIN, TAG, 'settings path=%{public}s stamp=%{public}d', path, now);
-  if (now < 0) {
+  let text: string = '';
+  try {
+    text = fs.readTextSync(path);
+  } catch (e) {
     // 文件还不存在：先落一份默认值，避免每个进程都去 stat 一个不存在的路径（原生层会刷错误日志）
+    hilog.info(DOMAIN, TAG, 'settings missing, write default: %{public}s', path);
     saveSettings(context, cache);
     return cache;
   }
-  if (now === stamp) {
+  // 用「文件内容」而不是 mtime/size 判断变化：文件只有百来字节，
+  // 而 mtime 只到秒、size 又常常相同，连续改动会被判成“没变”而读到旧缓存。
+  if (text === lastText) {
     return cache;
   }
   try {
-    const text: string = fs.readTextSync(path);
+    lastText = text;
     cache = parse(text);
-    stamp = now;
+    stamp = fileStamp(path);
     version++;
     hilog.info(DOMAIN, TAG, 'loaded limit=%{public}d size=%{public}d dark=%{public}s comment=%{public}s',
       cache.candidateLimit, cache.fontSize, cache.darkMode, String(cache.showComment));
@@ -184,8 +191,17 @@ export function loadSettings(context: common.Context): RimeSettings {
   return cache;
 }
 
-/** 保存到共享文件并立即生效；返回是否落盘成功 */
+/** 保存到共享文件并广播事件（设置窗口用）；返回是否落盘成功 */
 export function saveSettings(context: common.Context, next: RimeSettings): boolean {
+  return writeSettings(context, next, true);
+}
+
+/** 只落盘、不广播（扩展收到事件后持久化用，避免「存盘→广播→再收到」的自我循环） */
+export function persistSettings(context: common.Context, next: RimeSettings): boolean {
+  return writeSettings(context, next, false);
+}
+
+function writeSettings(context: common.Context, next: RimeSettings, broadcast: boolean): boolean {
   const clean: RimeSettings = {
     candidateLimit: clampInt(next.candidateLimit, 3, 9, DEFAULT_SETTINGS.candidateLimit),
     fontSize: clampInt(next.fontSize, 12, 24, DEFAULT_SETTINGS.fontSize),
@@ -214,7 +230,9 @@ export function saveSettings(context: common.Context, next: RimeSettings): boole
     stamp = fileStamp(path);
     hilog.info(DOMAIN, TAG, 'saved limit=%{public}d size=%{public}d dark=%{public}s',
       clean.candidateLimit, clean.fontSize, clean.darkMode);
-    publishSettings(clean);
+    if (broadcast) {
+      publishSettings(clean);
+    }
     return true;
   } catch (e) {
     hilog.error(DOMAIN, TAG, 'save failed: %{public}s', String(e));
@@ -228,8 +246,12 @@ export function resetSettings(context: common.Context): boolean {
 }
 /** 把设置序列化成一行 JSON（文件与跨进程事件共用同一格式） */
 function toJson(s: RimeSettings): string {
+  // 必须带上全部字段：事件是跨进程唯一的实时通道，漏字段会让对面 parse 成默认值
+  // （曾经漏了 simplified/punct，表现为「点繁体、对面仍是简体」）
   return '{"candidateLimit":' + s.candidateLimit + ',"fontSize":' + s.fontSize
-    + ',"darkMode":"' + s.darkMode + '","showComment":' + s.showComment + '}';
+    + ',"darkMode":"' + s.darkMode + '","showComment":' + s.showComment
+    + ',"ascii":' + s.ascii + ',"simplified":' + s.simplified + ',"punct":' + s.punct
+    + ',"schema":"' + s.schema + '"}';
 }
 
 /**

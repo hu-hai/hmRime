@@ -15,7 +15,7 @@ import { hilog, hidebug } from '@kit.PerformanceAnalysisKit';
 import { Want } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { prepareUserData } from '../common/EngineData';
-import { loadSettings, subscribeSettings } from '../common/Settings';
+import { loadSettings, persistSettings, subscribeSettings, settingsVersion, RimeSettings } from '../common/Settings';
 import {
   RimeEngine, initPanelState, panelStorage,
   XK_BACKSPACE, XK_RETURN, XK_ESCAPE, XK_LEFT, XK_UP, XK_RIGHT, XK_DOWN, XK_PRIOR, XK_NEXT
@@ -82,14 +82,23 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   private memTimer: number = -1;
   /** 设置轮询：设置页在另一个进程写 preferences，扩展这边定时重读 */
   private settingsTimer: number = -1;
+  private appliedSettingsVersion: number = -1;
 
   onCreate(want: Want): void {
     hilog.info(DOMAIN, TAG, 'onCreate');
     initPanelState();
     // 设置页在另一个进程，跨进程只能靠公共事件传过来；收到后立刻刷新候选与尺寸
     subscribeSettings((next) => {
-      hilog.info(DOMAIN, TAG, 'settings event applied limit=%{public}d size=%{public}d dark=%{public}s',
-        next.candidateLimit, next.fontSize, next.darkMode);
+      hilog.info(DOMAIN, TAG, 'settings event applied limit=%{public}d size=%{public}d dark=%{public}s zh_hans=%{public}s punct=%{public}s',
+        next.candidateLimit, next.fontSize, next.darkMode, String(next.simplified), String(next.punct));
+      // 设置窗口在另一个进程里写文件，扩展读不到那份文件；
+      // 这里把选项真正打到引擎上，并把面板需要的值通过 panelStorage 推过去。
+      const applied: boolean = RimeEngine.applyLiveSettings(next);
+      // 扩展与设置窗口的 filesDir 其实是两个沙箱，这里把收到的值存进扩展自己那份，
+      // 冷启动时才能恢复用户的设置
+      persistSettings(this.context, next);
+      this.appliedSettingsVersion = settingsVersion();
+      hilog.info(DOMAIN, TAG, 'engine live apply=%{public}s', String(applied));
       RimeEngine.publish();
     });
     RimeEngine.setResizeSink((w: number) => {
@@ -591,10 +600,8 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     if (this.settingsTimer >= 0) {
       return;
     }
+    // 不再轮询：跨进程各有一份沙箱文件，轮询会把设置窗口刚推送的值覆盖回旧值
     loadSettings(this.context);
-    this.settingsTimer = setInterval(() => {
-      loadSettings(this.context);
-    }, 2000);
   }
 
   private stopSettingsPolling(): void {

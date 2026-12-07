@@ -10,6 +10,7 @@
  * 候选面板轮询到 KEY_OPEN_SETTINGS 就切到设置视图。
  */
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { common } from '@kit.AbilityKit';
 import { panelStorage, KEY_ASCII, KEY_OPEN_SETTINGS } from '../../common/RimeEngine';
 
 const DOMAIN = 0x0A21;
@@ -51,7 +52,7 @@ struct StatusBarPanel {
         .borderRadius(4)
         .padding({ left: 6, right: 6, top: 2, bottom: 2 })
 
-      // 设置入口：通知候选面板切到设置视图
+      // 设置入口：拉起独立的设置窗口（普通 UIAbility 窗口，不依附输入框）
       Text('⚙')
         .fontSize(13)
         .fontColor('#1A73E8')
@@ -62,7 +63,16 @@ struct StatusBarPanel {
         .textAlign(TextAlign.Center)
         .onClick(() => {
           hilog.info(DOMAIN, TAG, 'status bar settings clicked');
-          panelStorage.setOrCreate<boolean>(KEY_OPEN_SETTINGS, true);
+          try {
+            (getContext(this) as common.UIExtensionContext).startAbility({
+              bundleName: 'org.hmrime.ime',
+              abilityName: 'EntryAbility',
+            }, (err) => {
+              hilog.info(DOMAIN, TAG, 'open settings cb: %{public}s', String(err));
+            });
+          } catch (e) {
+            hilog.error(DOMAIN, TAG, 'open settings failed: %{public}s', JSON.stringify(e));
+          }
         })
     }
     .width('100%')

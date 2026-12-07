@@ -15,7 +15,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { common } from '@kit.AbilityKit';
 import { skinById, nextSkinId, loadSkinId, saveSkinId, SKIN_PRESETS, Skin } from '../../common/Skin';
 import {
-  RimeEngine, panelStorage, KEY_OPEN_SETTINGS, KEY_PREEDIT, KEY_CANDIDATES, KEY_HIGHLIGHTED, KEY_CURSOR, KEY_ASCII,
+  RimeEngine, panelStorage, KEY_LIMIT, KEY_FONT, KEY_DARK, KEY_OPEN_SETTINGS, KEY_PREEDIT, KEY_CANDIDATES, KEY_HIGHLIGHTED, KEY_CURSOR, KEY_ASCII,
   KEY_SIMPLIFIED, KEY_PUNCT, KEY_PAGE, KEY_LAST_PAGE, KEY_ERROR
 } from '../../common/RimeEngine';
 import {
@@ -81,10 +81,17 @@ struct CandidatePanel {
     this.tick++;
     if (panelStorage.get<boolean>(KEY_OPEN_SETTINGS) === true) {
       panelStorage.setOrCreate<boolean>(KEY_OPEN_SETTINGS, false);
-      if (this.view !== 'settings') {
-        this.view = 'settings';
-        RimeEngine.requestPanelHeight(240);
-        hilog.info(DOMAIN, TAG, 'open settings from status bar');
+      // 设置走独立窗口：面板只在输入会话里存在，放设置会导致「不聚焦就不出现」+ 宽度随候选数变化
+      try {
+        (getContext(this) as common.UIExtensionContext).startAbility({
+          bundleName: 'org.hmrime.ime',
+          abilityName: 'EntryAbility',
+        }, (err) => {
+          hilog.info(DOMAIN, TAG, 'open settings cb: %{public}s', String(err));
+        });
+        hilog.info(DOMAIN, TAG, 'open settings window');
+      } catch (e) {
+        hilog.error(DOMAIN, TAG, 'open settings failed: %{public}s', JSON.stringify(e));
       }
     }
     if (this.tick % 8 === 0) {
@@ -100,22 +107,21 @@ struct CandidatePanel {
     const pg: number = panelStorage.get<number>(KEY_PAGE) ?? 0;
     const last: boolean = panelStorage.get<boolean>(KEY_LAST_PAGE) ?? true;
     const err: string = panelStorage.get<string>(KEY_ERROR) ?? '';
-    const s: RimeSettings = currentSettings();
-    const ver: number = settingsVersion();
-    const settingsChanged: boolean = ver !== this.seenSettings || s.candidateLimit !== this.candLimit
-      || s.fontSize !== this.fontSize || s.darkMode !== this.darkMode;
+    // 设置窗口在另一个进程，面板只能从 panelStorage 拿它推过来的值
+    const limit: number = panelStorage.get<number>(KEY_LIMIT) ?? this.candLimit;
+    const font: number = panelStorage.get<number>(KEY_FONT) ?? this.fontSize;
+    const dark: string = panelStorage.get<string>(KEY_DARK) ?? this.darkMode;
+    const settingsChanged: boolean = limit !== this.candLimit || font !== this.fontSize || dark !== this.darkMode;
     const changed: boolean = p !== this.preedit || c !== this.candRaw || h !== this.highlighted
       || cur !== this.cursor || asc !== this.ascii || sim !== this.simplified || pun !== this.punct
       || pg !== this.page || last !== this.lastPage || err !== this.errorText || settingsChanged;
     if (!changed) {
       return;
     }
-    this.seenSettings = ver;
-    this.candLimit = s.candidateLimit;
-    this.schemaLabel = RimeEngine.currentSchemaLabel();
-    this.fontSize = s.fontSize;
-    if (s.darkMode !== this.darkMode) {
-      this.darkMode = s.darkMode;
+    this.candLimit = limit;
+    this.fontSize = font;
+    if (dark !== this.darkMode) {
+      this.darkMode = dark;
       this.applyDarkMode();
     }
     this.preedit = p;

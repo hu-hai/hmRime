@@ -60,6 +60,9 @@ export const KEY_PUNCT = 'rimePunct';
 export const KEY_PAGE = 'rimePage';
 export const KEY_LAST_PAGE = 'rimeLastPage';
 export const KEY_ERROR = 'rimeError';
+export const KEY_LIMIT = 'rimeLimit';
+export const KEY_FONT = 'rimeFont';
+export const KEY_DARK = 'rimeDark';
 /** 状态栏上的 ⚙ 被点击后置 true，候选面板看到就切到设置视图 */
 export const KEY_OPEN_SETTINGS = 'rimeOpenSettings';
 export const KEY_LAT = 'rimeLatency';
@@ -128,6 +131,8 @@ class RimeEngineImpl {
   private appContext: common.Context | undefined = undefined;
   /** 定制文件的指纹，参与部署指纹判断 */
   private customStamp: string = '';
+  private sharedDir: string = '';
+  private appCtx: common.Context | undefined = undefined;
   /** 按键耗时（ms），只保留最近 200 次 */
   private latencies: number[] = [];
   /** 本次会话起点，用于统计首字延迟 */
@@ -159,6 +164,34 @@ class RimeEngineImpl {
     return task;
   }
 
+  /** 临时诊断：把 librime 最新日志与 build 目录状态打到 hilog（排除设备侧不可读文件的问题） */
+  private debugDumpRime(userDir: string, tag: string): void {
+    try {
+      const buildDir: string = userDir + '/build';
+      const names: string[] = fs.listFileSync(buildDir);
+      hilog.info(DOMAIN, TAG, 'build[%{public}s] files=%{public}s', tag, names.join(','));
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'build[%{public}s] unreadable', tag);
+    }
+    try {
+      const logDir: string = userDir + '/log';
+      const logs: string[] = fs.listFileSync(logDir);
+      logs.sort();
+      const newest: string = logs[logs.length - 1];
+      const text: string = fs.readTextSync(logDir + '/' + newest);
+      const lines: string[] = text.split('\n');
+      const tail: string[] = lines.slice(Math.max(0, lines.length - 12));
+      hilog.info(DOMAIN, TAG, 'rime log %{public}s tail:', newest);
+      for (const ln of tail) {
+        const s: string = ln.trim();
+        if (s.length > 0) {
+          hilog.info(DOMAIN, TAG, '| %{public}s', s);
+        }
+      }
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'log[%{public}s] unreadable', tag);
+    }
+  }
   private async doInit(context: common.Context): Promise<boolean> {
     const started = Date.now();
     this.appContext = context;
@@ -166,9 +199,22 @@ class RimeEngineImpl {
     this.firstCandidateAt = 0;
     try {
       const sharedDir = prepareRimeData(context);
+      this.sharedDir = sharedDir;
+      const userDirForLog: string = prepareUserData(context);
+      // librime 不会自己建 log 目录，目录不存在时日志静默丢弃
+      try {
+        const logDir: string = userDirForLog + '/log';
+        if (!fs.accessSync(logDir)) {
+          fs.mkdirSync(logDir);
+        }
+      } catch (e) {
+        hilog.warn(DOMAIN, TAG, 'mkdir log failed');
+      }
+      this.debugDumpRime(userDirForLog, 'before');
       const userDir = prepareUserData(context);
       // 定制入口：<filesDir>/custom/*.yaml 覆盖到 rime-shared，指纹变化会触发重新部署
       this.customStamp = prepareCustomData(context);
+      this.appCtx = context;
       // 上次会话没正常结束（崩溃/被杀）：librime 的 build 缓存可能半成品，先清掉重来
       if (this.detectCrash(userDir)) {
         // 不删 build：删掉后 librime 的增量部署可能只补 yaml、不重建词典，
@@ -270,6 +316,11 @@ class RimeEngineImpl {
       // 必须等词典表真的落盘，否则这段时间用户敲字就是「字母原样进编辑框、没候选」。
       const built: boolean = await this.waitBuildDone(userDir, 90000);
       hilog.info(DOMAIN, TAG, 'deploy build done=%{public}s', String(built));
+      if (!built) {
+        // 部署卡住时把 librime 自己的日志尾巴打出来（否则只知道「表没生成」不知道原因）
+        this.debugDumpRime(userDir, 'build-fail');
+        return false;
+      }
       const nextFp: string = this.fingerprint(userDir);
       try {
         const file = fs.openSync(stampPath, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
@@ -656,13 +707,61 @@ class RimeEngineImpl {
     setOption('zh_hans', s.simplified);
     setOption('ascii_punct', !s.punct);
     if (s.schema.length > 0 && s.schema !== 'luna_pinyin') {
-      const ok: boolean = selectSchema(s.schema);
-      hilog.info(DOMAIN, TAG, 'restore schema %{public}s => %{public}s', s.schema, String(ok));
+      // 方案文件不在包里时不能恢复：select_schema 会「成功」但引擎实际没有可用词典，
+      // 表现为 processKey 全部 not consumed、候选条空白（真机踩过）。
+      let available: boolean = false;
+      try {
+        fs.accessSync(this.sharedDir + '/' + s.schema + '.schema.yaml');
+        available = true;
+      } catch (e) {
+        available = false;
+      }
+      if (!available) {
+        hilog.warn(DOMAIN, TAG, 'schema %{public}s missing, fallback to luna_pinyin', s.schema);
+        const fixed: RimeSettings = {
+          candidateLimit: s.candidateLimit,
+          fontSize: s.fontSize,
+          darkMode: s.darkMode,
+          showComment: s.showComment,
+          schema: 'luna_pinyin',
+          ascii: s.ascii,
+          simplified: s.simplified,
+          punct: s.punct
+        };
+        const c: common.Context | undefined = this.appCtx;
+        if (c) {
+          saveSettings(c, fixed);
+        }
+      } else {
+        const ok: boolean = selectSchema(s.schema);
+        hilog.info(DOMAIN, TAG, 'restore schema %{public}s => %{public}s', s.schema, String(ok));
+      }
     }
     hilog.info(DOMAIN, TAG, 'restore modes ascii=%{public}s zh_hans=%{public}s punct=%{public}s',
       String(s.ascii), String(s.simplified), String(s.punct));
   }
 
+  /**
+   * 设置窗口（另一个进程）改了设置：这里既要改引擎选项，也要把值推给候选面板。
+   * 面板读不到设置窗口的沙箱文件，只能靠面板 storage 传递。
+   */
+  applyLiveSettings(s: RimeSettings): boolean {
+    if (!this.ready) {
+      return false;
+    }
+    setOption('ascii_mode', s.ascii);
+    setOption('zh_hans', s.simplified);
+    setOption('ascii_punct', !s.punct);
+    panelStorage.setOrCreate<number>(KEY_LIMIT, s.candidateLimit);
+    panelStorage.setOrCreate<number>(KEY_FONT, s.fontSize);
+    panelStorage.setOrCreate<string>(KEY_DARK, s.darkMode);
+    this.publish();
+    // 回读引擎自己的 option，区分「没送到引擎」和「送了但引擎不认」
+    hilog.info(DOMAIN, TAG, 'live settings applied want zh_hans=%{public}s ascii_punct=%{public}s limit=%{public}d | engine zh_hans=%{public}s ascii_punct=%{public}s',
+      String(s.simplified), String(!s.punct), s.candidateLimit,
+      String(getOption('zh_hans')), String(getOption('ascii_punct')));
+    return true;
+  }
   /** 手动重新部署：删 build 后走 librime 的完整部署流程（设置页/定制改完之后用） */
   async redeploy(context: common.Context): Promise<boolean> {
     const userDir: string = await prepareUserData(context);
