@@ -1,4 +1,4 @@
-/**
+﻿/**
  * librime 会话封装（进程内单例）。
  *
  * 设计要点：
@@ -22,11 +22,18 @@ const TAG = 'HmRime/Engine';
 export const XK_BACKSPACE = 0xFF08;
 export const XK_RETURN = 0xFF0D;
 export const XK_ESCAPE = 0xFF1B;
+export const XK_LEFT = 0xFF51;
+export const XK_UP = 0xFF52;
+export const XK_RIGHT = 0xFF53;
+export const XK_DOWN = 0xFF54;
+export const XK_PRIOR = 0xFF55;
+export const XK_NEXT = 0xFF56;
 export const XK_SPACE = 0x0020;
 
 export const KEY_PREEDIT = 'rimePreedit';
 export const KEY_CANDIDATES = 'rimeCandidates';
 export const KEY_HIGHLIGHTED = 'rimeHighlighted';
+export const KEY_CURSOR = 'rimeCursor';
 
 /**
  * 面板窗口独立的 LocalStorage。
@@ -37,12 +44,14 @@ interface PanelState {
   rimePreedit: string;
   rimeCandidates: string;
   rimeHighlighted: number;
+  rimeCursor: number;
 }
 
 const INITIAL_PANEL_STATE: PanelState = {
   rimePreedit: '',
   rimeCandidates: '[]',
-  rimeHighlighted: 0
+  rimeHighlighted: 0,
+  rimeCursor: 0
 };
 
 export const panelStorage: LocalStorage = new LocalStorage(INITIAL_PANEL_STATE);
@@ -52,6 +61,7 @@ export function initPanelState(): void {
   panelStorage.setOrCreate<string>(KEY_PREEDIT, '');
   panelStorage.setOrCreate<string>(KEY_CANDIDATES, '[]');
   panelStorage.setOrCreate<number>(KEY_HIGHLIGHTED, 0);
+  panelStorage.setOrCreate<number>(KEY_CURSOR, 0);
 }
 
 class RimeEngineImpl {
@@ -193,6 +203,7 @@ class RimeEngineImpl {
     panelStorage.setOrCreate<string>(KEY_PREEDIT, ctx.preedit);
     panelStorage.setOrCreate<string>(KEY_CANDIDATES, JSON.stringify(texts));
     panelStorage.setOrCreate<number>(KEY_HIGHLIGHTED, ctx.highlighted);
+    panelStorage.setOrCreate<number>(KEY_CURSOR, ctx.cursor);
   }
 }
 

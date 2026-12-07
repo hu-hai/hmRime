@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 输入法扩展：把物理键盘事件转给 librime，并把结果写回宿主编辑框。
  *
  * 按键约定（真机 API 24 实测）：
@@ -13,7 +13,10 @@ import { Action } from '@ohos.multimodalInput.keyEvent';
 import { display } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { Want } from '@kit.AbilityKit';
-import { RimeEngine, initPanelState, panelStorage, XK_BACKSPACE, XK_RETURN, XK_ESCAPE } from '../common/RimeEngine';
+import {
+  RimeEngine, initPanelState, panelStorage,
+  XK_BACKSPACE, XK_RETURN, XK_ESCAPE, XK_LEFT, XK_UP, XK_RIGHT, XK_DOWN, XK_PRIOR, XK_NEXT
+} from '../common/RimeEngine';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/Ext';
@@ -27,14 +30,26 @@ const KEYCODE_FORWARD_DEL = 2071;
 const KEYCODE_ENTER = 2054;
 const KEYCODE_ESCAPE = 2070;
 const KEYCODE_SPACE = 2050;
+const KEYCODE_DPAD_UP = 2012;
+const KEYCODE_DPAD_DOWN = 2013;
+const KEYCODE_DPAD_LEFT = 2014;
+const KEYCODE_DPAD_RIGHT = 2015;
+const KEYCODE_PAGE_UP = 2068;
+const KEYCODE_PAGE_DOWN = 2069;
 
 export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   private client: inputMethodEngine.InputClient | undefined = undefined;
   private controller: inputMethodEngine.KeyboardController | undefined = undefined;
   private panel: inputMethodEngine.Panel | undefined = undefined;
   private panelReady: boolean = false;
-  private lastUni: number = -1;
-  private lastUniTs: number = 0;
+  private recentKeys: Map<number, number> = new Map();
+  private recentResult: Map<number, boolean> = new Map();
+  /** 已写进宿主编辑框的预上屏字符数（0 表示没有预上屏） */
+  private preeditLen: number = 0;
+  /** 编辑框是否支持预上屏（真实删除）；不支持就只在面板显示组合态 */
+  private inlinePreedit: boolean = false;
+  /** 编辑框操作的串行链 */
+  private editorChain: Promise<void> = Promise.resolve();
 
   onCreate(want: Want): void {
     hilog.info(DOMAIN, TAG, 'onCreate');
@@ -47,6 +62,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       (kbController: inputMethodEngine.KeyboardController, textClient: inputMethodEngine.InputClient) => {
         this.controller = kbController;
         this.client = textClient;
+        this.preeditLen = 0;
         hilog.info(DOMAIN, TAG, 'inputStart');
         RimeEngine.setCommitSink((text: string) => {
           this.insertAndClear(text);
@@ -65,12 +81,18 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     ime.on('inputStop', () => {
       hilog.info(DOMAIN, TAG, 'inputStop');
       RimeEngine.clear();
+      this.preeditLen = 0;
       this.client = undefined;
       this.hidePanel();
     });
 
     kb.on('keyDown', (event: inputMethodEngine.KeyEvent) => {
-      return false;
+      // 空格/回车/退格/ESC 不走 keyEvent 通道（真机实测），这里补一条通路。
+      const sym: number = this.keyCodeToSym(event.keyCode);
+      if (sym < 0) {
+        return false;
+      }
+      return this.processSymbol(sym);
     });
 
     kb.on('keyUp', (event: inputMethodEngine.KeyEvent) => {
@@ -95,30 +117,78 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     if (event.action !== Action.DOWN) {
       return false;
     }
-    // 同一字符在 10ms 内重复投递：先记日志并抑制，确认是系统重投后改成按时间窗去重
-    const now = Date.now();
-    if (event.unicodeChar === this.lastUni && now - this.lastUniTs < 10) {
-      hilog.warn(DOMAIN, TAG, 'dup-suppressed uni=%{public}d', event.unicodeChar);
-      this.lastUniTs = now;
-      return true;
-    }
-    this.lastUni = event.unicodeChar;
-    this.lastUniTs = now;
-    if (!RimeEngine.isReady()) {
-      return false;
-    }
     if (event.ctrlKey || event.altKey) {
       return false;
     }
-
     const sym: number = this.toKeysym(event);
     if (sym < 0) {
       return false;
     }
+    return this.processSymbol(sym);
+  }
 
+  /**
+   * 两条通道（keyEvent / keyDown）可能同时送来同一个键：
+   * 同一 keysym 在 20ms 内只处理一次，避免重复上字。
+   */
+  private processSymbol(sym: number): boolean {
+    if (!RimeEngine.isReady()) {
+      return false;
+    }
+    const now = Date.now();
+    const last: number = this.recentKeys.get(sym) ?? 0;
+    if (now - last < 20) {
+      // 两条通道送来的同一个键：沿用上次的结果，不能一律返回 true，
+      // 否则 退格/方向键 会被吞掉，应用那边收不到、删不掉字。
+      const prev: boolean = this.recentResult.get(sym) ?? false;
+      hilog.info(DOMAIN, TAG, 'skip dup sym=%{public}d prev=%{public}s', sym, String(prev));
+      return prev;
+    }
+    this.recentKeys.set(sym, now);
+    if (this.recentKeys.size > 32) {
+      this.recentKeys.clear();
+      this.recentResult.clear();
+      this.recentKeys.set(sym, now);
+    }
     const consumed: boolean = RimeEngine.key(sym, 0);
+    this.recentResult.set(sym, consumed);
     this.syncEditor(consumed);
     return consumed;
+  }
+
+  /** inputMethodEngine.KeyEvent.keyCode → X11 keysym */
+  private keyCodeToSym(code: number): number {
+    if (code === KEYCODE_SPACE) {
+      return 0x20;
+    }
+    if (code === KEYCODE_DEL || code === KEYCODE_FORWARD_DEL) {
+      return XK_BACKSPACE;
+    }
+    if (code === KEYCODE_ENTER) {
+      return XK_RETURN;
+    }
+    if (code === KEYCODE_ESCAPE) {
+      return XK_ESCAPE;
+    }
+    if (code === KEYCODE_DPAD_UP) {
+      return XK_UP;
+    }
+    if (code === KEYCODE_DPAD_DOWN) {
+      return XK_DOWN;
+    }
+    if (code === KEYCODE_DPAD_LEFT) {
+      return XK_LEFT;
+    }
+    if (code === KEYCODE_DPAD_RIGHT) {
+      return XK_RIGHT;
+    }
+    if (code === KEYCODE_PAGE_UP) {
+      return XK_PRIOR;
+    }
+    if (code === KEYCODE_PAGE_DOWN) {
+      return XK_NEXT;
+    }
+    return -1;
   }
 
   /** multimodal KeyEvent → X11 keysym；无法映射返回 -1 */
@@ -136,38 +206,110 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     if (code === KEYCODE_ESCAPE) {
       return XK_ESCAPE;
     }
+    if (code === KEYCODE_DPAD_UP) {
+      return XK_UP;
+    }
+    if (code === KEYCODE_DPAD_DOWN) {
+      return XK_DOWN;
+    }
+    if (code === KEYCODE_DPAD_LEFT) {
+      return XK_LEFT;
+    }
+    if (code === KEYCODE_DPAD_RIGHT) {
+      return XK_RIGHT;
+    }
+    if (code === KEYCODE_PAGE_UP) {
+      return XK_PRIOR;
+    }
+    if (code === KEYCODE_PAGE_DOWN) {
+      return XK_NEXT;
+    }
     if (code === KEYCODE_SPACE) {
       return 0x20;
     }
     return -1;
   }
 
-  /** 上屏文本写入宿主编辑框 */
+  /**
+   * 所有编辑框写操作排进一条 Promise 链：delete → insert 的先后必须严格，
+   * 否则会出现“拼音删不掉、汉字被吞”。
+   */
+  private enqueueEditorOp(op: () => Promise<void>): void {
+    this.editorChain = this.editorChain.then(op).catch((e: Error) => {
+      hilog.error(DOMAIN, TAG, 'editor op failed: %{public}s', e.message);
+    });
+  }
+
+  /** 上屏文本写入宿主编辑框（先把预上屏的拼音删掉） */
   private insertAndClear(text: string): void {
     const client = this.client;
     if (client === undefined) {
       return;
     }
+    this.enqueueEditorOp(async () => {
+      await this.deletePreeditAsync(client);
+      try {
+        client.insertTextSync(text);
+        hilog.info(DOMAIN, TAG, 'insertText len=%{public}d', text.length);
+      } catch (e) {
+        hilog.error(DOMAIN, TAG, 'insertText failed: %{public}s', (e as Error).message);
+      }
+    });
+  }
+
+  /**
+   * 删除已写入的预上屏。返回 false 说明该编辑框不支持删除
+   * （真机上浏览器编辑框的 deleteBackwardSync 是静默空操作），
+   * 此时退回“组合态只显示在面板里”。
+   */
+  private async deletePreeditAsync(client: inputMethodEngine.InputClient): Promise<boolean> {
+    if (this.preeditLen === 0) {
+      return true;
+    }
+    const n: number = this.preeditLen;
+    this.preeditLen = 0;
     try {
-      client.insertText(text);
+      const ok: boolean = await client.deleteBackward(n);
+      hilog.info(DOMAIN, TAG, 'deleteBackward n=%{public}d ok=%{public}s', n, String(ok));
+      if (!ok) {
+        this.inlinePreedit = false;
+        hilog.warn(DOMAIN, TAG, '编辑框不支持 deleteBackward，组合态改在面板显示');
+      }
+      return ok;
     } catch (e) {
-      hilog.error(DOMAIN, TAG, 'insertText failed: %{public}s', (e as Error).message);
+      this.inlinePreedit = false;
+      hilog.error(DOMAIN, TAG, 'deleteBackward failed: %{public}s，组合态改在面板显示', (e as Error).message);
+      return false;
     }
   }
 
   /**
-   * 把组合态回显到编辑框：用预上屏（setPreviewText）显示拼音，
-   * 部分编辑框不支持预上屏（12800011），此时降级为只更新候选窗。
+   * 组合态回显：自己维护预上屏（insertText + deleteBackward）。
+   * 不用 setPreviewText——它的 range 是“被替换文本的范围”，各编辑框实现不一致。
    */
   private syncEditor(consumed: boolean): void {
-    // 预上屏（setPreviewText）的 range 语义是“被替换的文本范围”，
-    // 传 {0,0} 会把文本插到行首、导致光标跳走与内容错乱；MVP 先不预上屏，
-    // 组合态只在候选窗里显示拼音。
+    const client = this.client;
+    if (client === undefined) {
+      return;
+    }
     const ctx = RimeEngine.context();
     if (consumed) {
-      hilog.info(DOMAIN, TAG, 'preedit="%{public}s" cands=%{public}d',
-        ctx.preedit, ctx.candidates.length);
+      hilog.info(DOMAIN, TAG, 'preedit="%{public}s" cands=%{public}d', ctx.preedit, ctx.candidates.length);
     }
+    if (!this.inlinePreedit) {
+      return;
+    }
+    this.enqueueEditorOp(async () => {
+      await this.deletePreeditAsync(client);
+      if (consumed && ctx.preedit.length > 0) {
+        try {
+          client.insertTextSync(ctx.preedit);
+          this.preeditLen = ctx.preedit.length;
+        } catch (e) {
+          hilog.error(DOMAIN, TAG, 'insertText(preedit) failed: %{public}s', (e as Error).message);
+        }
+      }
+    });
   }
 
   // ---------------------------------------------------------------- 面板
@@ -196,16 +338,21 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     }
     this.panel = panel;
     await panel.setUiContent('inputmethod/pages/Panel', panelStorage);
+    // 面板尺寸单位是 px，而页面里的字号/内边距是 vp：必须按屏幕密度换算，
+    // 否则在 3x 屏上 560x64 只有 187x21 vp，内容会被裁掉（表现为“面板空白”）。
     let width = PANEL_WIDTH;
-    const height = PANEL_HEIGHT;
+    let height = PANEL_HEIGHT;
     try {
       const d = display.getDefaultDisplaySync();
-      width = Math.min(PANEL_WIDTH, d.width);
-      hilog.info(DOMAIN, TAG, 'display %{public}dx%{public}d', d.width, d.height);
+      const density: number = d.densityPixels > 0 ? d.densityPixels : 1;
+      width = Math.min(PANEL_WIDTH * density, d.width);
+      height = Math.round(PANEL_HEIGHT * density);
+      hilog.info(DOMAIN, TAG, 'display %{public}dx%{public}d density=%{public}f',
+        d.width, d.height, density);
     } catch (e) {
       hilog.error(DOMAIN, TAG, 'getDefaultDisplaySync failed');
     }
-    await panel.resize(width, height);
+    await panel.resize(Math.round(width), height);
     this.panelReady = true;
     hilog.info(DOMAIN, TAG, 'panel ready %{public}dx%{public}d', width, height);
   }
@@ -215,7 +362,9 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       .then(() => {
         const panel = this.panel;
         if (panel !== undefined) {
-          return panel.show();
+          return panel.show().then(() => {
+            hilog.info(DOMAIN, TAG, 'panel shown');
+          });
         }
         return Promise.resolve();
       })
