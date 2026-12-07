@@ -44,6 +44,8 @@ export const KEY_PUNCT = 'rimePunct';
 export const KEY_PAGE = 'rimePage';
 export const KEY_LAST_PAGE = 'rimeLastPage';
 export const KEY_ERROR = 'rimeError';
+/** 状态栏上的 ⚙ 被点击后置 true，候选面板看到就切到设置视图 */
+export const KEY_OPEN_SETTINGS = 'rimeOpenSettings';
 export const KEY_LAT = 'rimeLatency';
 
 /**
@@ -640,6 +642,12 @@ class RimeEngineImpl {
   /** 面板把想要的高度（vp）报给扩展：设置视图比候选条高 */
   setHeightSink(sink: (vpHeight: number) => void): void {
     this.heightSink = sink;
+  }
+
+  /** 状态栏点击 ⚙：置一次请求，候选面板消费后自动清掉 */
+  requestOpenSettings(): void {
+    panelStorage.setOrCreate<boolean>(KEY_OPEN_SETTINGS, true);
+    hilog.info(DOMAIN, TAG, 'open settings requested from status bar');
   }
 
   requestPanelHeight(vpHeight: number): void {

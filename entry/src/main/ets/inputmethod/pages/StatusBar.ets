@@ -1,11 +1,16 @@
 /**
- * 状态栏小面板（PanelType.STATUS_BAR）：只显示中/英状态。
+ * 输入法状态栏面板（PanelType.STATUS_BAR）。
  *
- * 这是一个 spike：先验证 2in1 上第三方输入法能否创建并常驻 STATUS_BAR 面板，
- * 以及 setUiContent 是否对它生效。
+ * 真机结论（2026-12-07）：这个面板只能在输入会话里显示——没有焦点编辑框时
+ * show() 报 12800003。所以它不等同于「系统状态栏常驻」，
+ * 但会话期间它能停在屏幕右上角，用来承接「⚙ 设置」这类全局入口，
+ * 从而不占用候选窗的横向空间。
+ *
+ * 与候选面板同属扩展进程，点击时直接写模块级的 panelStorage，
+ * 候选面板轮询到 KEY_OPEN_SETTINGS 就切到设置视图。
  */
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { panelStorage, KEY_ASCII } from '../../common/RimeEngine';
+import { panelStorage, KEY_ASCII, KEY_OPEN_SETTINGS } from '../../common/RimeEngine';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/StatusBar';
@@ -33,23 +38,38 @@ struct StatusBarPanel {
     const a: boolean = panelStorage.get<boolean>(KEY_ASCII) ?? false;
     if (a !== this.ascii) {
       this.ascii = a;
-      hilog.info(DOMAIN, TAG, 'status ascii=%{public}s', String(a));
     }
   }
 
   build() {
-    Row() {
+    Row({ space: 6 }) {
+      // 中/英 状态（只读指示，切换走 Shift 或候选窗）
       Text(this.ascii ? '英' : '中')
-        .fontSize(12)
+        .fontSize(11)
         .fontColor(Color.White)
         .backgroundColor(this.ascii ? '#9AA0A6' : '#1A73E8')
-        .borderRadius(6)
-        .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+        .borderRadius(4)
+        .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+
+      // 设置入口：通知候选面板切到设置视图
+      Text('⚙')
+        .fontSize(13)
+        .fontColor('#1A73E8')
+        .backgroundColor('#FFFFFF')
+        .borderRadius(4)
+        .width(24)
+        .height(20)
+        .textAlign(TextAlign.Center)
+        .onClick(() => {
+          hilog.info(DOMAIN, TAG, 'status bar settings clicked');
+          panelStorage.setOrCreate<boolean>(KEY_OPEN_SETTINGS, true);
+        })
     }
     .width('100%')
     .height('100%')
     .justifyContent(FlexAlign.Center)
     .alignItems(VerticalAlign.Center)
-    .backgroundColor('#00000000')
+    .backgroundColor('#F2FFFFFF')
+    .borderRadius(6)
   }
 }

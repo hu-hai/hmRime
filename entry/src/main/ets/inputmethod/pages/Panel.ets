@@ -13,7 +13,7 @@
  */
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
-  RimeEngine, panelStorage, KEY_PREEDIT, KEY_CANDIDATES, KEY_HIGHLIGHTED, KEY_CURSOR, KEY_ASCII,
+  RimeEngine, panelStorage, KEY_OPEN_SETTINGS, KEY_PREEDIT, KEY_CANDIDATES, KEY_HIGHLIGHTED, KEY_CURSOR, KEY_ASCII,
   KEY_SIMPLIFIED, KEY_PUNCT, KEY_PAGE, KEY_LAST_PAGE, KEY_ERROR
 } from '../../common/RimeEngine';
 import {
@@ -70,6 +70,14 @@ struct CandidatePanel {
   /** 从模块级 panelStorage 取最新状态 */
   private pull(): void {
     this.tick++;
+    if (panelStorage.get<boolean>(KEY_OPEN_SETTINGS) === true) {
+      panelStorage.setOrCreate<boolean>(KEY_OPEN_SETTINGS, false);
+      if (this.view !== 'settings') {
+        this.view = 'settings';
+        RimeEngine.requestPanelHeight(240);
+        hilog.info(DOMAIN, TAG, 'open settings from status bar');
+      }
+    }
     if (this.tick % 8 === 0) {
       this.refreshDark();
     }
@@ -201,8 +209,8 @@ struct CandidatePanel {
     if (!hasContent && this.errorText.length === 0) {
       return;
     }
-    let sum: number = 2 * CHIP_W;
-    let children: number = 2;
+    let sum: number = CHIP_W;
+    let children: number = 1;
 
     if (this.preedit.length > 0) {
       // preedit Row（内部 space 2）+ Divider（1vp）
@@ -548,12 +556,6 @@ struct CandidatePanel {
         .borderRadius(4).width(CHIP_W).height(CHIP_H).textAlign(TextAlign.Center)
         .onClick(() => this.toggleAscii())
 
-      // 设置：打开面板内置设置页（同一进程，改完立即生效）
-      Text('⚙')
-        .fontSize(12).fontColor(this.mainColor())
-        .backgroundColor(this.dark ? '#3C4043' : '#F1F3F4')
-        .borderRadius(4).width(CHIP_W).height(CHIP_H).textAlign(TextAlign.Center)
-        .onClick(() => this.toggleView())
 
       if (this.errorText.length > 0) {
         Text(this.errorText)

@@ -32,7 +32,7 @@ const PANEL_HEIGHT = 64;
  * 焦点编辑框时直接报 12800003（input method client error），只能在输入会话里出现，
  * 做不到「脱离输入常驻」，因此先搁置。详见 docs/任务拆解.md 的遗留项。
  */
-const STATUS_BAR_PANEL_ENABLED = false;
+const STATUS_BAR_PANEL_ENABLED = true;
 
 /** @ohos.multimodalInput.keyCode 常用值 */
 const KEYCODE_DEL = 2055;
@@ -102,9 +102,6 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       RimeEngine.retry(this.context);
     });
     this.startMemorySampling();
-    if (STATUS_BAR_PANEL_ENABLED) {
-      this.createStatusBarOnce();
-    }
 
     const ime = inputMethodEngine.getInputMethodAbility();
     const kb = inputMethodEngine.getKeyboardDelegate();
@@ -115,6 +112,10 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
         this.client = textClient;
         this.preeditLen = 0;
         hilog.info(DOMAIN, TAG, 'inputStart');
+        if (STATUS_BAR_PANEL_ENABLED) {
+          // 状态栏面板只能在会话内显示（脱离会话 show() 报 12800003），所以在 inputStart 创建
+          this.createStatusBarOnce();
+        }
         RimeEngine.setCommitSink((text: string) => {
           this.insertAndClear(text);
         });
@@ -139,6 +140,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       this.preeditLen = 0;
       this.client = undefined;
       this.hidePanel();
+      this.hideStatusBar();
     });
 
     kb.on('keyDown', (event: inputMethodEngine.KeyEvent) => {
@@ -428,6 +430,15 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
    */
   private async createStatusBarOnce(): Promise<void> {
     if (this.statusReady) {
+      // 会话重新开始：面板已建好，直接再显示一次
+      const existing = this.statusPanel;
+      if (existing !== undefined) {
+        try {
+          await existing.show();
+        } catch (e) {
+          hilog.warn(DOMAIN, TAG, 'status bar re-show failed');
+        }
+      }
       return;
     }
     try {
@@ -439,8 +450,9 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       const d = display.getDefaultDisplaySync();
       const density: number = d.densityPixels > 0 ? d.densityPixels : 1;
       await panel.setUiContent('inputmethod/pages/StatusBar', panelStorage);
-      await panel.resize(Math.round(64 * density), Math.round(34 * density));
-      await panel.moveTo(d.width - Math.round(120 * density), Math.round(80 * density));
+      await panel.resize(Math.round(84 * density), Math.round(30 * density));
+      // 状态栏面板放右上角，避开候选窗（候选窗在光标附近）
+      await panel.moveTo(d.width - Math.round(100 * density), Math.round(16 * density));
       await panel.show();
       this.statusPanel = panel;
       this.statusReady = true;
@@ -449,6 +461,19 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       const err = e as BusinessError;
       hilog.error(DOMAIN, TAG, 'status bar panel failed: code=%{public}d msg=%{public}s',
         err.code, err.message);
+    }
+  }
+
+  private async hideStatusBar(): Promise<void> {
+    const panel = this.statusPanel;
+    if (panel === undefined) {
+      return;
+    }
+    try {
+      await panel.hide();
+      hilog.info(DOMAIN, TAG, 'status bar hidden');
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'status bar hide failed');
     }
   }
 
