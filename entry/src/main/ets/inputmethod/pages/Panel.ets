@@ -1,17 +1,30 @@
 /**
  * 候选窗面板。
  *
+ * 布局： [中/英] [简/繁] [，/.]  拼音|  ｜ 1 候选  2 候选 …   ‹ 2 ›
+ *
+ * 三个状态块都能点，直接切引擎选项；最右侧翻页。
+ * 面板宽度由本页估算后经 RimeEngine.requestPanelWidth 报给扩展，由扩展 resize 窗口
+ * （窗口尺寸单位是 px，页面是 vp，换算在扩展侧做）。
+ *
  * 不使用 @LocalStorageLink：真机实测 setUiContent(path, storage) 传进去的 LocalStorage
  * 并没有绑定到这一页（页里读到的一直是初始值），但同一进程里模块级的 panelStorage
  * 与扩展写的是同一个实例，所以这里改为定时读 panelStorage 并写进 @State。
  */
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { RimeEngine, panelStorage, KEY_PREEDIT, KEY_CANDIDATES, KEY_HIGHLIGHTED, KEY_CURSOR, KEY_ASCII }
-  from '../../common/RimeEngine';
+import {
+  RimeEngine, panelStorage, KEY_PREEDIT, KEY_CANDIDATES, KEY_HIGHLIGHTED, KEY_CURSOR, KEY_ASCII,
+  KEY_SIMPLIFIED, KEY_PUNCT, KEY_PAGE, KEY_LAST_PAGE
+} from '../../common/RimeEngine';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/Panel';
 const TICK_MS = 80;
+const CHIP_W = 26;
+const CHIP_H = 20;
+const GAP = 8;
+const PAD = 20;
+const ARROW_W = 18;
 
 @Entry
 @Component
@@ -21,7 +34,14 @@ struct CandidatePanel {
   @State highlighted: number = 0;
   @State cursor: number = 0;
   @State ascii: boolean = false;
+  @State simplified: boolean = true;
+  @State punct: boolean = true;
+  @State page: number = 0;
+  @State lastPage: boolean = true;
+  @State dark: boolean = false;
   private timer: number = -1;
+  private tick: number = 0;
+  private reportedWidth: number = 0;
 
   aboutToAppear(): void {
     this.pull();
@@ -38,13 +58,23 @@ struct CandidatePanel {
 
   /** 从模块级 panelStorage 取最新状态 */
   private pull(): void {
+    this.tick++;
+    if (this.tick % 8 === 0) {
+      this.refreshDark();
+    }
     const p: string = panelStorage.get<string>(KEY_PREEDIT) ?? '';
     const c: string = panelStorage.get<string>(KEY_CANDIDATES) ?? '[]';
     const h: number = panelStorage.get<number>(KEY_HIGHLIGHTED) ?? 0;
     const cur: number = panelStorage.get<number>(KEY_CURSOR) ?? 0;
     const asc: boolean = panelStorage.get<boolean>(KEY_ASCII) ?? false;
-    if (p === this.preedit && c === this.candRaw && h === this.highlighted && cur === this.cursor
-      && asc === this.ascii) {
+    const sim: boolean = panelStorage.get<boolean>(KEY_SIMPLIFIED) ?? true;
+    const pun: boolean = panelStorage.get<boolean>(KEY_PUNCT) ?? true;
+    const pg: number = panelStorage.get<number>(KEY_PAGE) ?? 0;
+    const last: boolean = panelStorage.get<boolean>(KEY_LAST_PAGE) ?? true;
+    const changed: boolean = p !== this.preedit || c !== this.candRaw || h !== this.highlighted
+      || cur !== this.cursor || asc !== this.ascii || sim !== this.simplified || pun !== this.punct
+      || pg !== this.page || last !== this.lastPage;
+    if (!changed) {
       return;
     }
     this.preedit = p;
@@ -52,8 +82,31 @@ struct CandidatePanel {
     this.highlighted = h;
     this.cursor = cur;
     this.ascii = asc;
-    hilog.info(DOMAIN, TAG, 'state preedit="%{public}s" cands=%{public}d hl=%{public}d cur=%{public}d',
-      p, c.length, h, cur);
+    this.simplified = sim;
+    this.punct = pun;
+    this.page = pg;
+    this.lastPage = last;
+    hilog.info(DOMAIN, TAG, 'state preedit="%{public}s" cands=%{public}d hl=%{public}d page=%{public}d last=%{public}s',
+      p, this.candidates().length, h, pg, String(last));
+    this.reportWidth();
+  }
+
+  /** 跟随系统深浅色（每 8 个 tick 读一次，避免频繁读配置） */
+  private refreshDark(): void {
+    try {
+      const ctx = this.getUIContext().getHostContext();
+      if (ctx === undefined) {
+        return;
+      }
+      const cfg = ctx.resourceManager.getConfigurationSync();
+      const isDark: boolean = cfg.colorMode === 0;
+      if (isDark !== this.dark) {
+        this.dark = isDark;
+        hilog.info(DOMAIN, TAG, 'colorMode dark=%{public}s', String(isDark));
+      }
+    } catch (e) {
+      // 拿不到就保持浅色
+    }
   }
 
   private candidates(): string[] {
@@ -78,62 +131,177 @@ struct CandidatePanel {
     return `${this.preedit.substring(0, c)}|${this.preedit.substring(c)}`;
   }
 
+  /** 宽字符按 17vp、其它按 9vp 粗估，够用且不依赖测量 API */
+  private textWidth(s: string, wide: number, narrow: number): number {
+    let w: number = 0;
+    for (let i = 0; i < s.length; i++) {
+      const code: number = s.charCodeAt(i);
+      w += code > 0x2E80 ? wide : narrow;
+    }
+    return w;
+  }
+
+  /** 估出这一帧需要的宽度并上报；内容变化才上报，避免抖动 */
+  private reportWidth(): void {
+    const hasContent: boolean = this.preedit.length > 0 || this.candidates().length > 0;
+    if (!hasContent) {
+      return;
+    }
+    let w: number = PAD + 3 * CHIP_W + 2 * GAP;
+    if (this.preedit.length > 0) {
+      w += GAP + this.textWidth(this.preeditWithCaret(), 17, 9) + GAP + 2;
+    }
+    const cands: string[] = this.candidates();
+    for (let i = 0; i < cands.length; i++) {
+      w += GAP + 12 + this.textWidth(cands[i], 17, 9);
+    }
+    if (this.page > 0 || !this.lastPage) {
+      w += GAP + 2 * ARROW_W + 12;
+    }
+    if (Math.abs(w - this.reportedWidth) >= 8) {
+      this.reportedWidth = w;
+      RimeEngine.requestPanelWidth(w);
+    }
+  }
+
   private pick(idx: number): void {
     hilog.info(DOMAIN, TAG, 'pick %{public}d', idx);
     RimeEngine.selectFromPanel(idx);
     this.pull();
   }
 
+  private toggleAscii(): void {
+    RimeEngine.toggleAscii();
+    this.pull();
+  }
+
+  private toggleSimplified(): void {
+    RimeEngine.toggleSimplified();
+    this.pull();
+  }
+
+  private togglePunct(): void {
+    RimeEngine.togglePunct();
+    this.pull();
+  }
+
+  private goPage(prev: boolean): void {
+    if (prev) {
+      RimeEngine.pagePrev();
+    } else {
+      RimeEngine.pageNext();
+    }
+    this.pull();
+  }
+
+  // ------------------------------------------------------------ 配色
+
+  private bgColor(): string {
+    return this.dark ? '#2B2B2B' : '#FFFFFF';
+  }
+
+  private mainColor(): string {
+    return this.dark ? '#E8EAED' : '#202124';
+  }
+
+  private hintColor(): string {
+    return this.dark ? '#9AA0A6' : '#9AA0A6';
+  }
+
+  private accentColor(): string {
+    return this.dark ? '#8AB4F8' : '#1A73E8';
+  }
+
+  private dividerColor(): string {
+    return this.dark ? '#3C4043' : '#DADCE0';
+  }
+
+  private highlightColor(): string {
+    return this.dark ? '#2D3A56' : '#E8F0FE';
+  }
+
   build() {
-    Row({ space: 10 }) {
-      // 中/英状态：蓝色=中文，灰色=英文（Shift 轻按切换）
+    Row({ space: GAP }) {
+      // 中/英：蓝=中文，灰=英文（Shift 轻按切换）
       Text(this.ascii ? '英' : '中')
-        .fontSize(11)
-        .fontColor(Color.White)
-        .backgroundColor(this.ascii ? '#9AA0A6' : '#1A73E8')
-        .borderRadius(4)
-        .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-        .textAlign(TextAlign.Center)
+        .fontSize(11).fontColor(Color.White)
+        .backgroundColor(this.ascii ? this.hintColor() : this.accentColor())
+        .borderRadius(4).width(CHIP_W).height(CHIP_H).textAlign(TextAlign.Center)
+        .onClick(() => this.toggleAscii())
+
+      // 简/繁：蓝=简体，灰=繁体
+      Text(this.simplified ? '简' : '繁')
+        .fontSize(11).fontColor(Color.White)
+        .backgroundColor(this.simplified ? this.accentColor() : this.hintColor())
+        .borderRadius(4).width(CHIP_W).height(CHIP_H).textAlign(TextAlign.Center)
+        .onClick(() => this.toggleSimplified())
+
+      // 标点：中文标点显示「，」，英文标点显示「,」
+      Text(this.punct ? '，' : ',')
+        .fontSize(11).fontColor(Color.White)
+        .backgroundColor(this.punct ? this.accentColor() : this.hintColor())
+        .borderRadius(4).width(CHIP_W).height(CHIP_H).textAlign(TextAlign.Center)
+        .onClick(() => this.togglePunct())
 
       if (this.preedit.length > 0) {
-        Text(this.preeditWithCaret())
-          .fontSize(17)
-          .fontColor('#1A73E8')
-          .constraintSize({ maxWidth: 320 })
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Row({ space: 2 }) {
+          Text(this.preeditWithCaret())
+            .fontSize(17)
+            .fontColor(this.accentColor())
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
         Divider()
           .vertical(true)
           .height(18)
-          .color('#DADCE0')
+          .color(this.dividerColor())
       }
 
       if (this.candidates().length === 0) {
         Text(this.preedit.length > 0 ? '' : '鸿蒙 Rime · 就绪')
           .fontSize(11)
-          .fontColor('#9AA0A6')
+          .fontColor(this.hintColor())
       } else {
-        Row({ space: 10 }) {
+        Row({ space: GAP }) {
           ForEach(this.candidates(), (text: string, idx: number) => {
             Row({ space: 3 }) {
-              Text(`${idx + 1}`).fontSize(9).fontColor('#9AA0A6')
-              Text(text).fontSize(17).fontColor('#202124')
+              Text(`${idx + 1}`).fontSize(9).fontColor(this.hintColor())
+              Text(text).fontSize(17).fontColor(this.mainColor())
             }
             .padding({ left: 6, right: 6, top: 2, bottom: 2 })
             .borderRadius(4)
-            .backgroundColor(idx === this.highlighted ? '#E8F0FE' : Color.Transparent)
+            .backgroundColor(idx === this.highlighted ? this.highlightColor() : Color.Transparent)
             .onClick(() => this.pick(idx))
           }, (text: string, idx: number) => `${idx}-${text}`)
         }
-        .width('100%')
         .justifyContent(FlexAlign.Start)
+      }
+
+      if (this.page > 0 || !this.lastPage) {
+        Row({ space: 2 }) {
+          Text('‹')
+            .fontSize(16)
+            .fontColor(this.page > 0 ? this.mainColor() : this.dividerColor())
+            .width(ARROW_W)
+            .textAlign(TextAlign.Center)
+            .onClick(() => this.goPage(true))
+          Text(`${this.page + 1}`)
+            .fontSize(11)
+            .fontColor(this.hintColor())
+          Text('›')
+            .fontSize(16)
+            .fontColor(!this.lastPage ? this.mainColor() : this.dividerColor())
+            .width(ARROW_W)
+            .textAlign(TextAlign.Center)
+            .onClick(() => this.goPage(false))
+        }
       }
     }
     .width('100%')
     .height('100%')
     .padding({ left: 10, right: 10 })
     .alignItems(VerticalAlign.Center)
-    .backgroundColor('#FFFFFF')
+    .backgroundColor(this.bgColor())
     .borderRadius(8)
   }
 }

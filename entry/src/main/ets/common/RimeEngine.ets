@@ -35,6 +35,10 @@ export const KEY_CANDIDATES = 'rimeCandidates';
 export const KEY_HIGHLIGHTED = 'rimeHighlighted';
 export const KEY_CURSOR = 'rimeCursor';
 export const KEY_ASCII = 'rimeAscii';
+export const KEY_SIMPLIFIED = 'rimeSimplified';
+export const KEY_PUNCT = 'rimePunct';
+export const KEY_PAGE = 'rimePage';
+export const KEY_LAST_PAGE = 'rimeLastPage';
 
 /**
  * 面板窗口独立的 LocalStorage。
@@ -47,6 +51,10 @@ interface PanelState {
   rimeHighlighted: number;
   rimeCursor: number;
   rimeAscii: boolean;
+  rimeSimplified: boolean;
+  rimePunct: boolean;
+  rimePage: number;
+  rimeLastPage: boolean;
 }
 
 const INITIAL_PANEL_STATE: PanelState = {
@@ -54,7 +62,11 @@ const INITIAL_PANEL_STATE: PanelState = {
   rimeCandidates: '[]',
   rimeHighlighted: 0,
   rimeCursor: 0,
-  rimeAscii: false
+  rimeAscii: false,
+  rimeSimplified: true,
+  rimePunct: true,
+  rimePage: 0,
+  rimeLastPage: true
 };
 
 export const panelStorage: LocalStorage = new LocalStorage(INITIAL_PANEL_STATE);
@@ -66,12 +78,18 @@ export function initPanelState(): void {
   panelStorage.setOrCreate<number>(KEY_HIGHLIGHTED, 0);
   panelStorage.setOrCreate<number>(KEY_CURSOR, 0);
   panelStorage.setOrCreate<boolean>(KEY_ASCII, false);
+  panelStorage.setOrCreate<boolean>(KEY_SIMPLIFIED, true);
+  panelStorage.setOrCreate<boolean>(KEY_PUNCT, true);
+  panelStorage.setOrCreate<number>(KEY_PAGE, 0);
+  panelStorage.setOrCreate<boolean>(KEY_LAST_PAGE, true);
 }
 
 class RimeEngineImpl {
   private ready: boolean = false;
   private initializing: Promise<boolean> | undefined = undefined;
   private commitSink: ((text: string) => void) | undefined = undefined;
+  private resizeSink: ((vpWidth: number) => void) | undefined = undefined;
+  private lastRequestedWidth: number = 0;
 
   /** 扩展在 inputStart 时注册，用于候选窗点击把字打出去 */
   setCommitSink(sink: (text: string) => void): void {
@@ -213,6 +231,79 @@ class RimeEngineImpl {
     return this.ready ? getOption('ascii_mode') : false;
   }
 
+  /** 简/繁：librime 的 simplification 选项（方案里默认 true） */
+  toggleSimplified(): boolean {
+    if (!this.ready) {
+      return false;
+    }
+    const next: boolean = !getOption('simplification');
+    setOption('simplification', next);
+    hilog.info(DOMAIN, TAG, 'simplification=%{public}s', String(next));
+    this.publish();
+    return next;
+  }
+
+  isSimplified(): boolean {
+    return this.ready ? getOption('simplification') : true;
+  }
+
+  /** 中文/英文标点：ascii_punct=false 即中文标点 */
+  togglePunct(): boolean {
+    if (!this.ready) {
+      return false;
+    }
+    const next: boolean = !getOption('ascii_punct');
+    setOption('ascii_punct', next);
+    hilog.info(DOMAIN, TAG, 'ascii_punct=%{public}s', String(next));
+    this.publish();
+    return next;
+  }
+
+  isChinesePunct(): boolean {
+    return this.ready ? !getOption('ascii_punct') : true;
+  }
+
+  /** 全角/半角：full_shape 选项影响字母与标点的宽度 */
+  toggleFullShape(): boolean {
+    if (!this.ready) {
+      return false;
+    }
+    const next: boolean = !getOption('full_shape');
+    setOption('full_shape', next);
+    hilog.info(DOMAIN, TAG, 'full_shape=%{public}s', String(next));
+    this.publish();
+    return next;
+  }
+
+  isFullShape(): boolean {
+    return this.ready ? getOption('full_shape') : false;
+  }
+
+  /** 候选翻页：librime 用 Page_Up/Page_Down 两个 keysym */
+  pageNext(): void {
+    this.key(XK_NEXT, 0);
+  }
+
+  pagePrev(): void {
+    this.key(XK_PRIOR, 0);
+  }
+
+  /** 面板把自己估出的宽度（vp）报给扩展，由扩展 resize 窗口 */
+  setResizeSink(sink: (vpWidth: number) => void): void {
+    this.resizeSink = sink;
+  }
+
+  requestPanelWidth(vpWidth: number): void {
+    if (Math.abs(vpWidth - this.lastRequestedWidth) < 6) {
+      return;
+    }
+    this.lastRequestedWidth = vpWidth;
+    const sink = this.resizeSink;
+    if (sink !== undefined) {
+      sink(vpWidth);
+    }
+  }
+
   publish(): void {
     const ctx: RimeContext = this.context();
     const texts: string[] = [];
@@ -225,6 +316,10 @@ class RimeEngineImpl {
     panelStorage.setOrCreate<number>(KEY_HIGHLIGHTED, ctx.highlighted);
     panelStorage.setOrCreate<number>(KEY_CURSOR, ctx.cursor);
     panelStorage.setOrCreate<boolean>(KEY_ASCII, this.isAscii());
+    panelStorage.setOrCreate<boolean>(KEY_SIMPLIFIED, this.isSimplified());
+    panelStorage.setOrCreate<boolean>(KEY_PUNCT, this.isChinesePunct());
+    panelStorage.setOrCreate<number>(KEY_PAGE, ctx.page);
+    panelStorage.setOrCreate<boolean>(KEY_LAST_PAGE, ctx.isLastPage);
   }
 }
 

@@ -70,10 +70,18 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   private inlinePreedit: boolean = false;
   /** 编辑框操作的串行链 */
   private editorChain: Promise<void> = Promise.resolve();
+  /** 面板当前宽度（vp），由面板按内容上报（A 阶段：宽度自适应） */
+  private panelVpWidth: number = 320;
+  /** Ctrl/Alt 组合键：keyEvent 通道能拿到修饰键，keyDown 拿不到，用它桥接 */
+  private ctrlSuppressSym: number = -1;
+  private ctrlSuppressUntil: number = 0;
 
   onCreate(want: Want): void {
     hilog.info(DOMAIN, TAG, 'onCreate');
     initPanelState();
+    RimeEngine.setResizeSink((w: number) => {
+      this.applyPanelWidth(w);
+    });
     if (STATUS_BAR_PANEL_ENABLED) {
       this.createStatusBarOnce();
     }
@@ -121,6 +129,10 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       if (sym < 0) {
         return false;
       }
+      // 该键刚被识别为 Ctrl/Alt 组合（keyEvent 通道先到），这里放行给宿主
+      if (sym === this.ctrlSuppressSym && Date.now() < this.ctrlSuppressUntil) {
+        return false;
+      }
       return this.processSymbol(sym);
     });
 
@@ -161,7 +173,30 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     if (event.action !== Action.DOWN) {
       return false;
     }
+    // 输入法自己的组合键：Ctrl+Shift+F 简繁 / J 全半角 / P 中英标点
+    if (event.ctrlKey && event.shiftKey) {
+      const comboSym: number = this.toKeysym(event);
+      if (comboSym === 0x46 || comboSym === 0x66) {
+        hilog.info(DOMAIN, TAG, 'hotkey simplified=%{public}s', String(RimeEngine.toggleSimplified()));
+        return true;
+      }
+      if (comboSym === 0x4A || comboSym === 0x6A) {
+        hilog.info(DOMAIN, TAG, 'hotkey full_shape=%{public}s', String(RimeEngine.toggleFullShape()));
+        return true;
+      }
+      if (comboSym === 0x50 || comboSym === 0x70) {
+        hilog.info(DOMAIN, TAG, 'hotkey punct=%{public}s', String(RimeEngine.togglePunct()));
+        return true;
+      }
+    }
     if (event.ctrlKey || event.altKey) {
+      // Ctrl/Alt 组合属于宿主快捷键（复制、切标签、Ctrl+Space…）：一律不消费。
+      // keyDown 通道拿不到修饰键状态，这里记下这个键，让 keyDown 也放行同一个键。
+      const s: number = this.toKeysym(event);
+      if (s >= 0) {
+        this.ctrlSuppressSym = s;
+        this.ctrlSuppressUntil = Date.now() + 80;
+      }
       return false;
     }
     const sym: number = this.toKeysym(event);
@@ -424,7 +459,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     try {
       const d = display.getDefaultDisplaySync();
       const density: number = d.densityPixels > 0 ? d.densityPixels : 1;
-      width = Math.min(PANEL_WIDTH * density, d.width);
+      width = Math.min(this.panelVpWidth * density, d.width);
       height = Math.round(PANEL_HEIGHT * density);
       hilog.info(DOMAIN, TAG, 'display %{public}dx%{public}d density=%{public}f',
         d.width, d.height, density);
@@ -434,6 +469,40 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     await panel.resize(Math.round(width), height);
     this.panelReady = true;
     hilog.info(DOMAIN, TAG, 'panel ready %{public}dx%{public}d', width, height);
+  }
+
+  /**
+   * 面板按内容上报宽度（vp）。窗口 resize 的单位是 px，这里统一换算；
+   * 宽度变化后重新摆位，保证右边缘不越界。
+   */
+  private applyPanelWidth(vpWidth: number): void {
+    const panel = this.panel;
+    if (panel === undefined) {
+      return;
+    }
+    const clamped: number = Math.max(200, Math.min(vpWidth, PANEL_WIDTH));
+    if (Math.abs(clamped - this.panelVpWidth) < 2) {
+      return;
+    }
+    this.panelVpWidth = clamped;
+    try {
+      const d = display.getDefaultDisplaySync();
+      const density: number = d.densityPixels > 0 ? d.densityPixels : 1;
+      const w: number = Math.round(Math.min(clamped * density, d.width));
+      const h: number = Math.round(PANEL_HEIGHT * density);
+      panel.resize(w, h)
+        .then(() => {
+          hilog.info(DOMAIN, TAG, 'panel resized %{public}dx%{public}d vp=%{public}d', w, h, clamped);
+          if (this.panelVisible) {
+            this.placePanel();
+          }
+        })
+        .catch((err: Error) => {
+          hilog.error(DOMAIN, TAG, 'panel resize failed: %{public}s', err.message);
+        });
+    } catch (e) {
+      hilog.error(DOMAIN, TAG, 'applyPanelWidth failed');
+    }
   }
 
   private showPanel(): void {
@@ -486,7 +555,8 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       const d = display.getDefaultDisplaySync();
       const density: number = d.densityPixels > 0 ? d.densityPixels : 1;
       const panelH: number = Math.round(PANEL_HEIGHT * density);
-      const left: number = Math.max(0, Math.min(this.caretX, d.width - 200));
+      const panelW: number = Math.round(this.panelVpWidth * density);
+      const left: number = Math.max(0, Math.min(this.caretX, d.width - panelW));
       let top: number = this.caretY + this.caretH + 6;
       if (top + panelH > d.height) {
         top = Math.max(0, this.caretY - panelH - 6);
