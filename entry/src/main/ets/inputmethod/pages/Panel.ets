@@ -13,6 +13,7 @@
  */
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { common } from '@kit.AbilityKit';
+import { skinById, nextSkinId, loadSkinId, saveSkinId, SKIN_PRESETS, Skin } from '../../common/Skin';
 import {
   RimeEngine, panelStorage, KEY_OPEN_SETTINGS, KEY_PREEDIT, KEY_CANDIDATES, KEY_HIGHLIGHTED, KEY_CURSOR, KEY_ASCII,
   KEY_SIMPLIFIED, KEY_PUNCT, KEY_PAGE, KEY_LAST_PAGE, KEY_ERROR
@@ -46,6 +47,8 @@ struct CandidatePanel {
   @State dark: boolean = false;
   @State candLimit: number = 5;
   @State fontSize: number = 17;
+  /** 皮肤（BL-2）：内置预设，记忆在 skin.txt */
+  @State skinId: string = 'light';
   @State schemaLabel: string = RimeEngine.currentSchemaLabel();
   @State darkMode: string = 'auto';
   private seenSettings: number = -1;
@@ -56,6 +59,11 @@ struct CandidatePanel {
   @State view: string = 'input';
 
   aboutToAppear(): void {
+    try {
+      this.skinId = loadSkinId(getContext(this) as common.Context);
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'skin load failed');
+    }
     this.pull();
     this.timer = setInterval(() => this.pull(), TICK_MS);
     hilog.info(DOMAIN, TAG, 'panel page aboutToAppear');
@@ -306,6 +314,17 @@ struct CandidatePanel {
     hilog.info(DOMAIN, TAG, 'view=%{public}s', this.view);
   }
 
+  private cycleSkin(): void {
+    const next = nextSkinId(this.skinId);
+    this.skinId = next;
+    try {
+      saveSkinId(getContext(this) as common.Context, next);
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'skin save failed');
+    }
+    hilog.info(DOMAIN, TAG, 'skin switched to %{public}s', next);
+  }
+
   private applySettings(next: RimeSettings): void {
     const ctx: common.Context = getContext(this) as common.Context;
     const ok: boolean = saveSettings(ctx, next);
@@ -359,12 +378,16 @@ struct CandidatePanel {
 
   // ------------------------------------------------------------ 配色
 
+  private skin(): Skin {
+    return skinById(this.skinId);
+  }
+
   private bgColor(): string {
-    return this.dark ? '#2B2B2B' : '#FFFFFF';
+    return this.skin().back;
   }
 
   private mainColor(): string {
-    return this.dark ? '#E8EAED' : '#202124';
+    return this.skin().text;
   }
 
   private hintColor(): string {
@@ -372,15 +395,15 @@ struct CandidatePanel {
   }
 
   private accentColor(): string {
-    return this.dark ? '#8AB4F8' : '#1A73E8';
+    return this.skin().accent;
   }
 
   private dividerColor(): string {
-    return this.dark ? '#3C4043' : '#DADCE0';
+    return this.skin().divider;
   }
 
   private highlightColor(): string {
-    return this.dark ? '#2D3A56' : '#E8F0FE';
+    return this.skin().hilite;
   }
 
   build() {
@@ -441,7 +464,12 @@ struct CandidatePanel {
       .width('100%')
 
       Row({ space: 6 }) {
-        Text('字号').fontSize(12).fontColor(this.hintColor()).width(64)
+        Text('皮肤').fontSize(12).fontColor(this.hintColor()).width(64)
+        Text(this.skin().label).fontSize(13).fontColor(this.accentColor()).width(56)
+        this.optChip('切换', true, () => this.cycleSkin())
+      }
+      Row({ space: 8 }) {
+      Text('字号').fontSize(12).fontColor(this.hintColor()).width(64)
         Text('−')
           .fontSize(15)
           .fontColor(this.mainColor())
