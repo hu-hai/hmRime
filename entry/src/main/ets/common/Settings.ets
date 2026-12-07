@@ -18,7 +18,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/Settings';
-const FILE_NAME = 'settings.json';
+const FILE_NAME = 'settings-v2.json';
 
 export const SETTINGS_EVENT = 'org.hmrime.settings.changed';
 
@@ -34,7 +34,7 @@ export interface RimeSettings {
 }
 
 export const DEFAULT_SETTINGS: RimeSettings = {
-  candidateLimit: 5,
+  candidateLimit: 9,
   fontSize: 17,
   darkMode: DARK_AUTO,
   showComment: false
