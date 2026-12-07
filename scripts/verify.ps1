@@ -1,4 +1,4 @@
-﻿# 冒烟校验：构建 + 产物断言（+ 可选真机检查）
+# 冒烟校验：构建 + 产物断言（+ 可选真机检查）
 #
 # 用法：
 #   powershell -ExecutionPolicy Bypass -File scripts\verify.ps1
@@ -112,6 +112,17 @@ if ($DeviceSmoke) {
   }
 }
 
+# ---------- 3.5. 方案数据体检 ----------
+# 这些错误在真机上只表现为「部署失败 / 只有拼音没有候选」，必须前置拦截
+Write-Host '--- rime data check ---'
+$py = Get-Command python -ErrorAction SilentlyContinue
+if ($py) {
+  & python (Join-Path $PSScriptRoot 'check-rime-data.py')
+  if ($LASTEXITCODE -ne 0) { Fail '方案数据体检未通过（scripts\check-rime-data.py）' }
+  else { Ok '方案数据体检通过' }
+} else {
+  Write-Host 'WARN: 未找到 python，跳过方案数据体检' -ForegroundColor Yellow
+}
 # ---------- 4. 汇总 ----------
 Write-Host ''
 if ($failures.Count -eq 0) {

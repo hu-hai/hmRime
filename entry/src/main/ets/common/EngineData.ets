@@ -21,6 +21,14 @@ const RIME_FILES: string[] = [
   'symbols.yaml',
   'luna_pinyin.schema.yaml',
   'luna_pinyin.dict.yaml',
+  // 双拼方案：default.custom.yaml 的 schema_list 引用了它们，
+  // 少拷任何一个 librime 都会报 "missing input schema: xxx" 并中断整次部署
+  'double_pinyin.schema.yaml',
+  'double_pinyin_flypy.schema.yaml',
+  'double_pinyin_mspy.schema.yaml',
+  'double_pinyin_abc.schema.yaml',
+  'double_pinyin_pyjj.schema.yaml',
+  'double_pinyin_st.schema.yaml',
   'pinyin.yaml',
   'essay.txt',
   'opencc/t2s.json',
@@ -32,7 +40,7 @@ const RIME_FILES: string[] = [
 ];
 
 /** 数据版本；方案数据更新后 +1 可触发重新铺盘 */
-const DATA_VERSION = '16';
+const DATA_VERSION = '22';
 
 function ensureDir(path: string): void {
   try {
@@ -81,6 +89,14 @@ export function prepareRimeData(context: common.Context): string {
       hilog.error(DOMAIN, TAG, 'copy %{public}s failed: %{public}s', name, (e as BusinessError).message);
       throw new Error(`copy ${name} failed: ${(e as BusinessError).message}`);
     }
+  }
+
+  // 铺盘结果必须回读确认：名单漏文件时 librime 只会报 missing input schema，很难定位
+  try {
+    const landed: string[] = fs.listFileSync(sharedDir);
+    hilog.info(DOMAIN, TAG, 'shared files=%{public}s', landed.join(','));
+  } catch (e) {
+    hilog.warn(DOMAIN, TAG, 'list shared failed');
   }
 
   const file = fs.openSync(stamp, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);

@@ -2,8 +2,3 @@ patch:
   schema_list:
     - schema: luna_pinyin
     - schema: double_pinyin
-    - schema: double_pinyin_flypy
-    - schema: double_pinyin_mspy
-    - schema: double_pinyin_abc
-    - schema: double_pinyin_pyjj
-    - schema: double_pinyin_st

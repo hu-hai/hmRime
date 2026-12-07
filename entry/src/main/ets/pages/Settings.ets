@@ -148,6 +148,23 @@ struct Settings {
               .onClick(() => { this.apply(this.cur(this.simplified, false), '英文标点'); })
           }.width('100%').height(40).alignItems(VerticalAlign.Center)
 
+          this.title('输入方案')
+          Row({ space: 8 }) {
+            ForEach(SCHEMAS, (sc: SchemaInfo) => {
+              Button(sc.label).fontSize(13).height(30)
+                .backgroundColor(this.schemaId === sc.id ? '#1A73E8' : '#E8EAED')
+                .fontColor(this.schemaId === sc.id ? Color.White : '#3C4043')
+                .onClick(() => {
+                  // 这里只存设置并广播；真正的 select_schema 由扩展进程执行
+                  // （本进程没有初始化 librime 的会话，直接切必然失败）
+                  this.schemaId = sc.id;
+                  this.apply({ candidateLimit: this.candidateLimit, fontSize: this.fontSize,
+                    darkMode: this.darkMode, showComment: false, schema: sc.id, ascii: false,
+                    simplified: this.simplified, punct: this.punct }, `方案 ${sc.label}`);
+                })
+            }, (sc: SchemaInfo) => sc.id)
+          }.width('100%').margin({ top: 4 }).justifyContent(FlexAlign.Start)
+
           this.title('外观')
           Row() {
             Text('主题').fontSize(15).width(96)

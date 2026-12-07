@@ -35,6 +35,7 @@ const ARROW_W = 18;
 @Component
 struct CandidatePanel {
   @State preedit: string = '';
+  @State status: string = '';
   @State candRaw: string = '[]';
   @State highlighted: number = 0;
   @State cursor: number = 0;
@@ -98,6 +99,7 @@ struct CandidatePanel {
       this.refreshDark();
     }
     const p: string = panelStorage.get<string>(KEY_PREEDIT) ?? '';
+    this.status = panelStorage.get<string>('rimeStatus') ?? '';
     const c: string = panelStorage.get<string>(KEY_CANDIDATES) ?? '[]';
     const h: number = panelStorage.get<number>(KEY_HIGHLIGHTED) ?? 0;
     const cur: number = panelStorage.get<number>(KEY_CURSOR) ?? 0;
@@ -642,7 +644,7 @@ struct CandidatePanel {
       }
 
       if (this.candidates().length === 0) {
-        Text(this.preedit.length > 0 ? '' : '鸿蒙 Rime · 就绪')
+        Text(this.preedit.length > 0 ? '' : (this.status.length > 0 ? this.status : '鸿蒙 Rime · 就绪'))
           .fontSize(11)
           .fontColor(this.hintColor())
       } else {

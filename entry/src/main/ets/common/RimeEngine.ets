@@ -65,6 +65,7 @@ export const KEY_FONT = 'rimeFont';
 export const KEY_DARK = 'rimeDark';
 /** 状态栏上的 ⚙ 被点击后置 true，候选面板看到就切到设置视图 */
 export const KEY_OPEN_SETTINGS = 'rimeOpenSettings';
+export const KEY_STATUS = 'rimeStatus';
 export const KEY_LAT = 'rimeLatency';
 
 /**
@@ -180,7 +181,7 @@ class RimeEngineImpl {
       const newest: string = logs[logs.length - 1];
       const text: string = fs.readTextSync(logDir + '/' + newest);
       const lines: string[] = text.split('\n');
-      const tail: string[] = lines.slice(Math.max(0, lines.length - 12));
+      const tail: string[] = lines.slice(Math.max(0, lines.length - 30));
       hilog.info(DOMAIN, TAG, 'rime log %{public}s tail:', newest);
       for (const ln of tail) {
         const s: string = ln.trim();
@@ -282,6 +283,23 @@ class RimeEngineImpl {
    * 指纹 = librime 版本 + 方案文件大小；HAP 升级会带来新方案文件，
    * 指纹随之变化，自动触发一次重建索引。
    */
+  /** 索引文件是否齐全：缺任何一个都视为“没部署完”，指纹直接作废以强制重部署 */
+  private buildComplete(userDir: string): boolean {
+    const wanted: string[] = this.requiredBuilds();
+    if (wanted.length === 0) {
+      return false;
+    }
+    for (const rel of wanted) {
+      try {
+        if (fs.statSync(`${userDir}/build/${rel}`).size <= 1024) {
+          return false;
+        }
+      } catch (e) {
+        return false;
+      }
+    }
+    return true;
+  }
   private fingerprint(userDir: string): string {
     let tableSize: number = 0;
     try {
@@ -293,10 +311,42 @@ class RimeEngineImpl {
       // 词典表缺失 = 部署不完整，必须重新部署
       return '';
     }
+    if (!this.buildComplete(userDir)) {
+      // 方案列表里有的方案还没生出索引（table/prism/reverse 任一缺失），
+      // 属于半成品部署：指纹作废，强制重来。否则「全拼好着、自然码没表」会一直被跳过。
+      return '';
+    }
     // DATA_VERSION 在改动 rawfile 里的方案数据时手动 +1，强制已装设备重建索引
     return rimeVersion() + ':v' + DATA_VERSION + ':' + tableSize + ':' + this.customStamp;
   }
 
+  /**
+   * 部署前自检：schema_list 里引用的方案必须真的存在。
+   * librime 遇到缺失方案只会打一行 "missing input schema: xxx" 然后中断整次部署，
+   * 表现却是「部署完成、只有拼音没候选」，所以这里提前把它喊出来。
+   */
+  private checkSchemaList(): string[] {
+    const missing: string[] = [];
+    let patch: string = '';
+    try {
+      patch = fs.readTextSync(`${this.sharedDir}/default.custom.yaml`);
+    } catch (e) {
+      patch = '';
+    }
+    const re: RegExp = new RegExp('-\\s*schema:\\s*([A-Za-z0-9_]+)', 'g');
+    let m: RegExpExecArray | null = re.exec(patch);
+    while (m !== null) {
+      const id: string = m[1];
+      try {
+        fs.accessSync(`${this.sharedDir}/${id}.schema.yaml`);
+      } catch (e) {
+        missing.push(id);
+      }
+      m = re.exec(patch);
+    }
+    hilog.info(DOMAIN, TAG, 'schema check missing=%{public}s', missing.length === 0 ? 'none' : missing.join(','));
+    return missing;
+  }
   private async deployIfChanged(userDir: string): Promise<boolean> {
     const stampPath: string = userDir + '/.deployed';
     const fp: string = this.fingerprint(userDir);
@@ -308,14 +358,24 @@ class RimeEngineImpl {
     }
     if (fp.length > 0 && fp === last) {
       hilog.info(DOMAIN, TAG, 'deploy skipped (fingerprint unchanged)');
+      panelStorage.setOrCreate(KEY_STATUS, '');
       return true;
     }
+    const missing: string[] = this.checkSchemaList();
+    if (missing.length > 0) {
+      // 方案缺失时不要白等 90 秒：直接标失败，并在日志里点名是哪个方案
+      hilog.error(DOMAIN, TAG, 'deploy aborted, missing schemas: %{public}s', missing.join(','));
+      panelStorage.setOrCreate(KEY_STATUS, '部署失败：缺少方案 ' + missing.join('/'));
+      return false;
+    }
+    panelStorage.setOrCreate(KEY_STATUS, '部署中…（首次约需 1 分钟）');
     const ok: boolean = await deployEngine();
     if (ok) {
       // librime 的部署在后台线程里跑，JS 的 promise 会提前 resolve。
       // 必须等词典表真的落盘，否则这段时间用户敲字就是「字母原样进编辑框、没候选」。
-      const built: boolean = await this.waitBuildDone(userDir, 90000);
+      const built: boolean = await this.waitBuildDone(userDir, 300000);
       hilog.info(DOMAIN, TAG, 'deploy build done=%{public}s', String(built));
+      panelStorage.setOrCreate(KEY_STATUS, built ? '部署完成' : '部署失败（详见日志）');
       if (!built) {
         // 部署卡住时把 librime 自己的日志尾巴打出来（否则只知道「表没生成」不知道原因）
         this.debugDumpRime(userDir, 'build-fail');
@@ -333,17 +393,81 @@ class RimeEngineImpl {
     return ok;
   }
 
-  /** 轮询等 build/luna_pinyin.table.bin 出现（部署真正完成的标志） */
+  /**
+   * 等部署真正完成。
+   *
+   * 不能只看 luna_pinyin.table.bin：librime 是边建边写的，方案缺失时它可能先写出表、
+   * 随后才因 "missing input schema" 中断，于是「表存在 ≠ 部署成功」——曾因此出现
+   * 「提示部署完成，但敲 nihao 只有拼音没有候选」。
+   *
+   * 现在的判据：sharedDir 里每个 <方案>.schema.yaml 都必须有配套的
+   * <方案>.table.bin / .prism.bin / .reverse.bin，且都大于 1KB。
+   */
+  /** 解析 default.custom.yaml 里 patch 过的 schema_list */
+  private listedSchemas(): string[] {
+    const ids: string[] = [];
+    let patch: string = '';
+    try {
+      patch = fs.readTextSync(`${this.sharedDir}/default.custom.yaml`);
+    } catch (e) {
+      return ids;
+    }
+    const re: RegExp = new RegExp('-\\s*schema:\\s*([A-Za-z0-9_]+)', 'g');
+    let m: RegExpExecArray | null = re.exec(patch);
+    while (m !== null) {
+      ids.push(m[1]);
+      m = re.exec(patch);
+    }
+    return ids;
+  }
+  private requiredBuilds(): string[] {
+    const need: string[] = [];
+    let names: string[] = [];
+    try {
+      names = fs.listFileSync(this.sharedDir);
+    } catch (e) {
+      return need;
+    }
+    const listed: string[] = this.listedSchemas();
+    for (const n of names) {
+      if (!n.endsWith('.schema.yaml')) {
+        continue;
+      }
+      const id: string = n.substring(0, n.length - '.schema.yaml'.length);
+      // 只算真正参与部署的方案（schema_list 里的），随包但未启用的方案不会生成索引
+      if (listed.length > 0 && listed.indexOf(id) < 0) {
+        continue;
+      }
+      need.push(`${id}.table.bin`);
+      need.push(`${id}.prism.bin`);
+      need.push(`${id}.reverse.bin`);
+    }
+    return need;
+  }
+
   private async waitBuildDone(userDir: string, timeoutMs: number): Promise<boolean> {
-    const tablePath: string = `${userDir}/build/luna_pinyin.table.bin`;
+    const buildDir: string = `${userDir}/build`;
+    const wanted: string[] = this.requiredBuilds();
     const started: number = Date.now();
+    let lastReport: number = 0;
     while (Date.now() - started < timeoutMs) {
-      try {
-        if (fs.statSync(tablePath).size > 1024) {
-          return true;
+      let have: number = 0;
+      for (const rel of wanted) {
+        try {
+          if (fs.statSync(`${buildDir}/${rel}`).size > 1024) {
+            have++;
+          }
+        } catch (e) {
+          // 还没生成
         }
-      } catch (e) {
-        // 还没生成，继续等
+      }
+      if (wanted.length > 0 && have === wanted.length) {
+        return true;
+      }
+      if (Date.now() - lastReport > 5000) {
+        lastReport = Date.now();
+        hilog.info(DOMAIN, TAG, 'build progress %{public}d/%{public}d (%.0fs)', have, wanted.length,
+          (Date.now() - started) / 1000);
       }
       await new Promise<void>((resolve) => {
         setTimeout(() => resolve(), 250);
@@ -447,6 +571,14 @@ class RimeEngineImpl {
       hilog.warn(DOMAIN, TAG, 'scan userDataDir failed');
     }
     this.writeMarker(userDir);
+    const missing: string[] = this.checkSchemaList();
+    if (missing.length > 0) {
+      // 方案缺失时不要白等 90 秒：直接标失败，并在日志里点名是哪个方案
+      hilog.error(DOMAIN, TAG, 'deploy aborted, missing schemas: %{public}s', missing.join(','));
+      panelStorage.setOrCreate(KEY_STATUS, '部署失败：缺少方案 ' + missing.join('/'));
+      return false;
+    }
+    panelStorage.setOrCreate(KEY_STATUS, '部署中…（首次约需 1 分钟）');
     const ok: boolean = await deployEngine();
     hilog.info(DOMAIN, TAG, 'reset redeploy=%{public}s', String(ok));
     this.publish();
@@ -752,6 +884,25 @@ class RimeEngineImpl {
     setOption('ascii_mode', s.ascii);
     setOption('zh_hans', s.simplified);
     setOption('ascii_punct', !s.punct);
+    // 切换方案必须在这个进程做：设置窗口是另一个进程，它那边的 librime 没初始化，
+    // 直接调 selectSchema 一定失败（就是设置页提示「方案切换失败」的原因）
+    if (s.schema.length > 0 && s.schema !== this.currentSchema()) {
+      let exists: boolean = false;
+      try {
+        exists = fs.accessSync(this.sharedDir + '/' + s.schema + '.schema.yaml');
+      } catch (e) {
+        exists = false;
+      }
+      if (exists) {
+        const switched: boolean = selectSchema(s.schema);
+        hilog.info(DOMAIN, TAG, 'switch schema to %{public}s => %{public}s',
+          s.schema, String(switched));
+        this.publish();
+      } else {
+        hilog.warn(DOMAIN, TAG, 'schema %{public}s not deployed, keep %{public}s',
+          s.schema, this.currentSchema());
+      }
+    }
     panelStorage.setOrCreate<number>(KEY_LIMIT, s.candidateLimit);
     panelStorage.setOrCreate<number>(KEY_FONT, s.fontSize);
     panelStorage.setOrCreate<string>(KEY_DARK, s.darkMode);
