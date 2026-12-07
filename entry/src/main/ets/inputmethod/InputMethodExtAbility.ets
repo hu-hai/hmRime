@@ -13,6 +13,7 @@ import { Action } from '@ohos.multimodalInput.keyEvent';
 import { display } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { Want } from '@kit.AbilityKit';
+import { BusinessError } from '@kit.BasicServicesKit';
 import {
   RimeEngine, initPanelState, panelStorage,
   XK_BACKSPACE, XK_RETURN, XK_ESCAPE, XK_LEFT, XK_UP, XK_RIGHT, XK_DOWN, XK_PRIOR, XK_NEXT
@@ -23,6 +24,13 @@ const TAG = 'HmRime/Ext';
 
 const PANEL_WIDTH = 560;
 const PANEL_HEIGHT = 64;
+
+/**
+ * 状态栏常驻面板开关。真机实测（2026-12-07）：STATUS_BAR 面板的 show() 在没有
+ * 焦点编辑框时直接报 12800003（input method client error），只能在输入会话里出现，
+ * 做不到「脱离输入常驻」，因此先搁置。详见 docs/任务拆解.md 的遗留项。
+ */
+const STATUS_BAR_PANEL_ENABLED = false;
 
 /** @ohos.multimodalInput.keyCode 常用值 */
 const KEYCODE_DEL = 2055;
@@ -43,6 +51,8 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   private client: inputMethodEngine.InputClient | undefined = undefined;
   private controller: inputMethodEngine.KeyboardController | undefined = undefined;
   private panel: inputMethodEngine.Panel | undefined = undefined;
+  private statusPanel: inputMethodEngine.Panel | undefined = undefined;
+  private statusReady: boolean = false;
   private panelReady: boolean = false;
   private panelVisible: boolean = false;
   /** 光标位置（px，来自 cursorContextChange） */
@@ -64,6 +74,9 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   onCreate(want: Want): void {
     hilog.info(DOMAIN, TAG, 'onCreate');
     initPanelState();
+    if (STATUS_BAR_PANEL_ENABLED) {
+      this.createStatusBarOnce();
+    }
 
     const ime = inputMethodEngine.getInputMethodAbility();
     const kb = inputMethodEngine.getKeyboardDelegate();
@@ -349,6 +362,36 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   }
 
   // ---------------------------------------------------------------- 面板
+
+  /**
+   * 状态栏常驻小面板（spike）：只显示中/英。
+   * 目的是验证 2in1 上第三方输入法能否创建并常驻 STATUS_BAR 面板。
+   */
+  private async createStatusBarOnce(): Promise<void> {
+    if (this.statusReady) {
+      return;
+    }
+    try {
+      const info: inputMethodEngine.PanelInfo = {
+        type: inputMethodEngine.PanelType.STATUS_BAR,
+        flag: inputMethodEngine.PanelFlag.FLG_FIXED
+      };
+      const panel = await inputMethodEngine.getInputMethodAbility().createPanel(this.context, info);
+      const d = display.getDefaultDisplaySync();
+      const density: number = d.densityPixels > 0 ? d.densityPixels : 1;
+      await panel.setUiContent('inputmethod/pages/StatusBar', panelStorage);
+      await panel.resize(Math.round(64 * density), Math.round(34 * density));
+      await panel.moveTo(d.width - Math.round(120 * density), Math.round(80 * density));
+      await panel.show();
+      this.statusPanel = panel;
+      this.statusReady = true;
+      hilog.info(DOMAIN, TAG, 'status bar panel ready at %{public}dx%{public}d', d.width, d.height);
+    } catch (e) {
+      const err = e as BusinessError;
+      hilog.error(DOMAIN, TAG, 'status bar panel failed: code=%{public}d msg=%{public}s',
+        err.code, err.message);
+    }
+  }
 
   private async createPanelOnce(): Promise<void> {
     if (this.panelReady) {
