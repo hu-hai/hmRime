@@ -461,8 +461,8 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       const density: number = d.densityPixels > 0 ? d.densityPixels : 1;
       width = Math.min(this.panelVpWidth * density, d.width);
       height = Math.round(PANEL_HEIGHT * density);
-      hilog.info(DOMAIN, TAG, 'display %{public}dx%{public}d density=%{public}f',
-        d.width, d.height, density);
+      hilog.info(DOMAIN, TAG, 'display %{public}dx%{public}d density=%{public}s',
+        d.width, d.height, String(density));
     } catch (e) {
       hilog.error(DOMAIN, TAG, 'getDefaultDisplaySync failed');
     }
