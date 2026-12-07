@@ -9,7 +9,8 @@
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
-import { prepareRimeData, prepareUserData } from './EngineData';
+import { prepareRimeData, prepareUserData, prepareCustomData } from './EngineData';
+import { currentSettings, saveSettings, RimeSettings } from './Settings';
 import {
   initEngine, deployEngine, processKey, getContext, getCommit,
   selectCandidate, clearComposition, lastError, getOption, setOption, rimeVersion
@@ -107,6 +108,8 @@ class RimeEngineImpl {
   private errorText: string = '';
   private retrySink: (() => void) | undefined = undefined;
   private appContext: common.Context | undefined = undefined;
+  /** 定制文件的指纹，参与部署指纹判断 */
+  private customStamp: string = '';
   /** 按键耗时（ms），只保留最近 200 次 */
   private latencies: number[] = [];
   /** 本次会话起点，用于统计首字延迟 */
@@ -146,6 +149,8 @@ class RimeEngineImpl {
     try {
       const sharedDir = prepareRimeData(context);
       const userDir = prepareUserData(context);
+      // 定制入口：<filesDir>/custom/*.yaml 覆盖到 rime-shared，指纹变化会触发重新部署
+      this.customStamp = prepareCustomData(context);
       // 上次会话没正常结束（崩溃/被杀）：librime 的 build 缓存可能半成品，先清掉重来
       if (this.detectCrash(userDir)) {
         // 不删 build：删掉后 librime 的增量部署可能只补 yaml、不重建词典，
@@ -171,6 +176,8 @@ class RimeEngineImpl {
         String(deployed), Date.now() - started, lastError());
       this.ready = true;
       this.errorText = '';
+      // 恢复上次的输入状态（相当于 Rime 里「配置改完重新部署后按配置生效」）
+      this.applySavedModes();
       hilog.info(DOMAIN, TAG, 'ready %{public}dms, zh_hans=%{public}s',
         Date.now() - started, String(getOption('zh_hans')));
       // 自检：立刻送一个 'n'，看引擎是否真的接了会话
@@ -223,7 +230,7 @@ class RimeEngineImpl {
       return '';
     }
     // DATA_VERSION 在改动 rawfile 里的方案数据时手动 +1，强制已装设备重建索引
-    return rimeVersion() + ':v' + DATA_VERSION + ':' + tableSize;
+    return rimeVersion() + ':v' + DATA_VERSION + ':' + tableSize + ':' + this.customStamp;
   }
 
   private async deployIfChanged(userDir: string): Promise<boolean> {
@@ -502,6 +509,7 @@ class RimeEngineImpl {
     const next: boolean = !getOption('ascii_mode');
     setOption('ascii_mode', next);
     hilog.info(DOMAIN, TAG, 'ascii_mode=%{public}s', String(next));
+    this.persistModes();
     this.publish();
     return next;
   }
@@ -521,6 +529,7 @@ class RimeEngineImpl {
     const next: boolean = !getOption('zh_hans');
     setOption('zh_hans', next);
     hilog.info(DOMAIN, TAG, 'zh_hans=%{public}s', String(next));
+    this.persistModes();
     this.publish();
     return next;
   }
@@ -537,12 +546,54 @@ class RimeEngineImpl {
     const next: boolean = !getOption('ascii_punct');
     setOption('ascii_punct', next);
     hilog.info(DOMAIN, TAG, 'ascii_punct=%{public}s', String(next));
+    this.persistModes();
     this.publish();
     return next;
   }
 
   isChinesePunct(): boolean {
     return this.ready ? !getOption('ascii_punct') : true;
+  }
+
+  /**
+   * 输入态持久化：中/英、简/繁、中文标点这三个是会话内选项（librime 不落盘），
+   * 由我们自己存进设置文件，下次启动/重新部署后按存下来的值恢复。
+   */
+  private persistModes(): void {
+    const ctx = this.appContext;
+    if (ctx === undefined) {
+      return;
+    }
+    const cur: RimeSettings = currentSettings();
+    const next: RimeSettings = {
+      candidateLimit: cur.candidateLimit,
+      fontSize: cur.fontSize,
+      darkMode: cur.darkMode,
+      showComment: cur.showComment,
+      ascii: this.isAscii(),
+      simplified: this.isSimplified(),
+      punct: this.isChinesePunct()
+    };
+    saveSettings(ctx, next);
+  }
+
+  private applySavedModes(): void {
+    const s: RimeSettings = currentSettings();
+    setOption('ascii_mode', s.ascii);
+    setOption('zh_hans', s.simplified);
+    setOption('ascii_punct', !s.punct);
+    hilog.info(DOMAIN, TAG, 'restore modes ascii=%{public}s zh_hans=%{public}s punct=%{public}s',
+      String(s.ascii), String(s.simplified), String(s.punct));
+  }
+
+  /** 手动重新部署：删 build 后走 librime 的完整部署流程（设置页/定制改完之后用） */
+  async redeploy(context: common.Context): Promise<boolean> {
+    const userDir: string = await prepareUserData(context);
+    this.removeTree(`${userDir}/build`);
+    this.removeTree(`${userDir}/.deployed`);
+    this.ready = false;
+    this.initializing = undefined;
+    return this.ensureReady(context);
   }
 
   /** 全角/半角：full_shape 选项影响字母与标点的宽度 */

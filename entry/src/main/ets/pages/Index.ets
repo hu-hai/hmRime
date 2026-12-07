@@ -148,11 +148,15 @@ struct Index {
     if (this.settingsCtx === undefined) {
       return;
     }
+    const cur: RimeSettings = currentSettings();
     const next: RimeSettings = {
       candidateLimit: this.candidateLimit,
       fontSize: this.fontSize,
       darkMode: this.darkMode,
-      showComment: this.showComment
+      showComment: this.showComment,
+      ascii: cur.ascii,
+      simplified: cur.simplified,
+      punct: cur.punct
     };
     this.settingsHint = saveSettings(this.settingsCtx, next) ? '已保存 · 下次唤出键盘生效' : '保存失败';
     hilog.info(DOMAIN, TAG, 'settings saved limit=%{public}d size=%{public}d dark=%{public}s',

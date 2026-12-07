@@ -106,3 +106,43 @@ export function prepareUserData(context: common.Context): string {
   ensureDir(userDir);
   return userDir;
 }
+
+/**
+ * 定制入口：把用户放在 <filesDir>/custom/ 下的 yaml 覆盖到 rime-shared。
+ *
+ * 用户在设备上通过 hdc 推文件即可定制：
+ *   hdc file send my.custom.yaml /data/app/el2/100/base/org.hmrime.ime/haps/entry/files/custom/default.custom.yaml
+ * 覆盖规则与 Rime 一致（`xxx.custom.yaml` 里的 `patch:` 会叠加到 `xxx.yaml`），
+ * 因为 librime 的部署本来就会读 shared 目录里的 .custom.yaml。
+ *
+ * 返回「定制文件的指纹」（名字+大小+时间），调用方把它并进部署指纹，
+ * 只要用户改了定制文件，就会自动重新部署一次（复用 Rime 自己的部署逻辑）。
+ */
+export function prepareCustomData(context: common.Context): string {
+  const customDir = `${context.filesDir}/custom`;
+  ensureDir(customDir);
+  const sharedDir = `${context.filesDir}/rime-shared`;
+  let names: string[] = [];
+  try {
+    names = fs.listFileSync(customDir);
+  } catch (e) {
+    return '';
+  }
+  const parts: string[] = [];
+  for (const name of names) {
+    if (!name.endsWith('.yaml')) {
+      continue;
+    }
+    const src = `${customDir}/${name}`;
+    const dst = `${sharedDir}/${name}`;
+    try {
+      const st = fs.statSync(src);
+      fs.copyFileSync(src, dst);
+      parts.push(`${name}:${st.size}:${st.mtime}`);
+      hilog.info(DOMAIN, TAG, 'custom override %{public}s (%{public}d bytes)', name, st.size);
+    } catch (e) {
+      hilog.error(DOMAIN, TAG, 'custom %{public}s failed: %{public}s', name, (e as BusinessError).message);
+    }
+  }
+  return parts.join(',');
+}

@@ -31,20 +31,32 @@ export interface RimeSettings {
   fontSize: number;
   darkMode: string;
   showComment: boolean;
+  /** 英文模式（librime ascii_mode） */
+  ascii: boolean;
+  /** 简体输出（方案 simplifier 的 zh_hans 选项） */
+  simplified: boolean;
+  /** 中文标点（librime ascii_punct 取反） */
+  punct: boolean;
 }
 
 export const DEFAULT_SETTINGS: RimeSettings = {
   candidateLimit: 9,
   fontSize: 17,
   darkMode: DARK_AUTO,
-  showComment: false
+  showComment: false,
+  ascii: false,
+  simplified: true,
+  punct: true
 };
 
 let cache: RimeSettings = {
   candidateLimit: DEFAULT_SETTINGS.candidateLimit,
   fontSize: DEFAULT_SETTINGS.fontSize,
   darkMode: DEFAULT_SETTINGS.darkMode,
-  showComment: DEFAULT_SETTINGS.showComment
+  showComment: DEFAULT_SETTINGS.showComment,
+  ascii: DEFAULT_SETTINGS.ascii,
+  simplified: DEFAULT_SETTINGS.simplified,
+  punct: DEFAULT_SETTINGS.punct
 };
 let version: number = 0;
 /** 上次读到的文件戳（mtime*1e3 + size），用来判断要不要重新解析 */
@@ -96,7 +108,10 @@ function parse(text: string): RimeSettings {
     candidateLimit: DEFAULT_SETTINGS.candidateLimit,
     fontSize: DEFAULT_SETTINGS.fontSize,
     darkMode: DEFAULT_SETTINGS.darkMode,
-    showComment: DEFAULT_SETTINGS.showComment
+    showComment: DEFAULT_SETTINGS.showComment,
+    ascii: DEFAULT_SETTINGS.ascii,
+    simplified: DEFAULT_SETTINGS.simplified,
+    punct: DEFAULT_SETTINGS.punct
   };
   try {
     const obj: Record<string, Object> = JSON.parse(text) as Record<string, Object>;
@@ -104,6 +119,9 @@ function parse(text: string): RimeSettings {
     const size: Object = obj['fontSize'];
     const dark: Object = obj['darkMode'];
     const comment: Object = obj['showComment'];
+    const asciiObj: Object = obj['ascii'];
+    const simObj: Object = obj['simplified'];
+    const punctObj: Object = obj['punct'];
     if (typeof limit === 'number') {
       out.candidateLimit = clampInt(limit as number, 3, 9, DEFAULT_SETTINGS.candidateLimit);
     }
@@ -115,6 +133,15 @@ function parse(text: string): RimeSettings {
     }
     if (typeof comment === 'boolean') {
       out.showComment = comment as boolean;
+    }
+    if (typeof asciiObj === 'boolean') {
+      out.ascii = asciiObj as boolean;
+    }
+    if (typeof simObj === 'boolean') {
+      out.simplified = simObj as boolean;
+    }
+    if (typeof punctObj === 'boolean') {
+      out.punct = punctObj as boolean;
     }
   } catch (e) {
     hilog.warn(DOMAIN, TAG, 'parse failed, keep defaults');
@@ -154,13 +181,17 @@ export function saveSettings(context: common.Context, next: RimeSettings): boole
     candidateLimit: clampInt(next.candidateLimit, 3, 9, DEFAULT_SETTINGS.candidateLimit),
     fontSize: clampInt(next.fontSize, 12, 24, DEFAULT_SETTINGS.fontSize),
     darkMode: normalize(next.darkMode),
-    showComment: next.showComment
+    showComment: next.showComment,
+    ascii: next.ascii,
+    simplified: next.simplified,
+    punct: next.punct
   };
   cache = clean;
   version++;
   const path: string = settingsPath(context);
   const json: string = '{"candidateLimit":' + clean.candidateLimit + ',"fontSize":' + clean.fontSize
-    + ',"darkMode":"' + clean.darkMode + '","showComment":' + clean.showComment + '}';
+    + ',"darkMode":"' + clean.darkMode + '","showComment":' + clean.showComment
+    + ',"ascii":' + clean.ascii + ',"simplified":' + clean.simplified + ',"punct":' + clean.punct + '}';
   try {
     const file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
     try {

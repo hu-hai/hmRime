@@ -201,8 +201,8 @@ struct CandidatePanel {
     if (!hasContent && this.errorText.length === 0) {
       return;
     }
-    let sum: number = 5 * CHIP_W;
-    let children: number = 4;
+    let sum: number = 2 * CHIP_W;
+    let children: number = 2;
 
     if (this.preedit.length > 0) {
       // preedit Row（内部 space 2）+ Divider（1vp）
@@ -261,12 +261,7 @@ struct CandidatePanel {
   private cycleLimit(): void {
     const cur: number = this.candLimit;
     const next: number = cur >= 9 ? 3 : (cur <= 3 ? 5 : cur + 2);
-    const next_settings: RimeSettings = {
-      candidateLimit: next,
-      fontSize: this.fontSize,
-      darkMode: this.darkMode,
-      showComment: false
-    };
+    const next_settings: RimeSettings = this.nextSettings(next, this.fontSize, this.darkMode);
     const ctx: common.Context = getContext(this) as common.Context;
     const ok: boolean = saveSettings(ctx, next_settings);
     hilog.info(DOMAIN, TAG, 'cycle limit %{public}d -> %{public}d ok=%{public}s',
@@ -276,6 +271,19 @@ struct CandidatePanel {
   }
 
   /** 打开/关闭设置视图：面板临时长高，离开时收回候选条高度 */
+  private redeploy(): void {
+    const ctx: common.Context = getContext(this) as common.Context;
+    hilog.info(DOMAIN, TAG, 'manual redeploy requested');
+    RimeEngine.redeploy(ctx)
+      .then((ok: boolean) => {
+        hilog.info(DOMAIN, TAG, 'manual redeploy done=%{public}s', String(ok));
+        this.pull();
+      })
+      .catch((err: Error) => {
+        hilog.error(DOMAIN, TAG, 'redeploy failed: %{public}s', err.message);
+      });
+  }
+
   private toggleView(): void {
     if (this.view === 'settings') {
       this.view = 'input';
@@ -283,7 +291,7 @@ struct CandidatePanel {
       this.reportWidth();
     } else {
       this.view = 'settings';
-      RimeEngine.requestPanelHeight(196);
+      RimeEngine.requestPanelHeight(240);
     }
     hilog.info(DOMAIN, TAG, 'view=%{public}s', this.view);
   }
@@ -302,18 +310,31 @@ struct CandidatePanel {
     this.reportWidth();
   }
 
+  private nextSettings(limit: number, font: number, dark: string): RimeSettings {
+    const cur: RimeSettings = currentSettings();
+    return {
+      candidateLimit: limit,
+      fontSize: font,
+      darkMode: dark,
+      showComment: cur.showComment,
+      ascii: RimeEngine.isAscii(),
+      simplified: RimeEngine.isSimplified(),
+      punct: RimeEngine.isChinesePunct()
+    };
+  }
+
   private stepLimit(delta: number): void {
     const next: number = Math.max(3, Math.min(9, this.candLimit + delta));
-    this.applySettings({ candidateLimit: next, fontSize: this.fontSize, darkMode: this.darkMode, showComment: false });
+    this.applySettings(this.nextSettings(next, this.fontSize, this.darkMode));
   }
 
   private stepFont(delta: number): void {
     const next: number = Math.max(12, Math.min(24, this.fontSize + delta));
-    this.applySettings({ candidateLimit: this.candLimit, fontSize: next, darkMode: this.darkMode, showComment: false });
+    this.applySettings(this.nextSettings(this.candLimit, next, this.darkMode));
   }
 
   private setDarkMode(mode: string): void {
-    this.applySettings({ candidateLimit: this.candLimit, fontSize: this.fontSize, darkMode: mode, showComment: false });
+    this.applySettings(this.nextSettings(this.candLimit, this.fontSize, mode));
   }
 
   private goPage(prev: boolean): void {
@@ -437,12 +458,46 @@ struct CandidatePanel {
       .width('100%')
 
       Row({ space: 6 }) {
+        Text('字形').fontSize(12).fontColor(this.hintColor()).width(64)
+        this.optChip('简体', this.simplified, () => {
+          this.toggleSimplified();
+        })
+        this.optChip('繁体', !this.simplified, () => {
+          this.toggleSimplified();
+        })
+      }
+      .width('100%')
+
+      Row({ space: 6 }) {
+        Text('标点').fontSize(12).fontColor(this.hintColor()).width(64)
+        this.optChip('中文，', this.punct, () => {
+          this.togglePunct();
+        })
+        this.optChip('英文,', !this.punct, () => {
+          this.togglePunct();
+        })
+      }
+      .width('100%')
+
+      Row({ space: 6 }) {
         Text('外观').fontSize(12).fontColor(this.hintColor()).width(64)
         this.modeChip('跟随系统', DARK_AUTO)
         this.modeChip('浅色', DARK_LIGHT)
         this.modeChip('深色', DARK_DARK)
       }
       .width('100%')
+
+      Row({ space: 6 }) {
+        Text('部署').fontSize(12).fontColor(this.hintColor()).width(64)
+        this.optChip('重新部署', false, () => {
+          this.redeploy();
+        })
+      }
+      .width('100%')
+
+      Text('定制：把 xxx.custom.yaml 放进 files/custom 再点「重新部署」')
+        .fontSize(10)
+        .fontColor(this.hintColor())
 
       Text('皮肤（weasel 风格）后续接入 Rime 外观配置')
         .fontSize(10)
@@ -452,6 +507,22 @@ struct CandidatePanel {
     .height('100%')
     .padding({ left: 12, right: 12, top: 8, bottom: 8 })
     .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  optChip(label: string, active: boolean, act: () => void) {
+    Text(label)
+      .fontSize(11)
+      .fontColor(active ? Color.White : this.mainColor())
+      .backgroundColor(active ? this.accentColor() : (this.dark ? '#3C4043' : '#F1F3F4'))
+      .borderRadius(4)
+      .height(CHIP_H)
+      .padding({ left: 8, right: 8 })
+      .textAlign(TextAlign.Center)
+      .onClick(() => {
+        act();
+        this.pull();
+      })
   }
 
   @Builder
@@ -476,27 +547,6 @@ struct CandidatePanel {
         .backgroundColor(this.ascii ? this.hintColor() : this.accentColor())
         .borderRadius(4).width(CHIP_W).height(CHIP_H).textAlign(TextAlign.Center)
         .onClick(() => this.toggleAscii())
-
-      // 简/繁：蓝=简体，灰=繁体
-      Text(this.simplified ? '简' : '繁')
-        .fontSize(11).fontColor(Color.White)
-        .backgroundColor(this.simplified ? this.accentColor() : this.hintColor())
-        .borderRadius(4).width(CHIP_W).height(CHIP_H).textAlign(TextAlign.Center)
-        .onClick(() => this.toggleSimplified())
-
-      // 标点：中文标点显示「，」，英文标点显示「,」
-      Text(this.punct ? '，' : ',')
-        .fontSize(11).fontColor(Color.White)
-        .backgroundColor(this.punct ? this.accentColor() : this.hintColor())
-        .borderRadius(4).width(CHIP_W).height(CHIP_H).textAlign(TextAlign.Center)
-        .onClick(() => this.togglePunct())
-
-      // 候选数：点一下循环 3/5/7/9
-      Text(this.candLimit.toString())
-        .fontSize(11).fontColor(this.mainColor())
-        .backgroundColor(this.dark ? '#3C4043' : '#F1F3F4')
-        .borderRadius(4).width(CHIP_W).height(CHIP_H).textAlign(TextAlign.Center)
-        .onClick(() => this.cycleLimit())
 
       // 设置：打开面板内置设置页（同一进程，改完立即生效）
       Text('⚙')
