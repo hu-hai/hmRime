@@ -33,6 +33,8 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   private controller: inputMethodEngine.KeyboardController | undefined = undefined;
   private panel: inputMethodEngine.Panel | undefined = undefined;
   private panelReady: boolean = false;
+  private lastUni: number = -1;
+  private lastUniTs: number = 0;
 
   onCreate(want: Want): void {
     hilog.info(DOMAIN, TAG, 'onCreate');
@@ -93,6 +95,15 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     if (event.action !== Action.DOWN) {
       return false;
     }
+    // 同一字符在 10ms 内重复投递：先记日志并抑制，确认是系统重投后改成按时间窗去重
+    const now = Date.now();
+    if (event.unicodeChar === this.lastUni && now - this.lastUniTs < 10) {
+      hilog.warn(DOMAIN, TAG, 'dup-suppressed uni=%{public}d', event.unicodeChar);
+      this.lastUniTs = now;
+      return true;
+    }
+    this.lastUni = event.unicodeChar;
+    this.lastUniTs = now;
     if (!RimeEngine.isReady()) {
       return false;
     }
@@ -139,7 +150,6 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     }
     try {
       client.insertText(text);
-      client.finishTextPreview();
     } catch (e) {
       hilog.error(DOMAIN, TAG, 'insertText failed: %{public}s', (e as Error).message);
     }

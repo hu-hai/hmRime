@@ -33,23 +33,27 @@ struct CandidatePanel {
 
   build() {
     Column({ space: 2 }) {
-      Row({ space: 10 }) {
-        ForEach(this.candidates(), (text: string, idx: number) => {
-          Row({ space: 3 }) {
-            Text(`${idx + 1}`).fontSize(9).fontColor('#9AA0A6')
-            Text(text).fontSize(17).fontColor('#202124')
-          }
-          .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-          .borderRadius(4)
-          .backgroundColor(idx === this.highlighted ? '#E8F0FE' : Color.Transparent)
-          .onClick(() => this.pick(idx))
-        }, (text: string, idx: number) => `${idx}-${text}`)
-      }
-      .width('100%')
-      .justifyContent(FlexAlign.Start)
-
-      if (this.preedit.length > 0) {
-        Text(this.preedit).fontSize(10).fontColor('#9AA0A6').width('100%')
+      if (this.candidates().length === 0) {
+        // 空态：让“面板是否活着”一眼可见，不至于和“渲染失败”混淆
+        Text(this.preedit.length > 0 ? this.preedit : '鸿蒙 Rime · 就绪')
+          .fontSize(this.preedit.length > 0 ? 16 : 11)
+          .fontColor(this.preedit.length > 0 ? '#202124' : '#9AA0A6')
+          .width('100%')
+      } else {
+        Row({ space: 10 }) {
+          ForEach(this.candidates(), (text: string, idx: number) => {
+            Row({ space: 3 }) {
+              Text(`${idx + 1}`).fontSize(9).fontColor('#9AA0A6')
+              Text(text).fontSize(17).fontColor('#202124')
+            }
+            .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+            .borderRadius(4)
+            .backgroundColor(idx === this.highlighted ? '#E8F0FE' : Color.Transparent)
+            .onClick(() => this.pick(idx))
+          }, (text: string, idx: number) => `${idx}-${text}`)
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.Start)
       }
     }
     .width('100%')

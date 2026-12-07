@@ -120,6 +120,9 @@ class RimeEngineImpl {
       return false;
     }
     const consumed: boolean = processKey(keycode, mask);
+    // 必须先把 librime 的 commit 取出来交给宿主，再刷新候选窗：
+    // 空格/回车/标点在 processKey 内部就完成了上屏，只留在 commit 缓冲里。
+    this.flushCommit();
     this.publish();
     return consumed;
   }
