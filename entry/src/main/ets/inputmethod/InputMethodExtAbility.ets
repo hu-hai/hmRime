@@ -11,9 +11,10 @@ import { InputMethodExtensionAbility } from '@kit.IMEKit';
 import type { KeyEvent as InputKeyEvent } from '@ohos.multimodalInput.keyEvent';
 import { Action } from '@ohos.multimodalInput.keyEvent';
 import { display } from '@kit.ArkUI';
-import { hilog } from '@kit.PerformanceAnalysisKit';
+import { hilog, hidebug } from '@kit.PerformanceAnalysisKit';
 import { Want } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
+import { prepareUserData } from '../common/EngineData';
 import {
   RimeEngine, initPanelState, panelStorage,
   XK_BACKSPACE, XK_RETURN, XK_ESCAPE, XK_LEFT, XK_UP, XK_RIGHT, XK_DOWN, XK_PRIOR, XK_NEXT
@@ -75,6 +76,8 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   /** Ctrl/Alt 组合键：keyEvent 通道能拿到修饰键，keyDown 拿不到，用它桥接 */
   private ctrlSuppressSym: number = -1;
   private ctrlSuppressUntil: number = 0;
+  /** 内存采样定时器（60s 一次，只打日志） */
+  private memTimer: number = -1;
 
   onCreate(want: Want): void {
     hilog.info(DOMAIN, TAG, 'onCreate');
@@ -82,6 +85,10 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     RimeEngine.setResizeSink((w: number) => {
       this.applyPanelWidth(w);
     });
+    RimeEngine.setRetrySink(() => {
+      RimeEngine.retry(this.context);
+    });
+    this.startMemorySampling();
     if (STATUS_BAR_PANEL_ENABLED) {
       this.createStatusBarOnce();
     }
@@ -101,6 +108,9 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
         RimeEngine.ensureReady(this.context)
           .then((ok: boolean) => {
             hilog.info(DOMAIN, TAG, 'engine ready=%{public}s', String(ok));
+            if (!ok) {
+              hilog.error(DOMAIN, TAG, 'engine unavailable: %{public}s', RimeEngine.errorMessage());
+            }
             RimeEngine.publish();
           })
           .catch((err: Error) => {
@@ -505,6 +515,22 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     }
   }
 
+  /** 每 60s 记一次进程内存（PSS，单位 KB），用于长期观察泄漏 */
+  private startMemorySampling(): void {
+    if (this.memTimer >= 0) {
+      return;
+    }
+    this.memTimer = setInterval(() => {
+      try {
+        const pss: number = Number(hidebug.getPss());
+        hilog.info(DOMAIN, TAG, 'mem pss=%{public}dKB', pss);
+      } catch (e) {
+        hilog.warn(DOMAIN, TAG, 'getPss failed');
+      }
+    }, 60000);
+    hilog.info(DOMAIN, TAG, 'memory sampling started');
+  }
+
   private showPanel(): void {
     this.createPanelOnce()
       .then(() => {
@@ -571,6 +597,12 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
 
   onDestroy(): void {
     hilog.info(DOMAIN, TAG, 'onDestroy');
+    if (this.memTimer >= 0) {
+      clearInterval(this.memTimer);
+      this.memTimer = -1;
+    }
+    RimeEngine.logLatency();
+    RimeEngine.markSessionEnd(prepareUserData(this.context));
     inputMethodEngine.getKeyboardDelegate().off('keyDown');
     inputMethodEngine.getKeyboardDelegate().off('keyUp');
     inputMethodEngine.getKeyboardDelegate().off('keyEvent');

@@ -8,6 +8,7 @@
  */
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { common } from '@kit.AbilityKit';
+import { fileIo as fs } from '@kit.CoreFileKit';
 import { prepareRimeData, prepareUserData } from './EngineData';
 import {
   initEngine, deployEngine, processKey, getContext, getCommit,
@@ -39,6 +40,8 @@ export const KEY_SIMPLIFIED = 'rimeSimplified';
 export const KEY_PUNCT = 'rimePunct';
 export const KEY_PAGE = 'rimePage';
 export const KEY_LAST_PAGE = 'rimeLastPage';
+export const KEY_ERROR = 'rimeError';
+export const KEY_LAT = 'rimeLatency';
 
 /**
  * 面板窗口独立的 LocalStorage。
@@ -55,6 +58,8 @@ interface PanelState {
   rimePunct: boolean;
   rimePage: number;
   rimeLastPage: boolean;
+  rimeError: string;
+  rimeLatency: string;
 }
 
 const INITIAL_PANEL_STATE: PanelState = {
@@ -66,7 +71,9 @@ const INITIAL_PANEL_STATE: PanelState = {
   rimeSimplified: true,
   rimePunct: true,
   rimePage: 0,
-  rimeLastPage: true
+  rimeLastPage: true,
+  rimeError: '',
+  rimeLatency: ''
 };
 
 export const panelStorage: LocalStorage = new LocalStorage(INITIAL_PANEL_STATE);
@@ -82,6 +89,8 @@ export function initPanelState(): void {
   panelStorage.setOrCreate<boolean>(KEY_PUNCT, true);
   panelStorage.setOrCreate<number>(KEY_PAGE, 0);
   panelStorage.setOrCreate<boolean>(KEY_LAST_PAGE, true);
+  panelStorage.setOrCreate<string>(KEY_ERROR, '');
+  panelStorage.setOrCreate<string>(KEY_LAT, '');
 }
 
 class RimeEngineImpl {
@@ -90,6 +99,15 @@ class RimeEngineImpl {
   private commitSink: ((text: string) => void) | undefined = undefined;
   private resizeSink: ((vpWidth: number) => void) | undefined = undefined;
   private lastRequestedWidth: number = 0;
+  /** 最近一次失败原因，面板据此显示兜底文案 */
+  private errorText: string = '';
+  private retrySink: (() => void) | undefined = undefined;
+  private appContext: common.Context | undefined = undefined;
+  /** 按键耗时（ms），只保留最近 200 次 */
+  private latencies: number[] = [];
+  /** 本次会话起点，用于统计首字延迟 */
+  private sessionStart: number = 0;
+  private firstCandidateAt: number = 0;
 
   /** 扩展在 inputStart 时注册，用于候选窗点击把字打出去 */
   setCommitSink(sink: (text: string) => void): void {
@@ -118,9 +136,18 @@ class RimeEngineImpl {
 
   private async doInit(context: common.Context): Promise<boolean> {
     const started = Date.now();
+    this.appContext = context;
+    this.sessionStart = started;
+    this.firstCandidateAt = 0;
     try {
       const sharedDir = prepareRimeData(context);
       const userDir = prepareUserData(context);
+      // 上次会话没正常结束（崩溃/被杀）：librime 的 build 缓存可能半成品，先清掉重来
+      if (this.detectCrash(userDir)) {
+        hilog.warn(DOMAIN, TAG, 'previous session did not exit cleanly, rebuild index');
+        this.removeTree(`${userDir}/build`);
+      }
+      this.writeMarker(userDir);
       const options: EngineOptions = {
         sharedDataDir: sharedDir,
         userDataDir: userDir,
@@ -130,6 +157,7 @@ class RimeEngineImpl {
       hilog.info(DOMAIN, TAG, 'initEngine=%{public}s %{public}dms err=%{public}s',
         String(ok), Date.now() - started, lastError());
       if (!ok) {
+        this.errorText = '引擎初始化失败：' + lastError();
         this.initializing = undefined;
         return false;
       }
@@ -137,26 +165,160 @@ class RimeEngineImpl {
       hilog.info(DOMAIN, TAG, 'deployEngine=%{public}s %{public}dms err=%{public}s',
         String(deployed), Date.now() - started, lastError());
       this.ready = true;
-      hilog.info(DOMAIN, TAG, 'ready, zh_hans=%{public}s', String(getOption('zh_hans')));
+      this.errorText = '';
+      hilog.info(DOMAIN, TAG, 'ready %{public}dms, zh_hans=%{public}s',
+        Date.now() - started, String(getOption('zh_hans')));
       return true;
     } catch (e) {
       hilog.error(DOMAIN, TAG, 'init failed: %{public}s', (e as Error).message);
+      this.errorText = '引擎初始化异常：' + (e as Error).message;
       this.initializing = undefined;
       return false;
     }
   }
 
-  /** 把 keysym 送进引擎，返回是否被消费 */
+  /** 把 keysym 送进引擎，返回是否被消费（顺带记一次端到端耗时） */
   key(keycode: number, mask: number = 0): boolean {
     if (!this.ready) {
       return false;
     }
+    const t0: number = Date.now();
     const consumed: boolean = processKey(keycode, mask);
     // 必须先把 librime 的 commit 取出来交给宿主，再刷新候选窗：
     // 空格/回车/标点在 processKey 内部就完成了上屏，只留在 commit 缓冲里。
     this.flushCommit();
     this.publish();
+    this.recordLatency(Date.now() - t0);
     return consumed;
+  }
+
+  // ------------------------------------------------ 诊断：耗时与失败兜底
+
+  private recordLatency(ms: number): void {
+    this.latencies.push(ms);
+    if (this.latencies.length > 200) {
+      this.latencies.shift();
+    }
+    if (this.latencies.length % 50 === 0) {
+      this.logLatency();
+    }
+  }
+
+  /** P50 / P95 / max，够判断手感是否退化 */
+  logLatency(): void {
+    const n: number = this.latencies.length;
+    if (n === 0) {
+      return;
+    }
+    const sorted: number[] = this.latencies.slice().sort((a: number, b: number) => a - b);
+    const p50: number = sorted[Math.floor(n * 0.5)];
+    const p95: number = sorted[Math.min(n - 1, Math.floor(n * 0.95))];
+    const max: number = sorted[n - 1];
+    hilog.info(DOMAIN, TAG, 'key latency n=%{public}d p50=%{public}dms p95=%{public}dms max=%{public}dms',
+      n, p50, p95, max);
+  }
+
+  /** 首字延迟：inputStart → 第一次出现候选 */
+  latencySummary(): string {
+    if (this.latencies.length === 0) {
+      return '';
+    }
+    const sorted: number[] = this.latencies.slice().sort((a: number, b: number) => a - b);
+    return `P50 ${sorted[Math.floor(sorted.length * 0.5)]}ms / P95 `
+      + `${sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))]}ms`;
+  }
+
+  errorMessage(): string {
+    return this.errorText;
+  }
+
+  setRetrySink(sink: () => void): void {
+    this.retrySink = sink;
+  }
+
+  /** 面板点「重试」时调用：清掉失败状态，重新准备环境 */
+  retry(context: common.Context): void {
+    hilog.info(DOMAIN, TAG, 'retry requested');
+    this.errorText = '';
+    this.ready = false;
+    this.initializing = undefined;
+    initPanelState();
+    this.ensureReady(context)
+      .then((ok: boolean) => {
+        hilog.info(DOMAIN, TAG, 'retry done ok=%{public}s err=%{public}s', String(ok), this.errorText);
+      })
+      .catch((e: Error) => {
+        hilog.error(DOMAIN, TAG, 'retry failed: %{public}s', e.message);
+      });
+  }
+
+  /** 触发面板上的重试（面板拿到的是 sink，不持有 Context） */
+  requestRetry(): void {
+    const sink = this.retrySink;
+    if (sink !== undefined) {
+      sink();
+    }
+  }
+
+  // ------------------------------------------------ 崩溃自恢复
+
+  private markerPath(userDir: string): string {
+    return `${userDir}/.session`;
+  }
+
+  /** 上次残留的 marker 说明没走正常销毁流程 */
+  private detectCrash(userDir: string): boolean {
+    try {
+      return fs.accessSync(this.markerPath(userDir));
+    } catch (e) {
+      return false;
+    }
+  }
+
+  private writeMarker(userDir: string): void {
+    try {
+      const file = fs.openSync(this.markerPath(userDir), fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY);
+      fs.writeSync(file.fd, `${Date.now()}`);
+      fs.closeSync(file);
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'write marker failed');
+    }
+  }
+
+  /** 正常退出时清掉 marker；下次启动就不会误判为崩溃 */
+  markSessionEnd(userDir: string): void {
+    try {
+      fs.unlinkSync(this.markerPath(userDir));
+      hilog.info(DOMAIN, TAG, 'session marker cleared');
+    } catch (e) {
+      // 文件不在就是已经清过了
+    }
+  }
+
+  /** 递归删除（只用于清 build 索引缓存） */
+  private removeTree(path: string): void {
+    try {
+      if (!fs.accessSync(path)) {
+        return;
+      }
+      const names: string[] = fs.listFileSync(path);
+      for (let i = 0; i < names.length; i++) {
+        const child: string = `${path}/${names[i]}`;
+        try {
+          if (fs.statSync(child).isDirectory()) {
+            this.removeTree(child);
+          } else {
+            fs.unlinkSync(child);
+          }
+        } catch (e) {
+          // 单个文件删不掉不影响整体
+        }
+      }
+      fs.rmdirSync(path);
+      hilog.info(DOMAIN, TAG, 'removed %{public}s', path);
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'removeTree failed: %{public}s', path);
+    }
   }
 
   select(index: number): boolean {
@@ -309,6 +471,10 @@ class RimeEngineImpl {
 
   publish(): void {
     const ctx: RimeContext = this.context();
+    if (this.firstCandidateAt === 0 && (ctx.preedit.length > 0 || ctx.candidates.length > 0)) {
+      this.firstCandidateAt = Date.now();
+      hilog.info(DOMAIN, TAG, 'first candidate after %{public}dms', this.firstCandidateAt - this.sessionStart);
+    }
     const texts: string[] = [];
     for (let i = 0; i < ctx.candidates.length; i++) {
       texts.push(ctx.candidates[i].text);
@@ -323,6 +489,8 @@ class RimeEngineImpl {
     panelStorage.setOrCreate<boolean>(KEY_PUNCT, this.isChinesePunct());
     panelStorage.setOrCreate<number>(KEY_PAGE, ctx.page);
     panelStorage.setOrCreate<boolean>(KEY_LAST_PAGE, ctx.isLastPage);
+    panelStorage.setOrCreate<string>(KEY_ERROR, this.errorText);
+    panelStorage.setOrCreate<string>(KEY_LAT, this.latencySummary());
   }
 }
 

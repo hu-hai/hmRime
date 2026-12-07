@@ -14,7 +14,7 @@
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   RimeEngine, panelStorage, KEY_PREEDIT, KEY_CANDIDATES, KEY_HIGHLIGHTED, KEY_CURSOR, KEY_ASCII,
-  KEY_SIMPLIFIED, KEY_PUNCT, KEY_PAGE, KEY_LAST_PAGE
+  KEY_SIMPLIFIED, KEY_PUNCT, KEY_PAGE, KEY_LAST_PAGE, KEY_ERROR
 } from '../../common/RimeEngine';
 
 const DOMAIN = 0x0A21;
@@ -38,6 +38,7 @@ struct CandidatePanel {
   @State punct: boolean = true;
   @State page: number = 0;
   @State lastPage: boolean = true;
+  @State errorText: string = '';
   @State dark: boolean = false;
   private timer: number = -1;
   private tick: number = 0;
@@ -71,9 +72,10 @@ struct CandidatePanel {
     const pun: boolean = panelStorage.get<boolean>(KEY_PUNCT) ?? true;
     const pg: number = panelStorage.get<number>(KEY_PAGE) ?? 0;
     const last: boolean = panelStorage.get<boolean>(KEY_LAST_PAGE) ?? true;
+    const err: string = panelStorage.get<string>(KEY_ERROR) ?? '';
     const changed: boolean = p !== this.preedit || c !== this.candRaw || h !== this.highlighted
       || cur !== this.cursor || asc !== this.ascii || sim !== this.simplified || pun !== this.punct
-      || pg !== this.page || last !== this.lastPage;
+      || pg !== this.page || last !== this.lastPage || err !== this.errorText;
     if (!changed) {
       return;
     }
@@ -86,6 +88,7 @@ struct CandidatePanel {
     this.punct = pun;
     this.page = pg;
     this.lastPage = last;
+    this.errorText = err;
     hilog.info(DOMAIN, TAG, 'state preedit="%{public}s" cands=%{public}d hl=%{public}d page=%{public}d last=%{public}s',
       p, this.candidates().length, h, pg, String(last));
     this.reportWidth();
@@ -151,7 +154,7 @@ struct CandidatePanel {
   private reportWidth(): void {
     const cands: string[] = this.candidates();
     const hasContent: boolean = this.preedit.length > 0 || cands.length > 0;
-    if (!hasContent) {
+    if (!hasContent && this.errorText.length === 0) {
       return;
     }
     let sum: number = 3 * CHIP_W;
@@ -267,6 +270,26 @@ struct CandidatePanel {
         .backgroundColor(this.punct ? this.accentColor() : this.hintColor())
         .borderRadius(4).width(CHIP_W).height(CHIP_H).textAlign(TextAlign.Center)
         .onClick(() => this.togglePunct())
+
+      if (this.errorText.length > 0) {
+        Text(this.errorText)
+          .fontSize(12)
+          .fontColor('#D93025')
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Text('重试')
+          .fontSize(11)
+          .fontColor(Color.White)
+          .backgroundColor('#1A73E8')
+          .borderRadius(4)
+          .width(CHIP_W)
+          .height(CHIP_H)
+          .textAlign(TextAlign.Center)
+          .onClick(() => {
+            RimeEngine.requestRetry();
+            this.pull();
+          })
+      }
 
       if (this.preedit.length > 0) {
         Row({ space: 2 }) {
