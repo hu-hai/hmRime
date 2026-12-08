@@ -9,7 +9,7 @@
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
-import { prepareRimeData, prepareUserData, prepareCustomData, packagedDataVersion } from './EngineData';
+import { prepareRimeData, prepareUserData, prepareCustomData, packagedDataVersion, seedPrebuild } from './EngineData';
 import { currentSettings, saveSettings, RimeSettings } from './Settings';
 import {
   initEngine, deployEngine, processKey, getContext, getCommit,
@@ -219,6 +219,8 @@ class RimeEngineImpl {
       const sharedDir = prepareRimeData(context);
       this.sharedDir = sharedDir;
       const userDirForLog: string = prepareUserData(context);
+    // 先铺随包的预编译索引：绝大多数情况下这一步就够了，不需要现场编译
+    seedPrebuild(context, userDirForLog, packagedDataVersion(context));
       // librime 不会自己建 log 目录，目录不存在时日志静默丢弃
       try {
         const logDir: string = userDirForLog + '/log';

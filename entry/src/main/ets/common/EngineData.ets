@@ -91,6 +91,72 @@ function ensureDir(path: string): void {
 /**
  * 返回 sharedDataDir；重复调用时仅在缺失文件或版本变化时重新拷贝。
  */
+/**
+ * 随包预编译的索引文件名（由 tools/update-rime-data.ps1 从 rime build 的 build/ 目录拷入）。
+ *
+ * 为什么随包带索引：首次使用现场编译要读 14MB 词库 + 5.9MB 词频再建表，真机实测 40~300 秒；
+ * 而输入法扩展进程会随输入会话结束被销毁，编译到一半被杀就留下半成品 build
+ * （表现就是"只有拼音没有候选"）。带官方 rime-cli 编好的索引，首次使用只做一次文件拷贝。
+ */
+export const PREBUILD_FILES: string[] = [
+  'luna_pinyin.table.bin',
+  'luna_pinyin.prism.bin',
+  'luna_pinyin.reverse.bin',
+  'double_pinyin.prism.bin'
+];
+
+/** 把随包的预编译索引铺进用户 build 目录；数据版本变了就整目录重铺 */
+export function seedPrebuild(context: common.Context, userDir: string, version: string): number {
+  const buildDir = `${userDir}/build`;
+  const stamp = `${buildDir}/.prebuild`;
+  let current = '';
+  try {
+    if (fs.accessSync(stamp)) {
+      current = fs.readTextSync(stamp);
+    }
+  } catch (e) {
+    current = '';
+  }
+  if (current !== version) {
+    try {
+      fs.rmdirSync(buildDir);
+      hilog.info(DOMAIN, TAG, 'reset build dir for prebuild %{public}s', version);
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'reset build dir failed: %{public}s', (e as BusinessError).message);
+    }
+  }
+  ensureDir(buildDir);
+  let copied = 0;
+  for (const name of PREBUILD_FILES) {
+    const target = `${buildDir}/${name}`;
+    try {
+      if (current === version && fs.statSync(target).size > 1024) {
+        continue;
+      }
+    } catch (e) {
+      // 不存在，继续拷
+    }
+    try {
+      const content = context.resourceManager.getRawFileContentSync(`rime/prebuild/${name}`);
+      const file = fs.openSync(target, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+      fs.writeSync(file.fd, content.buffer);
+      fs.closeSync(file);
+      copied++;
+    } catch (e) {
+      hilog.error(DOMAIN, TAG, 'seed %{public}s failed: %{public}s', name, (e as BusinessError).message);
+    }
+  }
+  try {
+    const f = fs.openSync(stamp, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+    fs.writeSync(f.fd, version);
+    fs.closeSync(f);
+  } catch (e) {
+    hilog.warn(DOMAIN, TAG, 'write prebuild stamp failed');
+  }
+  hilog.info(DOMAIN, TAG, 'prebuild seeded %{public}d file(s) version=%{public}s', copied, version);
+  return copied;
+}
+
 export function prepareRimeData(context: common.Context): string {
   const sharedDir = `${context.filesDir}/rime-shared`;
   const stamp = `${sharedDir}/.data-version`;
