@@ -270,6 +270,9 @@ class RimeEngineImpl {
       const deployed: boolean = await this.deployIfChanged(userDir);
       hilog.info(DOMAIN, TAG, 'deployEngine=%{public}s %{public}dms err=%{public}s',
         String(deployed), Date.now() - started, lastError());
+      // 每个进程启动时都把 page_size 对齐一次：设置事件可能只被另一份扩展进程收到，
+      // 本进程的 build 就还停在旧值（真机现象：设置 4 仍返回 5 个候选）。
+      await this.reconcilePageSize(context, userDir);
       this.ready = true;
       this.errorText = '';
       // 恢复上次的输入状态（相当于 Rime 里「配置改完重新部署后按配置生效」）
@@ -1229,7 +1232,19 @@ class RimeEngineImpl {
    * 沙箱的 default.custom.yaml，只作废「编译后的配置」（build/default.yaml）再部署，
    * 词典索引不动，所以 1–3 秒即可生效，不需要重跑几分钟的建表。
    */
-  async applyPageSize(context: common.Context, n: number): Promise<void> {
+  /** 读编译产物里的 menu/page_size；读不到返回 'unreadable'，没有该字段返回 'none' */
+  private compiledPageSize(userDir: string): string {
+    try {
+      const text: string = fs.readTextSync(userDir + '/build/default.yaml');
+      const m: RegExpMatchArray | null = text.match(/page_size:\s*(\d+)/);
+      return m !== null ? m[1] : 'none';
+    } catch (e) {
+      return 'unreadable';
+    }
+  }
+
+  /** 把 menu/page_size 写进沙箱里的 default.custom.yaml（librime 的补丁入口） */
+  private writePageSizePatch(n: number): boolean {
     const file: string = this.sharedDir + '/default.custom.yaml';
     let text: string = '';
     try {
@@ -1249,14 +1264,30 @@ class RimeEngineImpl {
       const f = fs.openSync(file, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
       fs.writeSync(f.fd, text);
       fs.closeSync(f);
+      return true;
     } catch (e) {
       hilog.error(DOMAIN, TAG, 'write page_size failed: %{public}s', (e as Error).message);
+      return false;
+    }
+  }
+
+  /**
+   * 让当前进程的编译产物与设置里的每页候选数保持一致。
+   *
+   * 这一步必须在**每个进程**启动时做：设置页的公共事件可能只被另一份扩展进程收到，
+   * 本进程的 build 就还停在旧值（真机现象：设置成 4，仍然只返回 5 个候选）。
+   */
+  private async reconcilePageSize(context: common.Context, userDir: string): Promise<void> {
+    const want: number = this.candidateLimit;
+    const got: string = this.compiledPageSize(userDir);
+    hilog.info(DOMAIN, TAG, 'page_size want=%{public}d compiled=%{public}s', want, got);
+    if (got === String(want)) {
       return;
     }
-    hilog.info(DOMAIN, TAG, 'page_size -> %{public}d, recompile config', n);
-    this.candidateLimit = n;
-    const userDir: string = prepareUserData(context);
-    // 只删编译产物与部署戳：词典索引（*.table.bin 等）保持复用
+    if (!this.writePageSizePatch(want)) {
+      return;
+    }
+    // 只作废「编译后的配置」与部署戳，词典索引保持复用，避免重跑建表
     try {
       fs.unlinkSync(userDir + '/build/default.yaml');
     } catch (e) {
@@ -1267,41 +1298,20 @@ class RimeEngineImpl {
     } catch (e) {
       // 同上
     }
-    this.ready = false;
-    this.initializing = undefined;
-    const ok: boolean = await this.ensureReady(context);
-    // 关键校验：编译产物里的 page_size 是否真的变成了新值。
-    // 只打「部署完成」是不够的——之前就是界面说完成、引擎仍按旧值返回候选。
-    let compiled: string = 'none';
-    try {
-      const text: string = fs.readTextSync(userDir + '/build/default.yaml');
-      const m: RegExpMatchArray | null = text.match(/page_size:\s*(\d+)/);
-      if (m !== null) {
-        compiled = m[1];
-      }
-    } catch (e) {
-      compiled = 'unreadable';
-    }
-    hilog.info(DOMAIN, TAG, 'page_size %{public}d deploy done=%{public}s compiled=%{public}s',
-      n, String(ok), compiled);
-    // 兜底：只重编译配置没生效（编译产物里还是旧值）时，退化成整目录重建再部署一次。
-    // 之前的现象是「界面提示部署完成，实际要切输入法才生效」，就是卡在这一步。
-    if (compiled !== String(n)) {
-      hilog.warn(DOMAIN, TAG, 'page_size not applied (compiled=%{public}s), full redeploy', compiled);
-      await this.redeploy(context);
-      let again: string = 'none';
-      try {
-        const text2: string = fs.readTextSync(userDir + '/build/default.yaml');
-        const m2: RegExpMatchArray | null = text2.match(/page_size:\s*(\d+)/);
-        if (m2 !== null) {
-          again = m2[1];
-        }
-      } catch (e) {
-        again = 'unreadable';
-      }
-      hilog.info(DOMAIN, TAG, 'page_size after full redeploy compiled=%{public}s expect=%{public}d',
-        again, n);
-    }
+    const ok: boolean = await this.deployIfChanged(userDir);
+    hilog.info(DOMAIN, TAG, 'page_size redeploy done=%{public}s compiled=%{public}s',
+      String(ok), this.compiledPageSize(userDir));
+  }
+
+  /**
+   * 设置页改了每页候选数后调用：写补丁 → 只重编译配置 → 校验编译产物。
+   * 不重建词典索引（那要几分钟），所以 1–3 秒内生效。
+   */
+  async applyPageSize(context: common.Context, n: number): Promise<void> {
+    this.candidateLimit = n;
+    const userDir: string = prepareUserData(context);
+    await this.reconcilePageSize(context, userDir);
+    hilog.info(DOMAIN, TAG, 'page_size %{public}d applied, compiled=%{public}s', n, this.compiledPageSize(userDir));
   }
 
   async runResetAll(context: common.Context): Promise<void> {
