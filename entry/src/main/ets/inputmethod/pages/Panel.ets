@@ -129,6 +129,8 @@ struct CandidatePanel {
     if (dark !== this.darkMode) {
       this.darkMode = dark;
       this.applyDarkMode();
+      hilog.info(DOMAIN, TAG, 'panel mode=%{public}s dark=%{public}s skin=%{public}s',
+        dark, String(this.dark), this.skinId);
     }
     this.preedit = p;
     this.candRaw = c;
