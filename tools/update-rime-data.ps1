@@ -57,11 +57,23 @@ foreach ($f in $Files) {
 $opencc = Join-Path $Target 'opencc'
 if (-not (Test-Path $opencc)) { Write-Warning '缺少 opencc 目录，简化字过滤会失效' }
 
-# 生成清单，替代手写白名单
-$manifest = @{ generated = (Get-Date).ToString('s'); files = $copied }
+# 生成清单，替代手写白名单；同时算出数据指纹（dataVersion）：
+# 应用侧拿它做「要不要重新部署」的判断，改了数据而忘记改常量这类漏部署就不会再发生。
+$pairs = @()
+foreach ($f in $copied) { $pairs += "$f:$((Get-Item (Join-Path $Target $f)).Length)" }
+$openccDir = Join-Path $Target 'opencc'
+if (Test-Path $openccDir) {
+  foreach ($f in (Get-ChildItem $openccDir -File | Sort-Object Name)) { $pairs += "opencc/$($f.Name):$($f.Length)" }
+}
+$pairs = $pairs | Sort-Object
+$joined = [string]::Join("`n", $pairs)
+$sha = [System.Security.Cryptography.SHA256]::Create()
+$bytes = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($joined))
+$dataVersion = -join ($bytes[0..5] | ForEach-Object { $_.ToString('x2') })
+$manifest = @{ generated = (Get-Date).ToString('s'); dataVersion = $dataVersion; files = $copied }
 $json = $manifest | ConvertTo-Json -Depth 4
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::WriteAllText((Join-Path $Target 'MANIFEST.json'), $json, $utf8)
 
-Write-Host "同步完成：$($copied.Count) 个文件 -> $Target" -ForegroundColor Green
+Write-Host "同步完成：$($copied.Count) 个文件 -> $Target（dataVersion=$dataVersion）" -ForegroundColor Green
 $copied | ForEach-Object { "  $_" }

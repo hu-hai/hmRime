@@ -55,6 +55,33 @@ struct Settings {
     this.skinId = s.skin;
   }
 
+  /**
+   * 维护动作（部署 / 重置 / 清空学习记录）都必须在扩展进程执行：
+   * 设置窗口与扩展是两个沙箱，这里写文件、那里看不到，所以只递增请求序号，
+   * 由扩展收到设置事件后执行，避免"点了没反应"。
+   */
+  private maintain(kind: string): void {
+    const cur: RimeSettings = loadSettings(this.ctx);
+    const next: RimeSettings = {
+      candidateLimit: cur.candidateLimit,
+      fontSize: cur.fontSize,
+      darkMode: cur.darkMode,
+      showComment: cur.showComment,
+      ascii: cur.ascii,
+      simplified: cur.simplified,
+      punct: cur.punct,
+      schema: cur.schema,
+      skin: cur.skin,
+      deploySeq: (cur.deploySeq ?? 0) + (kind === 'redeploy' ? 1 : 0),
+      resetSeq: (cur.resetSeq ?? 0) + (kind === 'reset' ? 1 : 0),
+      clearSeq: (cur.clearSeq ?? 0) + (kind === 'clear' ? 1 : 0)
+    };
+    const ok: boolean = saveSettings(this.ctx, next);
+    this.hint = ok ? '已请求输入法进程执行，稍候在候选窗看进度' : '保存失败';
+    hilog.info(DOMAIN, TAG, 'maintain %{public}s deploy=%{public}d reset=%{public}d clear=%{public}d',
+      kind, next.deploySeq ?? 0, next.resetSeq ?? 0, next.clearSeq ?? 0);
+  }
+
   private apply(next: RimeSettings, msg: string): void {
     const ok: boolean = saveSettings(this.ctx, next);
     hilog.info(DOMAIN, TAG, 'save %{public}s => %{public}s', msg, String(ok));
@@ -255,19 +282,16 @@ struct Settings {
 
           this.title('维护')
           Row({ space: 12 }) {
-            Button('重新部署').fontSize(14).onClick(async () => {
-              this.hint = '正在重新部署…';
-              const ok: boolean = await RimeEngine.redeploy(this.ctx);
-              this.hint = ok ? '部署完成' : '部署失败（看日志）';
+            Button('重新部署').fontSize(14).onClick(() => {
+              // 部署只能在扩展进程里做（方案数据与 librime 会话都在那边），
+              // 这里只把请求序号 +1，扩展收到事件后自己跑一次完整部署
+              this.maintain('redeploy');
             })
-            Button('重置并重装数据').fontSize(14).backgroundColor('#B26A00').onClick(async () => {
-              this.hint = '正在重建数据目录…';
-              const ok: boolean = await RimeEngine.resetAllData(this.ctx);
-              this.hint = ok ? '已重置并部署完成' : '重置后部署失败（看日志）';
+            Button('重置并重装数据').fontSize(14).backgroundColor('#B26A00').onClick(() => {
+              this.maintain('reset');
             })
-            Button('清空学习记录').fontSize(14).backgroundColor('#D93025').onClick(async () => {
-              const ok: boolean = await RimeEngine.resetUserData(this.ctx);
-              this.hint = ok ? '学习记录已清空' : '清空失败';
+            Button('清空学习记录').fontSize(14).backgroundColor('#D93025').onClick(() => {
+              this.maintain('clear');
             })
             Button('恢复默认').fontSize(14).backgroundColor('#5F6368').onClick(() => {
               resetSettings(this.ctx);

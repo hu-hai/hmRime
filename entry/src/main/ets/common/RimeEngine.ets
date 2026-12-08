@@ -9,7 +9,7 @@
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
-import { prepareRimeData, prepareUserData, prepareCustomData } from './EngineData';
+import { prepareRimeData, prepareUserData, prepareCustomData, packagedDataVersion } from './EngineData';
 import { currentSettings, saveSettings, RimeSettings } from './Settings';
 import {
   initEngine, deployEngine, processKey, getContext, getCommit,
@@ -140,6 +140,8 @@ class RimeEngineImpl {
   /** 定制文件的指纹，参与部署指纹判断 */
   private customStamp: string = '';
   private sharedDir: string = '';
+  /** 打包数据版本（清单指纹），升级应用后必然变化，用来触发重新部署 */
+  private dataVersion: string = '';
   private appCtx: common.Context | undefined = undefined;
   /** 按键耗时（ms），只保留最近 200 次 */
   private latencies: number[] = [];
@@ -305,6 +307,7 @@ class RimeEngineImpl {
    * 才写这个后缀，所以「有表但方案没编译完」的半成品不会被误判成已部署。
    */
   private fingerprint(userDir: string): string {
+    const head: string = `${rimeVersion()}:d${this.dataVersion}`;
     let names: string[] = [];
     try {
       names = fs.listFileSync(this.sharedDir);
@@ -325,8 +328,8 @@ class RimeEngineImpl {
       parts.push(`${n}=${size}`);
     }
     parts.sort();
-    // DATA_VERSION 在改动 rawfile 里的方案数据时手动 +1，强制已装设备重建索引
-    return rimeVersion() + ':v' + DATA_VERSION + ':c' + this.customStamp + ':' + parts.join(',');
+    // 指纹 = librime 版本 + 打包数据版本（清单算出，随数据自动变）+ 定制文件戳 + 沙箱里的方案文件尺寸
+    return head + ':c' + this.customStamp + ':' + parts.join(',');
   }
 
   /**
@@ -952,6 +955,8 @@ class RimeEngineImpl {
    * 面板读不到设置窗口的沙箱文件，只能靠面板 storage 传递。
    */
   applyLiveSettings(s: RimeSettings): boolean {
+    hilog.info(DOMAIN, TAG, 'applyLive dark=%{public}s skin=%{public}s limit=%{public}d ready=%{public}s',
+      s.darkMode, s.skin, s.candidateLimit, String(this.ready));
     if (!this.ready) {
       return false;
     }
@@ -1007,6 +1012,22 @@ class RimeEngineImpl {
     this.ready = false;
     this.initializing = undefined;
     return this.ensureReady(context);
+  }
+
+  /** 扩展进程调用的维护动作：失败只记日志，不把异常抛给调用方 */
+  async runRedeploy(context: common.Context): Promise<void> {
+    const ok: boolean = await this.redeploy(context);
+    hilog.info(DOMAIN, TAG, 'maintenance redeploy done=%{public}s', String(ok));
+  }
+
+  async runResetAll(context: common.Context): Promise<void> {
+    const ok: boolean = await this.resetAllData(context);
+    hilog.info(DOMAIN, TAG, 'maintenance reset-all done=%{public}s', String(ok));
+  }
+
+  async runResetUser(context: common.Context): Promise<void> {
+    const ok: boolean = await this.resetUserData(context);
+    hilog.info(DOMAIN, TAG, 'maintenance reset-user done=%{public}s', String(ok));
   }
 
   /** 全角/半角：full_shape 选项影响字母与标点的宽度 */

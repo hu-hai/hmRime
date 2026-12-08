@@ -219,7 +219,7 @@ function schemesFromFlat(flat: Map<string, string>): Skin[] {
   const colors: Map<string, Map<string, string>> = new Map<string, Map<string, string>>();
   flat.forEach((value: string, key: string) => {
     const parts: string[] = key.split('/');
-    if (parts.length === 4 && parts[0] === 'preset_color_schemes') {
+    if (parts.length === 3 && parts[0] === 'preset_color_schemes') {
       const id: string = parts[1];
       if (!colors.has(id)) {
         colors.set(id, new Map<string, string>());
@@ -254,12 +254,51 @@ function schemesFromFlat(flat: Map<string, string>): Skin[] {
 }
 
 /**
+ * 首次运行时写出的示例：设备上的应用沙箱不允许 adb 直接写，所以先由应用自己放一份，
+ * 用户照着改即可；将来「导入外观」会通过文件选择器覆盖这个文件。
+ */
+const SEED_YAML = `# 自定义配色方案（字段口径同 weasel 的 preset_color_schemes）
+# 改完重启应用生效；保存为 UTF-8、无 BOM。
+preset_color_schemes:
+  mochi:
+    name: 麻薯
+    back_color: 0xFAF4E4
+    text_color: 0x3B3226
+    hilited_candidate_back_color: 0xF0E3C8
+    hilited_candidate_text_color: 0x8C6D3F
+    border_color: 0xE2D6BE
+  midnight:
+    name: 午夜
+    back_color: 0x10202F
+    text_color: 0xD8E2EC
+    hilited_candidate_back_color: 0x1E3A56
+    hilited_candidate_text_color: 0x8FD0FF
+    border_color: 0x22364A
+`;
+
+function seedIfMissing(path: string): void {
+  try {
+    if (fs.accessSync(path)) {
+      return;
+    }
+    const file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+    fs.writeSync(file.fd, SEED_YAML);
+    fs.fsyncSync(file.fd);
+    fs.closeSync(file);
+    hilog.info(DOMAIN, TAG, 'seeded style.custom.yaml');
+  } catch (e) {
+    hilog.warn(DOMAIN, TAG, 'seed style failed: %{public}s', (e as BusinessError).message);
+  }
+}
+
+/**
  * 读 filesDir/style.custom.yaml（weasel 风格），把 preset_color_schemes 注册进来。
  * 返回可用方案数量，便于设置页显示提示。
  */
 export function loadCustomSkins(context: common.Context): number {
   const path: string = `${context.filesDir}/${CUSTOM_NAME}`;
   try {
+    seedIfMissing(path);
     if (!fs.accessSync(path)) {
       return 0;
     }

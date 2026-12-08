@@ -83,6 +83,11 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   /** 设置轮询：设置页在另一个进程写 preferences，扩展这边定时重读 */
   private settingsTimer: number = -1;
   private appliedSettingsVersion: number = -1;
+  // 维护请求序号：设置窗口只递增，真正的动作在扩展进程里做
+  private lastDeploySeq: number = -1;
+  private lastResetSeq: number = -1;
+  private lastClearSeq: number = -1;
+  private maintenanceBusy: boolean = false;
 
   onCreate(want: Want): void {
     hilog.info(DOMAIN, TAG, 'onCreate');
@@ -99,6 +104,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       persistSettings(this.context, next);
       this.appliedSettingsVersion = settingsVersion();
       hilog.info(DOMAIN, TAG, 'engine live apply=%{public}s', String(applied));
+      this.runMaintenance(next);
       RimeEngine.publish();
     });
     RimeEngine.setResizeSink((w: number) => {
@@ -612,6 +618,47 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   }
 
   /** 每 60s 记一次进程内存（PSS，单位 KB），用于长期观察泄漏 */
+  /**
+   * 执行设置窗口下发的维护请求（部署 / 重置并重装数据 / 清空学习记录）。
+   * 这三件事都必须在本进程做：方案数据在本进程沙箱、librime 会话也在本进程。
+   * 用序号而不是布尔量，避免"重复点击被合并"和"错过一次请求"。
+   */
+  private runMaintenance(s: RimeSettings): void {
+    if (this.lastDeploySeq < 0 && this.lastResetSeq < 0 && this.lastClearSeq < 0) {
+      this.lastDeploySeq = s.deploySeq ?? 0;
+      this.lastResetSeq = s.resetSeq ?? 0;
+      this.lastClearSeq = s.clearSeq ?? 0;
+      return;
+    }
+    const deploy: boolean = (s.deploySeq ?? 0) > this.lastDeploySeq;
+    const reset: boolean = (s.resetSeq ?? 0) > this.lastResetSeq;
+    const clear: boolean = (s.clearSeq ?? 0) > this.lastClearSeq;
+    this.lastDeploySeq = s.deploySeq ?? this.lastDeploySeq;
+    this.lastResetSeq = s.resetSeq ?? this.lastResetSeq;
+    this.lastClearSeq = s.clearSeq ?? this.lastClearSeq;
+    if (!deploy && !reset && !clear) {
+      return;
+    }
+    if (this.maintenanceBusy) {
+      hilog.warn(DOMAIN, TAG, 'maintenance busy, request dropped: deploy=%{public}s reset=%{public}s',
+        String(deploy), String(reset));
+      return;
+    }
+    this.maintenanceBusy = true;
+    hilog.info(DOMAIN, TAG, 'maintenance start deploy=%{public}s reset=%{public}s clear=%{public}s',
+      String(deploy), String(reset), String(clear));
+    const task: Promise<void> = reset
+      ? RimeEngine.runResetAll(this.context)
+      : (clear ? RimeEngine.runResetUser(this.context) : RimeEngine.runRedeploy(this.context));
+    task.then(() => {
+      hilog.info(DOMAIN, TAG, 'maintenance done');
+    }).catch((e: Error) => {
+      hilog.error(DOMAIN, TAG, 'maintenance failed: %{public}s', e.message);
+    }).finally(() => {
+      this.maintenanceBusy = false;
+    });
+  }
+
   private startMemorySampling(): void {
     if (this.memTimer >= 0) {
       return;

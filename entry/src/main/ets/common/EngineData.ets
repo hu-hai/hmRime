@@ -26,6 +26,27 @@ const OPENCC_FILES: string[] = [
 /** rawfile/rime/MANIFEST.json 的结构（由 tools/update-rime-data.ps1 生成） */
 interface RimeManifest {
   files: string[];
+  dataVersion?: string;
+}
+
+/**
+ * 打包数据的版本号，由 tools/update-rime-data.ps1 写进 MANIFEST.json。
+ * 用内容指纹而不是手改常量：只要 rawfile 里的方案数据变了，版本号必然变，
+ * 「改了数据但忘记 +1」这类漏部署就不会再发生。
+ */
+export function packagedDataVersion(context: common.Context): string {
+  try {
+    const raw = context.resourceManager.getRawFileContentSync('rime/MANIFEST.json');
+    const text = util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(raw.buffer));
+    const manifest = JSON.parse(text) as RimeManifest;
+    const v: string | undefined = manifest.dataVersion;
+    if (v !== undefined && v.length > 0) {
+      return v;
+    }
+  } catch (e) {
+    hilog.warn(DOMAIN, TAG, 'read dataVersion failed: %{public}s', (e as BusinessError).message);
+  }
+  return DATA_VERSION;
 }
 
 /**
@@ -73,6 +94,8 @@ function ensureDir(path: string): void {
 export function prepareRimeData(context: common.Context): string {
   const sharedDir = `${context.filesDir}/rime-shared`;
   const stamp = `${sharedDir}/.data-version`;
+  // 版本取自 MANIFEST.json 的数据指纹：数据一变就重建沙箱数据目录，不用手改常量
+  const version: string = packagedDataVersion(context);
   ensureDir(sharedDir);
 
   let current = '';
@@ -83,7 +106,7 @@ export function prepareRimeData(context: common.Context): string {
   } catch (e) {
     hilog.warn(DOMAIN, TAG, 'read stamp failed: %{public}s', (e as BusinessError).message);
   }
-  if (current === DATA_VERSION) {
+  if (current === version) {
     return sharedDir;
   }
 
@@ -91,7 +114,7 @@ export function prepareRimeData(context: common.Context): string {
   // 被 librime 当成"要部署的方案"计入进度，甚至干扰部署。
   try {
     fs.rmdirSync(sharedDir);
-    hilog.info(DOMAIN, TAG, 'rebuilt shared dir for data version %{public}s', DATA_VERSION);
+    hilog.info(DOMAIN, TAG, 'rebuilt shared dir for data version %{public}s', version);
   } catch (e) {
     hilog.warn(DOMAIN, TAG, 'clean shared dir failed: %{public}s', (e as BusinessError).message);
   }
@@ -125,7 +148,7 @@ export function prepareRimeData(context: common.Context): string {
   }
 
   const file = fs.openSync(stamp, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
-  fs.writeSync(file.fd, DATA_VERSION);
+  fs.writeSync(file.fd, version);
   fs.closeSync(file);
 
   // 方案数据变了就必须作废已编译产物，否则 librime 会继续用旧 table/prism（候选顺序、简繁都还是旧的）。

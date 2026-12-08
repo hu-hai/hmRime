@@ -41,6 +41,16 @@ export interface RimeSettings {
   schema: string;
   /** 外观皮肤 id（light / dark / sepia / ink） */
   skin: string;
+  /**
+   * 部署请求序号：设置窗口点「重新部署」时 +1。
+   * 部署必须在扩展进程执行（方案数据、librime 会话都在那边），
+   * 所以设置窗口只递增序号，扩展看到变化就自己跑一次完整部署。
+   */
+  deploySeq?: number;
+  /** 重置并重装数据的请求序号（设置窗口 +1，扩展执行） */
+  resetSeq?: number;
+  /** 清空学习记录的请求序号（设置窗口 +1，扩展执行） */
+  clearSeq?: number;
 }
 
 export const DEFAULT_SETTINGS: RimeSettings = {
@@ -52,7 +62,8 @@ export const DEFAULT_SETTINGS: RimeSettings = {
   simplified: true,
   punct: true,
   schema: 'luna_pinyin',
-  skin: 'light'
+  skin: 'light',
+  deploySeq: 0
 };
 
 let cache: RimeSettings = {
@@ -64,7 +75,8 @@ let cache: RimeSettings = {
   simplified: DEFAULT_SETTINGS.simplified,
   punct: DEFAULT_SETTINGS.punct,
   schema: DEFAULT_SETTINGS.schema,
-  skin: DEFAULT_SETTINGS.skin
+  skin: DEFAULT_SETTINGS.skin,
+  deploySeq: DEFAULT_SETTINGS.deploySeq
 };
 let version: number = 0;
 /** 上次读到的文件戳（mtime*1e3 + size），用来判断要不要重新解析 */
@@ -164,6 +176,18 @@ function parse(text: string): RimeSettings {
     if (typeof skinObj === 'string' && (skinObj as string).length > 0) {
       out.skin = skinObj as string;
     }
+    const dseq: Object = obj['deploySeq'];
+    if (typeof dseq === 'number') {
+      out.deploySeq = dseq as number;
+    }
+    const rseq: Object = obj['resetSeq'];
+    if (typeof rseq === 'number') {
+      out.resetSeq = rseq as number;
+    }
+    const cseq: Object = obj['clearSeq'];
+    if (typeof cseq === 'number') {
+      out.clearSeq = cseq as number;
+    }
   } catch (e) {
     hilog.warn(DOMAIN, TAG, 'parse failed, keep defaults');
   }
@@ -220,7 +244,10 @@ function writeSettings(context: common.Context, next: RimeSettings, broadcast: b
     simplified: next.simplified,
     punct: next.punct,
     schema: next.schema,
-    skin: next.skin
+    skin: next.skin,
+    deploySeq: next.deploySeq ?? 0,
+    resetSeq: next.resetSeq ?? 0,
+    clearSeq: next.clearSeq ?? 0
   };
   cache = clean;
   version++;
@@ -228,7 +255,9 @@ function writeSettings(context: common.Context, next: RimeSettings, broadcast: b
   const json: string = '{"candidateLimit":' + clean.candidateLimit + ',"fontSize":' + clean.fontSize
     + ',"darkMode":"' + clean.darkMode + '","showComment":' + clean.showComment
     + ',"ascii":' + clean.ascii + ',"simplified":' + clean.simplified + ',"punct":' + clean.punct
-    + ',"schema":"' + clean.schema + '","skin":"' + clean.skin + '"}';
+    + ',"schema":"' + clean.schema + '","skin":"' + clean.skin + '"'
+    + ',"deploySeq":' + (clean.deploySeq ?? 0) + ',"resetSeq":' + (clean.resetSeq ?? 0)
+    + ',"clearSeq":' + (clean.clearSeq ?? 0) + '}';
   try {
     const file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
     try {
@@ -261,7 +290,9 @@ function toJson(s: RimeSettings): string {
   return '{"candidateLimit":' + s.candidateLimit + ',"fontSize":' + s.fontSize
     + ',"darkMode":"' + s.darkMode + '","showComment":' + s.showComment
     + ',"ascii":' + s.ascii + ',"simplified":' + s.simplified + ',"punct":' + s.punct
-    + ',"schema":"' + s.schema + '","skin":"' + s.skin + '"}';
+    + ',"schema":"' + s.schema + '","skin":"' + s.skin + '"'
+    + ',"deploySeq":' + (s.deploySeq ?? 0) + ',"resetSeq":' + (s.resetSeq ?? 0)
+    + ',"clearSeq":' + (s.clearSeq ?? 0) + '}';
 }
 
 /**
