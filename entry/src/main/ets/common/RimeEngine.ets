@@ -928,6 +928,11 @@ class RimeEngineImpl {
     }
   }
 
+  /** 当前组合串长度（供按键分支判断“是否在组合态”打日志用） */
+  preeditLength(): number {
+    return this.context().preedit.length;
+  }
+
   context(): RimeContext {
     const empty: RimeContext = {
       preedit: '', cursor: 0, selectKeys: '', highlighted: 0,

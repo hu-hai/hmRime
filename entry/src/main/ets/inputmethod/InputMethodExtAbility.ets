@@ -69,6 +69,8 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   /** Shift 单独按一下 = 中英切换 */
   private shiftDownAt: number = 0;
   private otherKeyDuringShift: boolean = false;
+  /** 组合态回车被消费的时刻：用于连 keyUp 一起吃掉，避免浏览器地址栏拿 keyUp 去导航 */
+  private enterConsumedAt: number = 0;
   private recentKeys: Map<number, number> = new Map();
   private recentResult: Map<number, boolean> = new Map();
   /** 已写进宿主编辑框的预上屏字符数（0 表示没有预上屏） */
@@ -192,7 +194,14 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       if (sym === this.ctrlSuppressSym && Date.now() < this.ctrlSuppressUntil) {
         return false;
       }
-      return this.processSymbol(sym);
+      const consumed: boolean = this.processSymbol(sym);
+      if (sym === XK_RETURN) {
+        // 浏览器地址栏会在 keyUp 上自己去导航：组合态下按下的回车要连 keyUp 一起吃掉
+        this.enterConsumedAt = consumed ? Date.now() : 0;
+        hilog.info(DOMAIN, TAG, 'enter keyDown consumed=%{public}s preedit=%{public}d',
+          String(consumed), RimeEngine.preeditLength());
+      }
+      return consumed;
     });
 
     kb.on('keyUp', (event: inputMethodEngine.KeyEvent) => {
@@ -205,6 +214,11 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
         }
         this.shiftDownAt = 0;
         return false;
+      }
+      if (code === KEYCODE_ENTER && this.enterConsumedAt > 0 && Date.now() - this.enterConsumedAt < 300) {
+        // 与上面 keyDown 配对：回车已在组合态被消费，keyUp 不能再放给宿主
+        this.enterConsumedAt = 0;
+        return true;
       }
       return false;
     });
@@ -719,11 +733,32 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       : (clear ? RimeEngine.runResetUser(this.context) : RimeEngine.runRedeploy(this.context));
     task.then(() => {
       hilog.info(DOMAIN, TAG, 'maintenance done');
+      // 维护会重建 build：回到会话时必须把「用户设置」重新打回引擎，
+      // 否则会退回数据默认值（page_size=9、simplifier 关闭 → 繁体），表现为"重新部署后配置变了"。
+      this.reapplySettingsAfterMaintenance();
     }).catch((e: Error) => {
       hilog.error(DOMAIN, TAG, 'maintenance failed: %{public}s', e.message);
     }).finally(() => {
       this.maintenanceBusy = false;
     });
+  }
+
+  /** 部署/重置完成后把设置重新应用到引擎，并恢复面板 */
+  private reapplySettingsAfterMaintenance(): void {
+    try {
+      const s: RimeSettings = loadSettings(this.context);
+      const ok: boolean = RimeEngine.applyLiveSettings(s);
+      hilog.info(DOMAIN, TAG, 'reapply after maintenance limit=%{public}d ok=%{public}s',
+        s.candidateLimit, String(ok));
+      RimeEngine.applyPageSize(this.context, s.candidateLimit).then(() => {
+        RimeEngine.publish();
+        if (this.client !== undefined) {
+          this.showPanel();
+        }
+      });
+    } catch (e) {
+      hilog.error(DOMAIN, TAG, 'reapply after maintenance failed: %{public}s', (e as Error).message);
+    }
   }
 
   private startMemorySampling(): void {
