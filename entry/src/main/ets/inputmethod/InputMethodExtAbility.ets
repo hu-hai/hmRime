@@ -71,6 +71,8 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   private otherKeyDuringShift: boolean = false;
   /** 组合态回车被消费的时刻：用于连 keyUp 一起吃掉，避免浏览器地址栏拿 keyUp 去导航 */
   private enterConsumedAt: number = 0;
+  /** 上一次「组合态提交」按键的真实 keyCode（回车与空格同码 2050 时靠它配对 keyUp） */
+  private enterCode: number = 0;
   /** 当前编辑框是否“按英文直通”处理（URI/邮箱类字段） */
   private asciiField: boolean = false;
   private recentKeys: Map<number, number> = new Map();
@@ -200,11 +202,14 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
         return false;
       }
       const consumed: boolean = this.processSymbol(sym);
-      if (sym === XK_RETURN) {
-        // 浏览器地址栏会在 keyUp 上自己去导航：组合态下按下的回车要连 keyUp 一起吃掉
+      if (sym === XK_RETURN || code === KEYCODE_SPACE) {
+        // 浏览器地址栏：真机日志里「回车」上报的 keyCode 是 2050（与空格同码），
+        // 而 keyUp 时浏览器自己会拿它去导航。所以组合态下按下的
+        // 「回车/空格」都要记下**实际的 keyCode**，keyUp 才能配对吃掉。
         this.enterConsumedAt = consumed ? Date.now() : 0;
-        hilog.info(DOMAIN, TAG, 'enter keyDown consumed=%{public}s preedit=%{public}d',
-          String(consumed), RimeEngine.preeditLength());
+        this.enterCode = consumed ? code : 0;
+        hilog.info(DOMAIN, TAG, 'enter keyDown code=%{public}d consumed=%{public}s preedit=%{public}d',
+          code, String(consumed), RimeEngine.preeditLength());
       }
       return consumed;
     });
@@ -220,9 +225,10 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
         this.shiftDownAt = 0;
         return false;
       }
-      if (code === KEYCODE_ENTER && this.enterConsumedAt > 0 && Date.now() - this.enterConsumedAt < 300) {
+      if (code === this.enterCode && this.enterConsumedAt > 0 && Date.now() - this.enterConsumedAt < 300) {
         // 与上面 keyDown 配对：回车已在组合态被消费，keyUp 不能再放给宿主
         this.enterConsumedAt = 0;
+        this.enterCode = 0;
         return true;
       }
       return false;
