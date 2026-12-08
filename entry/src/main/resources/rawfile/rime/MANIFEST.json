@@ -4,6 +4,8 @@
     "default.custom.yaml",
     "default.yaml",
     "double_pinyin.schema.yaml",
+    "double_pinyin_fuzhu.dict.yaml",
+    "double_pinyin_fuzhu.schema.yaml",
     "essay.txt",
     "key_bindings.yaml",
     "luna_pinyin.dict.yaml",
@@ -14,7 +16,7 @@
     "stroke.schema.yaml",
     "symbols.yaml"
   ],
-  "dataVersion": "2470ce1c8181",
+  "dataVersion": "fuzhu-20261208",
   "prebuild": [
     "double_pinyin.prism.bin",
     "luna_pinyin.prism.bin",

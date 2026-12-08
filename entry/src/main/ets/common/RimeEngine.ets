@@ -45,10 +45,11 @@ export interface SchemaInfo {
  * 设置页只允许选这些：选了随包但未启用的方案，librime 不会为它建索引，
  * 表现就是「切过去没候选」。
  */
-export const ENABLED_SCHEMAS: string[] = ['luna_pinyin', 'double_pinyin'];
+export const ENABLED_SCHEMAS: string[] = ['luna_pinyin', 'double_pinyin', 'double_pinyin_fuzhu'];
 export const SCHEMAS: SchemaInfo[] = [
   { id: 'luna_pinyin', label: '全拼' },
   { id: 'double_pinyin', label: '自然码' },
+  { id: 'double_pinyin_fuzhu', label: '自然码·辅码' },
   { id: 'double_pinyin_flypy', label: '小鹤' },
   { id: 'double_pinyin_mspy', label: '微软' },
   { id: 'double_pinyin_abc', label: '智能ABC' },

@@ -1,0 +1,23 @@
+hMRime 第三方数据与许可声明
+============================
+
+本项目自身代码以 BSD-3-Clause 发布（见 LICENSE）。
+
+随包数据文件中，以下文件来自第三方，按其原始许可分发：
+
+1) 辅助码码表
+   文件：entry/src/main/resources/rawfile/rime/double_pinyin_fuzhu.dict.yaml
+   来源：https://github.com/bigshans/rime-zrm （zrm_pinyin.dict.yaml）
+   许可：GNU General Public License v3.0
+   说明：本项目仅对该文件做了格式转换（表头改写、去除空行/注释），
+         作为独立数据文件随应用分发，未与项目代码合并编译。
+         需要商用闭源时，请改用自建码表替换该文件。
+
+2) Rime 方案与词库（original data）
+   luna_pinyin.*、stroke.*、essay.txt、pinyin.yaml、punctuation.yaml、
+   symbols.yaml、key_bindings.yaml、default.yaml 等来自 rime 官方数据仓库
+   （https://github.com/rime/rime-luna-pinyin 等），按其各自许可分发。
+
+3) librime 引擎
+   https://github.com/rime/librime ，BSD-3-Clause。
+   Windows/OHOS 交叉编译产物与其依赖（boost 1.89 等）见第三方组件说明。
