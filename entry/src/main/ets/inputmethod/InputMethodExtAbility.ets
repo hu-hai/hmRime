@@ -25,7 +25,7 @@ const DOMAIN = 0x0A21;
 const TAG = 'HmRime/Ext';
 
 const PANEL_WIDTH = 560;
-const PANEL_HEIGHT = 64;
+const PANEL_HEIGHT = 72;
 
 /**
  * 状态栏常驻面板开关。真机实测（2026-12-07）：STATUS_BAR 面板的 show() 在没有

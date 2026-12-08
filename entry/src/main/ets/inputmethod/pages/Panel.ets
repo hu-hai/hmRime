@@ -13,7 +13,7 @@
  */
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { common } from '@kit.AbilityKit';
-import { skinById, nextSkinId, colorsOf, loadSkinId, saveSkinId, SkinColors } from '../../common/Skin';
+import { skinById, nextSkinId, colorsOf, loadSkinId, saveSkinId, loadCustomSkins, SkinColors } from '../../common/Skin';
 import {
   RimeEngine, panelStorage, KEY_LIMIT, KEY_FONT, KEY_DARK, KEY_SKIN, KEY_OPEN_SETTINGS, KEY_PREEDIT, KEY_CANDIDATES, KEY_HIGHLIGHTED, KEY_CURSOR, KEY_ASCII,
   KEY_SIMPLIFIED, KEY_PUNCT, KEY_PAGE, KEY_LAST_PAGE, KEY_ERROR
@@ -30,6 +30,8 @@ const CHIP_H = 20;
 const GAP = 8;
 const PAD = 20;
 const ARROW_W = 18;
+const ROW1_H = 22;
+const ROW2_H = 26;
 
 @Entry
 @Component
@@ -61,7 +63,11 @@ struct CandidatePanel {
 
   aboutToAppear(): void {
     try {
-      this.skinId = loadSkinId(getContext(this) as common.Context);
+      const ctx: common.Context = getContext(this) as common.Context;
+      // 面板进程自己也要读一次 custom 外观，否则皮肤列表里能选、面板却换不过去
+      const n: number = loadCustomSkins(ctx);
+      this.skinId = loadSkinId(ctx);
+      hilog.info(DOMAIN, TAG, 'panel skin=%{public}s custom=%{public}d', this.skinId, n);
     } catch (e) {
       hilog.warn(DOMAIN, TAG, 'skin load failed');
     }
@@ -407,7 +413,14 @@ struct CandidatePanel {
   }
 
   private hintColor(): string {
-    return this.dark ? '#9AA0A6' : '#5F6368';
+    const c: string = this.colors().comment;
+    return c.length > 0 ? c : (this.dark ? '#9AA0A6' : '#5F6368');
+  }
+
+  /** 候选序号用 weasel 的 label_color；没配就沿用注释色 */
+  private labelColor(): string {
+    const c: string = this.colors().label;
+    return c.length > 0 ? c : this.hintColor();
   }
 
   private accentColor(): string {
@@ -608,93 +621,107 @@ struct CandidatePanel {
 
   @Builder
   candidateView() {
-    Row({ space: GAP }) {
-      // 中/英：蓝=中文，灰=英文（Shift 轻按切换）
-      Text(this.ascii ? '英' : '中')
-        .fontSize(11).fontColor(Color.White)
-        .backgroundColor(this.ascii ? this.hintColor() : this.accentColor())
-        .borderRadius(4).width(CHIP_W).height(CHIP_H).textAlign(TextAlign.Center)
-        .onClick(() => this.toggleAscii())
+    // 两行布局（rime 横排的呈现方式）：上面一行是编码/状态，下面一行是候选。
+    Column() {
+      Row({ space: GAP }) {
+        // 中/英：蓝=中文，灰=英文（Shift 轻按切换）
+        Text(this.ascii ? '英' : '中')
+          .fontSize(11).fontColor(Color.White)
+          .backgroundColor(this.ascii ? this.hintColor() : this.accentColor())
+          .borderRadius(4).width(CHIP_W).height(CHIP_H).textAlign(TextAlign.Center)
+          .onClick(() => this.toggleAscii())
 
-
-      if (this.errorText.length > 0) {
-        Text(this.errorText)
-          .fontSize(12)
-          .fontColor('#D93025')
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-        Text('重试')
-          .fontSize(11)
-          .fontColor(Color.White)
-          .backgroundColor('#1A73E8')
-          .borderRadius(4)
-          .width(CHIP_W)
-          .height(CHIP_H)
-          .textAlign(TextAlign.Center)
-          .onClick(() => {
-            RimeEngine.requestRetry();
-            this.pull();
-          })
-      }
-
-      if (this.preedit.length > 0) {
-        Row({ space: 2 }) {
+        if (this.errorText.length > 0) {
+          Text(this.errorText)
+            .fontSize(12)
+            .fontColor('#D93025')
+            .maxLines(1)
+            .layoutWeight(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text('重试')
+            .fontSize(11)
+            .fontColor(Color.White)
+            .backgroundColor('#1A73E8')
+            .borderRadius(4)
+            .width(CHIP_W)
+            .height(CHIP_H)
+            .textAlign(TextAlign.Center)
+            .onClick(() => {
+              RimeEngine.requestRetry();
+              this.pull();
+            })
+        } else if (this.preedit.length > 0) {
           Text(this.preeditWithCaret())
             .fontSize(this.fontSize)
             .fontColor(this.accentColor())
             .maxLines(1)
+            .layoutWeight(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        } else {
+          Text(this.status.length > 0 ? this.status : '鸿蒙 Rime · 就绪')
+            .fontSize(11)
+            .fontColor(this.hintColor())
+            .maxLines(1)
+            .layoutWeight(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
-        Divider()
-          .vertical(true)
-          .height(18)
-          .color(this.dividerColor())
-      }
 
-      if (this.candidates().length === 0) {
-        Text(this.preedit.length > 0 ? '' : (this.status.length > 0 ? this.status : '鸿蒙 Rime · 就绪'))
-          .fontSize(11)
-          .fontColor(this.hintColor())
-      } else {
-        Row({ space: GAP }) {
+        if (this.page > 0 || !this.lastPage) {
+          Row({ space: 2 }) {
+            Text('‹')
+              .fontSize(16)
+              .fontColor(this.page > 0 ? this.mainColor() : this.dividerColor())
+              .width(ARROW_W)
+              .textAlign(TextAlign.Center)
+              .onClick(() => this.goPage(true))
+            Text(`${this.page + 1}`)
+              .fontSize(11)
+              .fontColor(this.hintColor())
+            Text('›')
+              .fontSize(16)
+              .fontColor(!this.lastPage ? this.mainColor() : this.dividerColor())
+              .width(ARROW_W)
+              .textAlign(TextAlign.Center)
+              .onClick(() => this.goPage(false))
+          }
+        }
+      }
+      .width('100%')
+      .height(ROW1_H)
+      .alignItems(VerticalAlign.Center)
+
+      Divider()
+        .strokeWidth(1)
+        .color(this.dividerColor())
+        .opacity(this.candidates().length > 0 ? 1 : 0)
+
+      Row({ space: GAP }) {
+        if (this.candidates().length === 0) {
+          Text('')
+            .fontSize(11)
+        } else {
           ForEach(this.visibleCandidates(), (text: string, idx: number) => {
             Row({ space: 3 }) {
-              Text(`${idx + 1}`).fontSize(9).fontColor(this.hintColor())
+              Text(`${idx + 1}`).fontSize(9).fontColor(this.labelColor())
               Text(text).fontSize(this.fontSize).fontColor(this.mainColor())
             }
-            .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-            .borderRadius(4)
+            .padding({ left: 6, right: 6, top: 1, bottom: 1 })
+            .borderRadius(this.colors().radius > 0 ? Math.min(this.colors().radius, 8) : 4)
             .backgroundColor(idx === this.highlighted ? this.highlightColor() : Color.Transparent)
             .onClick(() => this.pick(idx))
           }, (text: string, idx: number) => `${idx}-${text}`)
         }
-        .justifyContent(FlexAlign.Start)
+        Blank()
       }
-
-      if (this.page > 0 || !this.lastPage) {
-        Row({ space: 2 }) {
-          Text('‹')
-            .fontSize(16)
-            .fontColor(this.page > 0 ? this.mainColor() : this.dividerColor())
-            .width(ARROW_W)
-            .textAlign(TextAlign.Center)
-            .onClick(() => this.goPage(true))
-          Text(`${this.page + 1}`)
-            .fontSize(11)
-            .fontColor(this.hintColor())
-          Text('›')
-            .fontSize(16)
-            .fontColor(!this.lastPage ? this.mainColor() : this.dividerColor())
-            .width(ARROW_W)
-            .textAlign(TextAlign.Center)
-            .onClick(() => this.goPage(false))
-        }
-      }
+      .width('100%')
+      .height(ROW2_H)
+      .alignItems(VerticalAlign.Center)
     }
     .width('100%')
     .height('100%')
-    .padding({ left: 10, right: 10 })
-    .alignItems(VerticalAlign.Center)
+    .padding({ left: 10, right: 10, top: 2, bottom: 2 })
+    .justifyContent(FlexAlign.Center)
     .backgroundColor(Color.Transparent)
   }
+
 }
