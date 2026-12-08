@@ -155,6 +155,8 @@ class RimeEngineImpl {
   /** 本次会话起点，用于统计首字延迟 */
   private sessionStart: number = 0;
   private firstCandidateAt: number = 0;
+  /** 本次会话第一次按键的时刻：首字延迟要从这里开始算，而不是从会话建立开始 */
+  private firstKeyAt: number = 0;
 
   /** 扩展在 inputStart 时注册，用于候选窗点击把字打出去 */
   setCommitSink(sink: (text: string) => void): void {
@@ -227,6 +229,7 @@ class RimeEngineImpl {
     this.appContext = context;
     this.sessionStart = started;
     this.firstCandidateAt = 0;
+    this.firstKeyAt = 0;
     try {
       const sharedDir = prepareRimeData(context);
       this.sharedDir = sharedDir;
@@ -298,6 +301,9 @@ class RimeEngineImpl {
       return false;
     }
     const t0: number = Date.now();
+    if (this.firstKeyAt === 0) {
+      this.firstKeyAt = t0;
+    }
     const consumed: boolean = processKey(keycode, mask);
     if (!consumed) {
       hilog.info(DOMAIN, TAG, 'not consumed sym=%{public}s ctx=%{public}s',
