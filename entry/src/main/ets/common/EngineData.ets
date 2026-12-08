@@ -8,29 +8,13 @@ import { fileIo as fs } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BusinessError } from '@kit.BasicServicesKit';
+import { util } from '@kit.ArkTS';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/EngineData';
 
-/** rawfile/rime 下需要铺到沙箱的文件（顺序无关） */
-const RIME_FILES: string[] = [
-  'default.yaml',
-  'default.custom.yaml',
-  'key_bindings.yaml',
-  'punctuation.yaml',
-  'symbols.yaml',
-  'luna_pinyin.schema.yaml',
-  'luna_pinyin.dict.yaml',
-  // 双拼方案：default.custom.yaml 的 schema_list 引用了它们，
-  // 少拷任何一个 librime 都会报 "missing input schema: xxx" 并中断整次部署
-  'double_pinyin.schema.yaml',
-  'double_pinyin_flypy.schema.yaml',
-  'double_pinyin_mspy.schema.yaml',
-  'double_pinyin_abc.schema.yaml',
-  'double_pinyin_pyjj.schema.yaml',
-  'double_pinyin_st.schema.yaml',
-  'pinyin.yaml',
-  'essay.txt',
+/** opencc 简化字数据（官方 prelude 不含，随仓库自带） */
+const OPENCC_FILES: string[] = [
   'opencc/t2s.json',
   'opencc/s2t.json',
   'opencc/CJK_Compatibility_Ideographs.ocd2',
@@ -39,8 +23,39 @@ const RIME_FILES: string[] = [
   'opencc/TSCharacters.ocd2'
 ];
 
+/** rawfile/rime/MANIFEST.json 的结构（由 tools/update-rime-data.ps1 生成） */
+interface RimeManifest {
+  files: string[];
+}
+
+/**
+ * 要铺到沙箱的 yaml/词典清单。
+ *
+ * 数据由官方工具生产（`tools/update-rime-data.ps1` 调 rime-cli），清单落在
+ * `rawfile/rime/MANIFEST.json`；这里读清单而不是手写数组，避免"数据更新了、名单没更新"
+ * 导致 librime 报 `missing input schema: xxx` 并中断整次部署（踩过两次）。
+ */
+function rimeFiles(context: common.Context): string[] {
+  const files: string[] = [];
+  try {
+    const raw = context.resourceManager.getRawFileContentSync('rime/MANIFEST.json');
+    const text = util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(raw.buffer));
+    const manifest = JSON.parse(text) as RimeManifest;
+    for (const name of manifest.files) {
+      files.push(name);
+    }
+  } catch (e) {
+    hilog.error(DOMAIN, TAG, 'read MANIFEST.json failed: %{public}s', (e as BusinessError).message);
+    throw new Error('rime MANIFEST.json missing: 先跑 tools/update-rime-data.ps1');
+  }
+  for (const name of OPENCC_FILES) {
+    files.push(name);
+  }
+  return files;
+}
+
 /** 数据版本；方案数据更新后 +1 可触发重新铺盘 */
-const DATA_VERSION = '22';
+const DATA_VERSION = '26';
 
 function ensureDir(path: string): void {
   try {
@@ -72,8 +87,18 @@ export function prepareRimeData(context: common.Context): string {
     return sharedDir;
   }
 
+  // 版本变化时整目录重建：否则上一版遗留的方案文件会留在沙箱里，
+  // 被 librime 当成"要部署的方案"计入进度，甚至干扰部署。
+  try {
+    fs.rmdirSync(sharedDir);
+    hilog.info(DOMAIN, TAG, 'rebuilt shared dir for data version %{public}s', DATA_VERSION);
+  } catch (e) {
+    hilog.warn(DOMAIN, TAG, 'clean shared dir failed: %{public}s', (e as BusinessError).message);
+  }
+  ensureDir(sharedDir);
+
   const rm = context.resourceManager;
-  for (const name of RIME_FILES) {
+  for (const name of rimeFiles(context)) {
     const target = `${sharedDir}/${name}`;
     const slash = name.lastIndexOf('/');
     if (slash > 0) {

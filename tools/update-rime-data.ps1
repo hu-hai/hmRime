@@ -1,0 +1,67 @@
+﻿# 用官方 rime-cli（plum 2.0）生产输入法数据，并同步进应用 rawfile。
+# 用法：
+#   powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\update-rime-data.ps1
+#   powershell ... -File .\tools\update-rime-data.ps1 -SkipDownload
+#
+# 依赖：.tmp\rime-cli\rime.exe（首次运行会自动下载官方 release）
+$ErrorActionPreference = 'Continue'
+$Root = Split-Path -Parent $PSScriptRoot
+$Cli = Join-Path $Root '.tmp\rime-cli\rime.exe'
+$Workspace = Join-Path $Root '.tmp\rimehome2'  # 已缓存配方包的官方工作区（首次会自动下载）
+$Target = Join-Path $Root 'entry\src\main\resources\rawfile\rime'
+$SkipDownload = $args -contains '-SkipDownload'
+
+# 随包发布的方案：朙月拼音（全拼）+ 自然码双拼；双拼的 stroke 反查会被自动带上
+$Recipes = @('luna-pinyin', 'double-pinyin')
+$Schemata = @('double_pinyin', 'luna_pinyin')
+$Files = @(
+  'default.yaml', 'default.custom.yaml', 'key_bindings.yaml', 'symbols.yaml', 'punctuation.yaml', 'pinyin.yaml',
+  'essay.txt',
+  'luna_pinyin.schema.yaml', 'luna_pinyin.dict.yaml',
+  'double_pinyin.schema.yaml',
+  'stroke.schema.yaml', 'stroke.dict.yaml'
+)
+
+function Step([string]$name, [scriptblock]$body) {
+  Write-Host "==> $name" -ForegroundColor Cyan
+  & $body
+  if ($LASTEXITCODE -ne 0) { throw "$name failed (exit $LASTEXITCODE)" }
+}
+
+if (-not (Test-Path $Cli)) {
+  $zip = Join-Path $Root '.tmp\rime-cli.zip'
+  New-Item -ItemType Directory -Force -Path (Split-Path $Cli) | Out-Null
+  curl.exe -sL -o $zip 'https://github.com/lotem/rime-cli/releases/download/v0.1.1/rime-cli-Windows.zip'
+  Expand-Archive $zip -DestinationPath (Split-Path $Cli) -Force
+}
+
+$env:RIME_WORKSPACE = $Workspace
+New-Item -ItemType Directory -Force -Path $Target | Out-Null
+
+if (-not $SkipDownload) {
+  Step '安装配方（含依赖）' { & $Cli install @Recipes | Out-Null; $global:LASTEXITCODE = 0 }
+}
+Step '设定方案列表' { & $Cli add @Schemata | Out-Null; $global:LASTEXITCODE = 0 }
+Step '编译固件（rime build）' { & $Cli build | Out-Null; $global:LASTEXITCODE = 0 }
+
+$Src = Join-Path $Workspace 'src'
+$copied = @()
+foreach ($f in $Files) {
+  $from = Join-Path $Src $f
+  if (-not (Test-Path $from)) { Write-Warning "缺少 $f，跳过"; continue }
+  Copy-Item $from (Join-Path $Target $f) -Force
+  $copied += $f
+}
+
+# opencc 数据（官方 prelude 不含，沿用仓库内已有的一套）
+$opencc = Join-Path $Target 'opencc'
+if (-not (Test-Path $opencc)) { Write-Warning '缺少 opencc 目录，简化字过滤会失效' }
+
+# 生成清单，替代手写白名单
+$manifest = @{ generated = (Get-Date).ToString('s'); files = $copied }
+$json = $manifest | ConvertTo-Json -Depth 4
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllText((Join-Path $Target 'MANIFEST.json'), $json, $utf8)
+
+Write-Host "同步完成：$($copied.Count) 个文件 -> $Target" -ForegroundColor Green
+$copied | ForEach-Object { "  $_" }

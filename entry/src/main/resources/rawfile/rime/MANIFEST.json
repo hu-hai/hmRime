@@ -1,0 +1,17 @@
+{
+    "generated":  "2026-12-08T08:51:39",
+    "files":  [
+                  "default.yaml",
+                  "default.custom.yaml",
+                  "key_bindings.yaml",
+                  "symbols.yaml",
+                  "punctuation.yaml",
+                  "pinyin.yaml",
+                  "essay.txt",
+                  "luna_pinyin.schema.yaml",
+                  "luna_pinyin.dict.yaml",
+                  "double_pinyin.schema.yaml",
+                  "stroke.schema.yaml",
+                  "stroke.dict.yaml"
+              ]
+}
