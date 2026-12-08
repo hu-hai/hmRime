@@ -33,10 +33,16 @@ if ([string]::IsNullOrWhiteSpace($Target)) {
 }
 Write-Host ('[INFO] target=' + $Target + ' seconds=' + $Seconds)
 
-$cmd = '/c ""' + $hdc + '" -t ' + $Target + ' shell hilog | findstr /c:HmRime > "' + $log + '""'
-$p = Start-Process -FilePath 'cmd.exe' -ArgumentList $cmd -PassThru -WindowStyle Hidden
+# 采集：PowerShell 侧逐行过滤并立即落盘（Add-Content 每条 flush），
+# 这样 Stop-Job 也不会丢掉已写入的行；cmd 嵌套引号方式在中文路径/空格下会静默失败。
+$job = Start-Job -ScriptBlock {
+  param($h, $tg, $f)
+  & $h -t $tg shell hilog 2>&1 | Select-String -Pattern 'HmRime' | ForEach-Object { Add-Content -Path $f -Value $_.Line -Encoding utf8 }
+} -ArgumentList $hdc, $Target, $log
+Write-Host ('[INFO] capture job=' + $job.Id)
 Start-Sleep -Seconds $Seconds
-try { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } catch { }
+Stop-Job $job -ErrorAction SilentlyContinue
+Remove-Job $job -Force -ErrorAction SilentlyContinue
 
 if (-not (Test-Path $log)) {
   Write-Host '[FAIL] no log captured'
