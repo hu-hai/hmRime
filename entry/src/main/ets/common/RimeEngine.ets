@@ -1394,7 +1394,10 @@ class RimeEngineImpl {
     const ctx: RimeContext = this.context();
     if (this.firstCandidateAt === 0 && (ctx.preedit.length > 0 || ctx.candidates.length > 0)) {
       this.firstCandidateAt = Date.now();
-      hilog.info(DOMAIN, TAG, 'first candidate after %{public}dms', this.firstCandidateAt - this.sessionStart);
+      // 首字延迟从「第一次按键」算起：从会话建立算会把用户看屏、找输入框的时间也算进去
+      const base: number = this.firstKeyAt > 0 ? this.firstKeyAt : this.sessionStart;
+      hilog.info(DOMAIN, TAG, 'first candidate after %{public}dms since first key (session->key %{public}dms)',
+        this.firstCandidateAt - base, base - this.sessionStart);
     }
     const texts: string[] = [];
     for (let i = 0; i < ctx.candidates.length; i++) {
