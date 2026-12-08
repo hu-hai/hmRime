@@ -1,6 +1,5 @@
 {
   "src": [
-    "pages/Index",
     "pages/Settings",
     "inputmethod/pages/Panel",
     "inputmethod/pages/StatusBar"

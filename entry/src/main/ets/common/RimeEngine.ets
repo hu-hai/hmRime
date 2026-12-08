@@ -355,6 +355,48 @@ class RimeEngineImpl {
     hilog.info(DOMAIN, TAG, 'schema check missing=%{public}s', missing.length === 0 ? 'none' : missing.join(','));
     return missing;
   }
+  /**
+   * 真正执行一次部署并给出可读结论。
+   * 部署/等待/失败原因这三步以前散落在三处，改一处漏一处，现在只留这一份。
+   */
+  private async runDeploy(userDir: string): Promise<boolean> {
+    const missing: string[] = this.checkSchemaList();
+    if (missing.length > 0) {
+      hilog.error(DOMAIN, TAG, 'deploy aborted, missing schemas: %{public}s', missing.join(','));
+      panelStorage.setOrCreate(KEY_STATUS, '部署失败：缺少方案 ' + missing.join('/'));
+      return false;
+    }
+    panelStorage.setOrCreate(KEY_STATUS, '部署中…（首次约需 2 分钟）');
+    const started: boolean = await deployEngine();
+    if (!started) {
+      panelStorage.setOrCreate(KEY_STATUS, '部署失败：引擎未接受部署请求');
+      hilog.error(DOMAIN, TAG, 'deployEngine refused');
+      return false;
+    }
+    // librime 的部署在后台线程里跑，JS 的 promise 会提前 resolve，
+    // 必须等它自己报「finished updating schemas: N success, M failure」。
+    const built: boolean = await this.waitBuildDone(userDir, 300000);
+    hilog.info(DOMAIN, TAG, 'deploy build done=%{public}s', String(built));
+    if (!built) {
+      // 失败原因必须一眼能看到，不要再让人翻日志
+      const reason: string = this.deployErrorText(userDir);
+      panelStorage.setOrCreate(KEY_STATUS, '部署失败：' + reason);
+      hilog.error(DOMAIN, TAG, 'deploy failed: %{public}s', reason);
+      this.debugDumpRime(userDir, 'build-fail');
+      return false;
+    }
+    panelStorage.setOrCreate(KEY_STATUS, '部署完成');
+    try {
+      const file = fs.openSync(userDir + '/.deployed',
+        fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+      fs.writeSync(file.fd, this.fingerprint(userDir) + ':ok');
+      fs.closeSync(file);
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'write deploy stamp failed');
+    }
+    return true;
+  }
+
   private async deployIfChanged(userDir: string): Promise<boolean> {
     const stampPath: string = userDir + '/.deployed';
     const fp: string = this.fingerprint(userDir);
@@ -369,36 +411,7 @@ class RimeEngineImpl {
       panelStorage.setOrCreate(KEY_STATUS, '');
       return true;
     }
-    const missing: string[] = this.checkSchemaList();
-    if (missing.length > 0) {
-      // 方案缺失时不要白等 90 秒：直接标失败，并在日志里点名是哪个方案
-      hilog.error(DOMAIN, TAG, 'deploy aborted, missing schemas: %{public}s', missing.join(','));
-      panelStorage.setOrCreate(KEY_STATUS, '部署失败：缺少方案 ' + missing.join('/'));
-      return false;
-    }
-    panelStorage.setOrCreate(KEY_STATUS, '部署中…（首次约需 2 分钟）');
-    const ok: boolean = await deployEngine();
-    if (ok) {
-      // librime 的部署在后台线程里跑，JS 的 promise 会提前 resolve。
-      // 必须等词典表真的落盘，否则这段时间用户敲字就是「字母原样进编辑框、没候选」。
-      const built: boolean = await this.waitBuildDone(userDir, 300000);
-      hilog.info(DOMAIN, TAG, 'deploy build done=%{public}s', String(built));
-      panelStorage.setOrCreate(KEY_STATUS, built ? '部署完成' : '部署失败（详见日志）');
-      if (!built) {
-        // 部署卡住时把 librime 自己的日志尾巴打出来（否则只知道「表没生成」不知道原因）
-        this.debugDumpRime(userDir, 'build-fail');
-        return false;
-      }
-      const nextFp: string = this.fingerprint(userDir) + ':ok';
-      try {
-        const file = fs.openSync(stampPath, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
-        fs.writeSync(file.fd, nextFp);
-        fs.closeSync(file);
-      } catch (e) {
-        hilog.warn(DOMAIN, TAG, 'write deploy stamp failed');
-      }
-    }
-    return ok;
+    return await this.runDeploy(userDir);
   }
 
   /**
@@ -412,6 +425,32 @@ class RimeEngineImpl {
    * `finished updating schemas: N success, M failure`，M == 0 才算部署成功。
    * 进度条用 `finished deploying unit` 的行数（分母 = schema_list 里的方案数）。
    */
+  /** 从 librime INFO 日志里提取最能说明问题的一行失败原因 */
+  private deployErrorText(userDir: string): string {
+    const text: string = this.logText(userDir);
+    if (text.length === 0) {
+      return '引擎未输出日志';
+    }
+    const lines: string[] = text.split('\n');
+    let picked: string = '';
+    for (const raw of lines) {
+      const ln: string = raw.trim();
+      // glog 的 E 行：E20261208 09:29:43.892145 ... msg
+      const isErr: boolean = ln.indexOf(' E2026') >= 0 || ln.indexOf('missing input schema') >= 0
+        || ln.indexOf('error opening') >= 0 || ln.indexOf('Error loading') >= 0;
+      if (!isErr) {
+        continue;
+      }
+      const idx: number = ln.lastIndexOf('] ');
+      picked = idx >= 0 ? ln.substring(idx + 2) : ln;
+      break;
+    }
+    if (picked.length === 0) {
+      return '未见错误行（可能仍在构建，详见日志）';
+    }
+    return picked.length > 80 ? picked.substring(0, 80) : picked;
+  }
+
   private logText(userDir: string): string {
     const dir: string = `${userDir}/log`;
     let names: string[] = [];
@@ -585,18 +624,26 @@ class RimeEngineImpl {
       hilog.warn(DOMAIN, TAG, 'scan userDataDir failed');
     }
     this.writeMarker(userDir);
-    const missing: string[] = this.checkSchemaList();
-    if (missing.length > 0) {
-      // 方案缺失时不要白等 90 秒：直接标失败，并在日志里点名是哪个方案
-      hilog.error(DOMAIN, TAG, 'deploy aborted, missing schemas: %{public}s', missing.join(','));
-      panelStorage.setOrCreate(KEY_STATUS, '部署失败：缺少方案 ' + missing.join('/'));
-      return false;
-    }
-    panelStorage.setOrCreate(KEY_STATUS, '部署中…（首次约需 2 分钟）');
-    const ok: boolean = await deployEngine();
+    const ok: boolean = await this.runDeploy(userDir);
     hilog.info(DOMAIN, TAG, 'reset redeploy=%{public}s', String(ok));
     this.publish();
     return ok;
+  }
+
+  /**
+   * 彻底重置：删掉用户目录与共享数据目录，回到「刚装好」的状态。
+   * 部署反复失败、或方案数据换了版本时，这是唯一可靠的自救入口。
+   */
+  async resetAllData(context: common.Context): Promise<boolean> {
+    const userDir: string = prepareUserData(context);
+    const sharedDir: string = prepareRimeData(context);
+    hilog.info(DOMAIN, TAG, 'reset all: user=%{public}s shared=%{public}s', userDir, sharedDir);
+    this.ready = false;
+    this.initializing = undefined;
+    this.removeTree(userDir);
+    this.removeTree(sharedDir);
+    this.sharedDir = '';
+    return await this.ensureReady(context);
   }
 
   // ------------------------------------------------ 崩溃自恢复

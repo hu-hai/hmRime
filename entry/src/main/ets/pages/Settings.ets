@@ -216,6 +216,11 @@ struct Settings {
               const ok: boolean = await RimeEngine.redeploy(this.ctx);
               this.hint = ok ? '部署完成' : '部署失败（看日志）';
             })
+            Button('重置并重装数据').fontSize(14).backgroundColor('#B26A00').onClick(async () => {
+              this.hint = '正在重建数据目录…';
+              const ok: boolean = await RimeEngine.resetAllData(this.ctx);
+              this.hint = ok ? '已重置并部署完成' : '重置后部署失败（看日志）';
+            })
             Button('清空学习记录').fontSize(14).backgroundColor('#D93025').onClick(async () => {
               const ok: boolean = await RimeEngine.resetUserData(this.ctx);
               this.hint = ok ? '学习记录已清空' : '清空失败';
