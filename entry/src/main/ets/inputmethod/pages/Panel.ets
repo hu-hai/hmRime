@@ -18,7 +18,7 @@ import { common } from '@kit.AbilityKit';
 import { skinById, nextSkinId, colorsOf, loadSkinId, saveSkinId, loadCustomSkins, SkinColors } from '../../common/Skin';
 import {
   RimeEngine, panelStorage, KEY_LIMIT, KEY_FONT, KEY_DARK, KEY_SKIN, KEY_OPEN_SETTINGS, KEY_PREEDIT, KEY_CANDIDATES, KEY_HIGHLIGHTED, KEY_CURSOR, KEY_ASCII,
-  KEY_SIMPLIFIED, KEY_PUNCT, KEY_PAGE, KEY_LAST_PAGE, KEY_ERROR
+  KEY_SIMPLIFIED, KEY_PUNCT, KEY_PAGE, KEY_LAST_PAGE, KEY_ERROR, KEY_LAYOUT
 } from '../../common/RimeEngine';
 import {
   currentSettings, settingsVersion, saveSettings, RimeSettings, DARK_AUTO, DARK_LIGHT, DARK_DARK
@@ -34,6 +34,8 @@ const PAD = 20;
 const ARROW_W = 18;
 const ROW1_H = 22;
 const ROW2_H = 26;
+/** 竖排每一行候选的高度系数（字号 × 系数） */
+const ITEM_RATIO = 1.55;
 
 @Entry
 @Component
@@ -55,11 +57,14 @@ struct CandidatePanel {
   /** 皮肤（BL-2）：内置预设，记忆在 skin.txt */
   @State skinId: string = 'light';
   @State schemaLabel: string = RimeEngine.currentSchemaLabel();
+  /** 排布：horizontal 横排 / vertical 竖排（rime 默认观感） */
+  @State layout: string = 'horizontal';
   @State darkMode: string = 'auto';
   private seenSettings: number = -1;
   private timer: number = -1;
   private tick: number = 0;
   private reportedWidth: number = 0;
+  private reportedHeight: number = 0;
 
   @State view: string = 'input';
 
@@ -121,6 +126,7 @@ struct CandidatePanel {
       this.skinId = skinKey;
     }
     const err: string = panelStorage.get<string>(KEY_ERROR) ?? '';
+    const lay: string = panelStorage.get<string>(KEY_LAYOUT) ?? this.layout;
     // 设置窗口在另一个进程，面板只能从 panelStorage 拿它推过来的值
     const limit: number = panelStorage.get<number>(KEY_LIMIT) ?? this.candLimit;
     const font: number = panelStorage.get<number>(KEY_FONT) ?? this.fontSize;
@@ -128,7 +134,8 @@ struct CandidatePanel {
     const settingsChanged: boolean = limit !== this.candLimit || font !== this.fontSize || dark !== this.darkMode;
     const changed: boolean = p !== this.preedit || c !== this.candRaw || h !== this.highlighted
       || cur !== this.cursor || asc !== this.ascii || sim !== this.simplified || pun !== this.punct
-      || pg !== this.page || last !== this.lastPage || err !== this.errorText || settingsChanged;
+      || pg !== this.page || last !== this.lastPage || err !== this.errorText || lay !== this.layout
+      || settingsChanged;
     if (!changed) {
       return;
     }
@@ -150,9 +157,11 @@ struct CandidatePanel {
     this.page = pg;
     this.lastPage = last;
     this.errorText = err;
+    this.layout = lay;
     hilog.info(DOMAIN, TAG, 'state preedit="%{public}s" cands=%{public}d hl=%{public}d page=%{public}d last=%{public}s',
       p, this.candidates().length, h, pg, String(last));
     this.reportWidth();
+    this.reportHeight();
   }
 
   /** 深色模式：设置里指定了 light/dark 就用它，auto 才跟随系统 */
@@ -284,12 +293,19 @@ struct CandidatePanel {
 
     let row2: number = 0;
     if (cands.length > 0) {
-      const labelW: number = this.measureVp('9', 9) + 3;
-      for (let i = 0; i < cands.length; i++) {
-        // 每个候选：左右 padding 12 + 序号宽度 + 候选项宽度；候选之间再留 GAP
-        row2 += 12 + labelW + this.measureVp(cands[i], this.fontSize) + 2;
-        if (i > 0) {
-          row2 += GAP;
+      const labelW: number = this.measureVp('9', 9) + 4;
+      if (this.layout === 'vertical') {
+        // 竖排：一列一行，宽度取「最宽的那一行」，不是相加
+        for (let i = 0; i < cands.length; i++) {
+          row2 = Math.max(row2, 16 + labelW + this.measureVp(cands[i], this.fontSize) + 6);
+        }
+      } else {
+        for (let i = 0; i < cands.length; i++) {
+          // 每个候选：左右 padding 12 + 序号宽度 + 候选项宽度；候选之间再留 GAP
+          row2 += 12 + labelW + this.measureVp(cands[i], this.fontSize) + 2;
+          if (i > 0) {
+            row2 += GAP;
+          }
         }
       }
     }
@@ -301,6 +317,26 @@ struct CandidatePanel {
       RimeEngine.requestPanelWidth(w);
     }
   }
+  /**
+   * 竖排时把高度报给扩展。
+   *
+   * 横排是固定两行、高度恒定，不用上报；竖排高度随候选数变化，
+   * 由扩展调用 panel.resize 调整窗口，否则窗口还是 72vp 高会把下面的候选裁掉。
+   */
+  private reportHeight(): void {
+    const n: number = Math.min(this.visibleCandidates().length, 9);
+    const itemH: number = Math.round(this.fontSize * ITEM_RATIO);
+    const h: number = this.layout === 'vertical' && n > 0
+      ? ROW1_H + 3 + 1 + 4 + n * itemH + 4
+      : ROW2_H + ROW1_H + 3 + 1 + 5 + 4;
+    if (Math.abs(h - this.reportedHeight) < 4) {
+      return;
+    }
+    this.reportedHeight = h;
+    hilog.info(DOMAIN, TAG, 'report height=%{public}d n=%{public}d layout=%{public}s', h, n, this.layout);
+    RimeEngine.requestPanelHeight(h);
+  }
+
   private pick(idx: number): void {
     hilog.info(DOMAIN, TAG, 'pick %{public}d', idx);
     RimeEngine.selectFromPanel(idx);
@@ -397,7 +433,8 @@ struct CandidatePanel {
       simplified: RimeEngine.isSimplified(),
       punct: RimeEngine.isChinesePunct(),
       schema: RimeEngine.currentSchema(),
-      skin: this.skinId
+      skin: this.skinId,
+      layout: this.layout
     };
   }
 
@@ -648,16 +685,10 @@ struct CandidatePanel {
 
   @Builder
   candidateView() {
-    // 两行布局（rime 横排的呈现方式）：上面一行是编码/状态，下面一行是候选。
+    // rime 的两种呈现：横排（一行候选）与竖排（一列候选）。
+    // 两种都是「上面一行编码/状态，下面候选」，中/英状态已移到状态栏面板，这里不再占位。
     Column() {
       Row({ space: GAP }) {
-        // 中/英：蓝=中文，灰=英文（Shift 轻按切换）
-        Text(this.ascii ? '英' : '中')
-          .fontSize(11).fontColor(Color.White)
-          .backgroundColor(this.ascii ? this.hintColor() : this.accentColor())
-          .borderRadius(4).width(CHIP_W).height(CHIP_H).textAlign(TextAlign.Center)
-          .onClick(() => this.toggleAscii())
-
         if (this.errorText.length > 0) {
           Text(this.errorText)
             .fontSize(12)
@@ -723,34 +754,80 @@ struct CandidatePanel {
         .opacity(this.candidates().length > 0 ? 1 : 0)
         .margin({ top: 3, bottom: 0 })
 
-      Row({ space: GAP }) {
-        if (this.candidates().length === 0) {
-          Text('')
-            .fontSize(11)
-        } else {
-          ForEach(this.visibleCandidates(), (text: string, idx: number) => {
-            Row({ space: 3 }) {
-              Text(`${idx + 1}`).fontSize(9).fontColor(this.labelColor())
-              Text(text).fontSize(this.fontSize).fontColor(this.mainColor())
-            }
-            .padding({ left: 6, right: 6, top: 1, bottom: 1 })
-            .borderRadius(this.colors().radius > 0 ? Math.min(this.colors().radius, 8) : 4)
-            .backgroundColor(idx === this.highlighted ? this.highlightColor() : Color.Transparent)
-            .onClick(() => this.pick(idx))
-          }, (text: string, idx: number) => `${idx}-${text}`)
-        }
-        Blank()
+      if (this.layout === 'vertical') {
+        this.verticalCandidates()
+      } else {
+        this.horizontalCandidates()
       }
-      .width('100%')
-      .height(ROW2_H)
-      .margin({ top: 5 })
-      .alignItems(VerticalAlign.Center)
     }
     .width('100%')
     .height('100%')
     .padding({ left: 10, right: 10, top: 2, bottom: 2 })
     .justifyContent(FlexAlign.Center)
     .backgroundColor(Color.Transparent)
+  }
+
+  /** 竖排：一列一行，序号在左、文字紧跟，整行可点（weasel 竖排观感） */
+  @Builder
+  verticalCandidates() {
+    Column({ space: 0 }) {
+      if (this.candidates().length === 0) {
+        Text('')
+          .fontSize(11)
+      } else {
+        ForEach(this.visibleCandidates(), (text: string, idx: number) => {
+          Row({ space: 4 }) {
+            Text(`${idx + 1}`)
+              .fontSize(9)
+              .fontColor(this.labelColor())
+              .width(this.measureVp('9', 9) + 4)
+              .textAlign(TextAlign.End)
+            Text(text)
+              .fontSize(this.fontSize)
+              .fontColor(this.mainColor())
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+          }
+          .width('100%')
+          .height(this.fontSize * ITEM_RATIO)
+          .padding({ left: 6, right: 6 })
+          .borderRadius(this.colors().radius > 0 ? Math.min(this.colors().radius, 8) : 4)
+          .backgroundColor(idx === this.highlighted ? this.highlightColor() : Color.Transparent)
+          .onClick(() => this.pick(idx))
+        }, (text: string, idx: number) => `v-${idx}-${text}`)
+      }
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+    .margin({ top: 4 })
+  }
+
+  /** 横排：候选在一行里依次排开（原有观感） */
+  @Builder
+  horizontalCandidates() {
+    Row({ space: GAP }) {
+      if (this.candidates().length === 0) {
+        Text('')
+          .fontSize(11)
+      } else {
+        ForEach(this.visibleCandidates(), (text: string, idx: number) => {
+          Row({ space: 3 }) {
+            Text(`${idx + 1}`).fontSize(9).fontColor(this.labelColor())
+            Text(text).fontSize(this.fontSize).fontColor(this.mainColor())
+          }
+          .padding({ left: 6, right: 6, top: 1, bottom: 1 })
+          .borderRadius(this.colors().radius > 0 ? Math.min(this.colors().radius, 8) : 4)
+          .backgroundColor(idx === this.highlighted ? this.highlightColor() : Color.Transparent)
+          .onClick(() => this.pick(idx))
+        }, (text: string, idx: number) => `${idx}-${text}`)
+      }
+      Blank()
+    }
+    .width('100%')
+    .height(ROW2_H)
+    .margin({ top: 5 })
+    .alignItems(VerticalAlign.Center)
   }
 
 }

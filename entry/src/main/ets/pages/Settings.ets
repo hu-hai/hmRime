@@ -9,8 +9,7 @@
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
-  loadSettings, saveSettings, resetSettings, RimeSettings,
-} from '../common/Settings';
+  loadSettings, saveSettings, resetSettings, RimeSettings, LAYOUT_HORIZONTAL, LAYOUT_VERTICAL } from '../common/Settings';
 import { RimeEngine, SCHEMAS, ENABLED_SCHEMAS, SchemaInfo } from '../common/RimeEngine';
 import { allSkins, Skin, loadSkinId, saveSkinId, loadCustomSkins } from '../common/Skin';
 
@@ -28,6 +27,8 @@ struct Settings {
   @State punct: boolean = true;
   @State skinId: string = 'light';
   @State skins: Skin[] = allSkins();
+  /** 候选排布：horizontal 横排 / vertical 竖排 */
+  @State layout: string = LAYOUT_HORIZONTAL;
   @State schemaId: string = 'luna_pinyin';
   @State ascii: boolean = false;
   @State hint: string = '';
@@ -53,6 +54,7 @@ struct Settings {
     this.schemaId = s.schema;
     this.ascii = s.ascii;
     this.skinId = s.skin;
+    this.layout = s.layout;
   }
 
   /**
@@ -72,6 +74,7 @@ struct Settings {
       punct: cur.punct,
       schema: cur.schema,
       skin: cur.skin,
+      layout: cur.layout,
       deploySeq: (cur.deploySeq ?? 0) + (kind === 'redeploy' ? 1 : 0),
       resetSeq: (cur.resetSeq ?? 0) + (kind === 'reset' ? 1 : 0),
       clearSeq: (cur.clearSeq ?? 0) + (kind === 'clear' ? 1 : 0)
@@ -91,6 +94,7 @@ struct Settings {
     this.darkMode = next.darkMode;
     this.simplified = next.simplified;
     this.punct = next.punct;
+    this.layout = next.layout;
     this.hint = ok ? msg : '保存失败';
   }
 
@@ -103,6 +107,7 @@ struct Settings {
       showComment: false,
       schema: this.schemaId,
       skin: skin,
+      layout: this.layout,
       ascii: this.ascii,
       simplified: this.simplified,
       punct: this.punct,
@@ -117,6 +122,7 @@ struct Settings {
       showComment: false,
       schema: this.schemaId,
       skin: this.skinId,
+      layout: this.layout,
       ascii: this.ascii,
       simplified: simplified,
       punct: punct,
@@ -130,7 +136,7 @@ struct Settings {
    * 集中成一个入口，避免每个按钮手抄 10 个字段——之前就因为漏字段
    * 出现「点非方案设置把方案弹回全拼」这类问题。
    */
-  private next(kind: number, value: number, schema?: string, darkMode?: string): RimeSettings {
+  private next(kind: number, value: number, schema?: string, darkMode?: string, layout?: string): RimeSettings {
     return {
       candidateLimit: kind === 0 ? value : this.candidateLimit,
       fontSize: kind === 1 ? value : this.fontSize,
@@ -138,6 +144,7 @@ struct Settings {
       showComment: false,
       schema: kind === 2 ? (schema === undefined ? this.schemaId : schema) : this.schemaId,
       skin: this.skinId,
+      layout: kind === 4 ? (layout === undefined ? this.layout : layout) : this.layout,
       ascii: this.ascii,
       simplified: this.simplified,
       punct: this.punct,
@@ -256,6 +263,18 @@ struct Settings {
                   .backgroundColor(this.darkMode === 'dark' ? '#1A73E8' : '#E8EAED')
                   .fontColor(this.darkMode === 'dark' ? Color.White : '#3C4043')
                   .onClick(() => { this.apply(this.next(3, 0, '', 'dark'), '深色'); })
+              }.width('100%').height(42).alignItems(VerticalAlign.Center)
+
+              Text('排布').fontSize(15).width(60)
+              Row({ space: 8 }) {
+                Button('横排').fontSize(13).height(30)
+                  .backgroundColor(this.layout === 'horizontal' ? '#1A73E8' : '#E8EAED')
+                  .fontColor(this.layout === 'horizontal' ? Color.White : '#3C4043')
+                  .onClick(() => { this.apply(this.next(4, 0, '', undefined, 'horizontal'), '横排'); })
+                Button('竖排').fontSize(13).height(30)
+                  .backgroundColor(this.layout === 'vertical' ? '#1A73E8' : '#E8EAED')
+                  .fontColor(this.layout === 'vertical' ? Color.White : '#3C4043')
+                  .onClick(() => { this.apply(this.next(4, 0, '', undefined, 'vertical'), '竖排'); })
               }.width('100%').height(42).alignItems(VerticalAlign.Center)
 
               Text('皮肤（预览即实际配色，点一下立即应用）')

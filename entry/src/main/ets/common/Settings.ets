@@ -26,6 +26,10 @@ export const DARK_AUTO = 'auto';
 export const DARK_LIGHT = 'light';
 export const DARK_DARK = 'dark';
 
+/** 排布：横排（一行候选）与竖排（一列候选，rime 默认观感） */
+export const LAYOUT_HORIZONTAL = 'horizontal';
+export const LAYOUT_VERTICAL = 'vertical';
+
 export interface RimeSettings {
   candidateLimit: number;
   fontSize: number;
@@ -41,6 +45,8 @@ export interface RimeSettings {
   schema: string;
   /** 外观皮肤 id（light / dark / sepia / ink） */
   skin: string;
+  /** 候选排布：horizontal（横排）/ vertical（竖排） */
+  layout: string;
   /**
    * 部署请求序号：设置窗口点「重新部署」时 +1。
    * 部署必须在扩展进程执行（方案数据、librime 会话都在那边），
@@ -63,6 +69,7 @@ export const DEFAULT_SETTINGS: RimeSettings = {
   punct: true,
   schema: 'luna_pinyin',
   skin: 'light',
+  layout: LAYOUT_HORIZONTAL,
   deploySeq: 0
 };
 
@@ -76,6 +83,7 @@ let cache: RimeSettings = {
   punct: DEFAULT_SETTINGS.punct,
   schema: DEFAULT_SETTINGS.schema,
   skin: DEFAULT_SETTINGS.skin,
+  layout: DEFAULT_SETTINGS.layout,
   deploySeq: DEFAULT_SETTINGS.deploySeq
 };
 let version: number = 0;
@@ -136,7 +144,8 @@ function parse(text: string): RimeSettings {
     simplified: DEFAULT_SETTINGS.simplified,
     punct: DEFAULT_SETTINGS.punct,
     schema: DEFAULT_SETTINGS.schema,
-    skin: DEFAULT_SETTINGS.skin
+    skin: DEFAULT_SETTINGS.skin,
+    layout: DEFAULT_SETTINGS.layout
   };
   try {
     const obj: Record<string, Object> = JSON.parse(text) as Record<string, Object>;
@@ -175,6 +184,10 @@ function parse(text: string): RimeSettings {
     const skinObj: Object = obj['skin'];
     if (typeof skinObj === 'string' && (skinObj as string).length > 0) {
       out.skin = skinObj as string;
+    }
+    const layoutObj: Object = obj['layout'];
+    if (typeof layoutObj === 'string') {
+      out.layout = (layoutObj as string) === LAYOUT_VERTICAL ? LAYOUT_VERTICAL : LAYOUT_HORIZONTAL;
     }
     const dseq: Object = obj['deploySeq'];
     if (typeof dseq === 'number') {
@@ -245,6 +258,7 @@ function writeSettings(context: common.Context, next: RimeSettings, broadcast: b
     punct: next.punct,
     schema: next.schema,
     skin: next.skin,
+    layout: next.layout === LAYOUT_VERTICAL ? LAYOUT_VERTICAL : LAYOUT_HORIZONTAL,
     deploySeq: next.deploySeq ?? 0,
     resetSeq: next.resetSeq ?? 0,
     clearSeq: next.clearSeq ?? 0
@@ -255,7 +269,7 @@ function writeSettings(context: common.Context, next: RimeSettings, broadcast: b
   const json: string = '{"candidateLimit":' + clean.candidateLimit + ',"fontSize":' + clean.fontSize
     + ',"darkMode":"' + clean.darkMode + '","showComment":' + clean.showComment
     + ',"ascii":' + clean.ascii + ',"simplified":' + clean.simplified + ',"punct":' + clean.punct
-    + ',"schema":"' + clean.schema + '","skin":"' + clean.skin + '"'
+    + ',"schema":"' + clean.schema + '","skin":"' + clean.skin + '","layout":"' + clean.layout + '"'
     + ',"deploySeq":' + (clean.deploySeq ?? 0) + ',"resetSeq":' + (clean.resetSeq ?? 0)
     + ',"clearSeq":' + (clean.clearSeq ?? 0) + '}';
   try {
@@ -290,7 +304,7 @@ function toJson(s: RimeSettings): string {
   return '{"candidateLimit":' + s.candidateLimit + ',"fontSize":' + s.fontSize
     + ',"darkMode":"' + s.darkMode + '","showComment":' + s.showComment
     + ',"ascii":' + s.ascii + ',"simplified":' + s.simplified + ',"punct":' + s.punct
-    + ',"schema":"' + s.schema + '","skin":"' + s.skin + '"'
+    + ',"schema":"' + s.schema + '","skin":"' + s.skin + '","layout":"' + s.layout + '"'
     + ',"deploySeq":' + (s.deploySeq ?? 0) + ',"resetSeq":' + (s.resetSeq ?? 0)
     + ',"clearSeq":' + (s.clearSeq ?? 0) + '}';
 }

@@ -11,7 +11,7 @@
  */
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { common } from '@kit.AbilityKit';
-import { panelStorage, KEY_ASCII, KEY_OPEN_SETTINGS } from '../../common/RimeEngine';
+import { RimeEngine, panelStorage, KEY_ASCII, KEY_OPEN_SETTINGS } from '../../common/RimeEngine';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/StatusBar';
@@ -44,13 +44,18 @@ struct StatusBarPanel {
 
   build() {
     Row({ space: 6 }) {
-      // 中/英 状态（只读指示，切换走 Shift 或候选窗）
+      // 中/英 状态：候选窗里不再显示，只在这里显示；点击也可切换（轻按 Shift 同样有效）
       Text(this.ascii ? '英' : '中')
         .fontSize(11)
         .fontColor(Color.White)
         .backgroundColor(this.ascii ? '#9AA0A6' : '#1A73E8')
         .borderRadius(4)
         .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+        .onClick(() => {
+          hilog.info(DOMAIN, TAG, 'status bar toggle ascii');
+          RimeEngine.toggleAscii();
+          this.pull();
+        })
 
       // 设置入口：拉起独立的设置窗口（普通 UIAbility 窗口，不依附输入框）
       Text('⚙')

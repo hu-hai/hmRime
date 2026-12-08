@@ -70,6 +70,8 @@ export const KEY_LIMIT = 'rimeLimit';
 export const KEY_FONT = 'rimeFont';
 export const KEY_DARK = 'rimeDark';
 export const KEY_SKIN = 'rimeSkin';
+/** 候选排布（horizontal / vertical），面板据此切换横排/竖排 */
+export const KEY_LAYOUT = 'rimeLayout';
 /** 状态栏上的 ⚙ 被点击后置 true，候选面板看到就切到设置视图 */
 export const KEY_OPEN_SETTINGS = 'rimeOpenSettings';
 export const KEY_STATUS = 'rimeStatus';
@@ -92,6 +94,7 @@ interface PanelState {
   rimeLastPage: boolean;
   rimeError: string;
   rimeLatency: string;
+  rimeLayout: string;
 }
 
 const INITIAL_PANEL_STATE: PanelState = {
@@ -105,7 +108,8 @@ const INITIAL_PANEL_STATE: PanelState = {
   rimePage: 0,
   rimeLastPage: true,
   rimeError: '',
-  rimeLatency: ''
+  rimeLatency: '',
+  rimeLayout: 'horizontal'
 };
 
 export const panelStorage: LocalStorage = new LocalStorage(INITIAL_PANEL_STATE);
@@ -1028,7 +1032,8 @@ class RimeEngineImpl {
       simplified: this.isSimplified(),
       punct: this.isChinesePunct(),
       schema: currentSettings().schema,
-      skin: currentSettings().skin
+      skin: currentSettings().skin,
+      layout: cur.layout
     };
     saveSettings(ctx, next);
   }
@@ -1065,7 +1070,7 @@ class RimeEngineImpl {
       const next: RimeSettings = {
         candidateLimit: cur.candidateLimit, fontSize: cur.fontSize, darkMode: cur.darkMode,
         showComment: cur.showComment, ascii: cur.ascii, simplified: cur.simplified,
-        punct: cur.punct, schema: id, skin: cur.skin
+        punct: cur.punct, schema: id, skin: cur.skin, layout: cur.layout
       };
       saveSettings(ctx, next);
     }
@@ -1111,6 +1116,7 @@ class RimeEngineImpl {
           showComment: s.showComment,
           schema: 'luna_pinyin',
           skin: s.skin,
+          layout: s.layout,
           ascii: s.ascii,
           simplified: s.simplified,
           punct: s.punct
@@ -1181,6 +1187,7 @@ class RimeEngineImpl {
     panelStorage.setOrCreate<number>(KEY_FONT, s.fontSize);
     panelStorage.setOrCreate<string>(KEY_DARK, s.darkMode);
     panelStorage.setOrCreate<string>(KEY_SKIN, s.skin);
+    panelStorage.setOrCreate<string>(KEY_LAYOUT, s.layout);
     this.publish();
     // 回读引擎自己的 option，区分「没送到引擎」和「送了但引擎不认」
     hilog.info(DOMAIN, TAG, 'live settings applied want zh_hans=%{public}s ascii_punct=%{public}s limit=%{public}d | engine zh_hans=%{public}s ascii_punct=%{public}s',
