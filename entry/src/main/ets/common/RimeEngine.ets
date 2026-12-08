@@ -152,6 +152,9 @@ class RimeEngineImpl {
   private appCtx: common.Context | undefined = undefined;
   /** 按键耗时（ms），只保留最近 200 次 */
   private latencies: number[] = [];
+  /** 当前编辑框是否被判定为「英文直通」（只影响本会话，不持久化） */
+  private fieldAscii: boolean = false;
+
   /** 本次会话起点，用于统计首字延迟 */
   private sessionStart: number = 0;
   private firstCandidateAt: number = 0;
@@ -966,6 +969,16 @@ class RimeEngineImpl {
     return commit;
   }
 
+  /** 编辑框要求直通英文（URI/邮箱类字段）：只在本会话内改 ascii_mode，不写进设置 */
+  setFieldAscii(on: boolean): void {
+    this.fieldAscii = on;
+    if (!this.ready) {
+      return;
+    }
+    setOption('ascii_mode', on);
+    this.publish();
+  }
+
   /** 把 preedit / 候选广播给面板页 */
   /** 中英切换：librime 的 ascii_mode */
   toggleAscii(): boolean {
@@ -1285,7 +1298,8 @@ class RimeEngineImpl {
    * 这一步必须在**每个进程**启动时做：设置页的公共事件可能只被另一份扩展进程收到，
    * 本进程的 build 就还停在旧值（真机现象：设置成 4，仍然只返回 5 个候选）。
    */
-  private async reconcilePageSize(context: common.Context, userDir: string): Promise<void> {
+  /** 对外暴露的部署对账：让扩展在会话开始/维护结束后都能把编译产物拉回设置值 */
+  async reconcilePageSize(context: common.Context, userDir: string): Promise<void> {
     const want: number = this.candidateLimit;
     const got: string = this.compiledPageSize(userDir);
     hilog.info(DOMAIN, TAG, 'page_size want=%{public}d compiled=%{public}s', want, got);

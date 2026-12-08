@@ -71,6 +71,8 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   private otherKeyDuringShift: boolean = false;
   /** 组合态回车被消费的时刻：用于连 keyUp 一起吃掉，避免浏览器地址栏拿 keyUp 去导航 */
   private enterConsumedAt: number = 0;
+  /** 当前编辑框是否“按英文直通”处理（URI/邮箱类字段） */
+  private asciiField: boolean = false;
   private recentKeys: Map<number, number> = new Map();
   private recentResult: Map<number, boolean> = new Map();
   /** 已写进宿主编辑框的预上屏字符数（0 表示没有预上屏） */
@@ -146,7 +148,10 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
         this.client = textClient;
         this.preeditLen = 0;
         this.refreshEditorPrivacy(textClient);
-        hilog.info(DOMAIN, TAG, 'inputStart private=%{public}s', String(this.privateMode));
+        this.refreshEditorAscii(textClient);
+        hilog.info(DOMAIN, TAG, 'inputStart private=%{public}s asciiField=%{public}s',
+          String(this.privateMode), String(this.asciiField));
+        RimeEngine.reconcilePageSize(this.context, prepareUserData(this.context));
         if (STATUS_BAR_PANEL_ENABLED) {
           // 状态栏面板只能在会话内显示（脱离会话 show() 报 12800003），所以在 inputStart 创建
           this.createStatusBarOnce();
@@ -288,6 +293,10 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     if (this.privateMode) {
       return false;
     }
+    // 地址栏/邮箱这类字段：字母直接进输入框，回车交给宿主去导航，不在这里组汉字
+    if (this.asciiField) {
+      return false;
+    }
     if (this.shiftDownAt > 0) {
       this.otherKeyDuringShift = true;
     }
@@ -345,7 +354,26 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       });
   }
 
-/** 引擎调用边界：异常时降级为透传，并触发带退避的重建（M4-T4.3） */
+/**
+   * 地址栏/邮箱这类单行字段按「英文直通」处理：网址里不该出现汉字，
+   * 而且宿主在这种字段上的 insertText 不一定可靠，交给宿主自己收字符最稳。
+   */
+  private refreshEditorAscii(client: inputMethodEngine.InputClient): void {
+    client.getEditorAttribute()
+      .then((attr: inputMethodEngine.EditorAttribute) => {
+        const p: number = attr.inputPattern;
+        // 本 SDK 没有 PATTERN_URL，地址栏归在 URI 类里
+        const fieldLike: boolean = p === inputMethodEngine.PATTERN_URI || p === inputMethodEngine.PATTERN_EMAIL;
+        this.asciiField = fieldLike;
+        RimeEngine.setFieldAscii(fieldLike);
+        hilog.info(DOMAIN, TAG, 'editor pattern=%{public}d asciiField=%{public}s', p, String(fieldLike));
+      })
+      .catch((e: Error) => {
+        hilog.warn(DOMAIN, TAG, 'editor attr for ascii failed: %{public}s', e.message);
+      });
+  }
+
+  /** 引擎调用边界：异常时降级为透传，并触发带退避的重建（M4-T4.3） */
   private safeKey(sym: number): boolean {
     try {
       return RimeEngine.key(sym, 0);
@@ -756,6 +784,10 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
           this.showPanel();
         }
       });
+      // 部署是异步的：等它真正写完再对一次账，否则会读到上一轮的编译产物
+      setTimeout(() => {
+        RimeEngine.reconcilePageSize(this.context, prepareUserData(this.context));
+      }, 3000);
     } catch (e) {
       hilog.error(DOMAIN, TAG, 'reapply after maintenance failed: %{public}s', (e as Error).message);
     }
