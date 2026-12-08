@@ -104,12 +104,24 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
         next.candidateLimit, next.fontSize, next.darkMode, String(next.simplified), String(next.punct));
       // 设置窗口在另一个进程里写文件，扩展读不到那份文件；
       // 这里把选项真正打到引擎上，并把面板需要的值通过 panelStorage 推过去。
+      const prevLimit: number = RimeEngine.limit();
       const applied: boolean = RimeEngine.applyLiveSettings(next);
       // 扩展与设置窗口的 filesDir 其实是两个沙箱，这里把收到的值存进扩展自己那份，
       // 冷启动时才能恢复用户的设置
       persistSettings(this.context, next);
       this.appliedSettingsVersion = settingsVersion();
       hilog.info(DOMAIN, TAG, 'engine live apply=%{public}s', String(applied));
+      // 每页候选数是 librime 部署期编译进配置的（menu/page_size），运行期改不了；
+      // 沿用 rime 的语义：改了候选数就落配置并重新部署一次，让引擎自己按新值返回候选。
+      if (next.candidateLimit !== prevLimit) {
+        RimeEngine.applyPageSize(this.context, next.candidateLimit)
+          .then(() => {
+            hilog.info(DOMAIN, TAG, 'page_size %{public}d deployed', next.candidateLimit);
+          })
+          .catch((err: Error) => {
+            hilog.error(DOMAIN, TAG, 'page_size deploy failed: %{public}s', err.message);
+          });
+      }
       this.runMaintenance(next);
       RimeEngine.publish();
     });
@@ -284,9 +296,6 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       this.recentResult.clear();
       this.recentKeys.set(sym, now);
     }
-    if (this.limitGuard(sym)) {
-      return true;
-    }
     const consumed: boolean = this.safeKey(sym);
     this.recentResult.set(sym, consumed);
     this.syncEditor(consumed);
@@ -300,41 +309,6 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
    * librime 每页候选数由部署期编译的 `menu/page_size` 决定（当前 9），设置里改成
    * 5 只能截断显示；键盘的数字键、上下方向键仍能选到第 6–9 个。这里在送引擎前
    * 拦掉越界的选择，让「显示几个就只能选几个」成立。
-   */
-  private limitGuard(sym: number): boolean {
-    const limit: number = RimeEngine.limit();
-    const ctx = RimeEngine.context();
-    const total: number = ctx.candidates.length;
-    if (total <= limit) {
-      return false;
-    }
-    if (sym >= 0x31 && sym <= 0x39) {
-      if (sym - 0x31 >= limit) {
-        hilog.debug(DOMAIN, TAG, 'digit beyond limit sym=%{public}d limit=%{public}d', sym, limit);
-        return true;
-      }
-      return false;
-    }
-    if (sym === XK_DOWN && ctx.highlighted >= limit - 1) {
-      return true;
-    }
-    if (sym === XK_UP && ctx.highlighted <= 0) {
-      return true;
-    }
-    return false;
-  }
-
-  /**
-   * 引擎调用边界（M4-T4.3 崩溃防护）。
-   *
-   * native 侧异常或数据损坏时不能把整条输入链路拖死：这里兜住异常、返回 false
-   * （按键透传给应用），并触发一次带退避的重试，用户至少还能用英文继续打字。
-   */
-  /**
-   * 焦点编辑框是否属于「敏感输入」（密码等）。
-   *
-   * 从 getEditorAttribute().inputPattern 判断，命中就进隐私模式：按键全部透传、
-   * 不经过 librime，因此不会写入用户词典、不会在面板里回显内容（M4-T4.5）。
    */
   private refreshEditorPrivacy(client: inputMethodEngine.InputClient): void {
     client.getEditorAttribute()
@@ -358,7 +332,8 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       });
   }
 
-private safeKey(sym: number): boolean {
+/** 引擎调用边界：异常时降级为透传，并触发带退避的重建（M4-T4.3） */
+  private safeKey(sym: number): boolean {
     try {
       return RimeEngine.key(sym, 0);
     } catch (e) {

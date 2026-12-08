@@ -1222,6 +1222,57 @@ class RimeEngineImpl {
     hilog.info(DOMAIN, TAG, 'maintenance redeploy done=%{public}s', String(ok));
   }
 
+  /**
+   * 修改每页候选数（menu/page_size）。
+   *
+   * 沿用 rime 的语义：这是部署期编译进配置的值，运行期改不了。这里把新值写进
+   * 沙箱的 default.custom.yaml，只作废「编译后的配置」（build/default.yaml）再部署，
+   * 词典索引不动，所以 1–3 秒即可生效，不需要重跑几分钟的建表。
+   */
+  async applyPageSize(context: common.Context, n: number): Promise<void> {
+    const file: string = this.sharedDir + '/default.custom.yaml';
+    let text: string = '';
+    try {
+      text = fs.readTextSync(file);
+    } catch (e) {
+      text = 'patch:\n';
+    }
+    if (text.indexOf('menu/page_size:') >= 0) {
+      text = text.replace(/menu\/page_size:\s*\d+/g, 'menu/page_size: ' + n);
+    } else {
+      if (!text.endsWith('\n')) {
+        text = text + '\n';
+      }
+      text = text + '  menu/page_size: ' + n + '\n';
+    }
+    try {
+      const f = fs.openSync(file, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+      fs.writeSync(f.fd, text);
+      fs.closeSync(f);
+    } catch (e) {
+      hilog.error(DOMAIN, TAG, 'write page_size failed: %{public}s', (e as Error).message);
+      return;
+    }
+    hilog.info(DOMAIN, TAG, 'page_size -> %{public}d, recompile config', n);
+    this.candidateLimit = n;
+    const userDir: string = prepareUserData(context);
+    // 只删编译产物与部署戳：词典索引（*.table.bin 等）保持复用
+    try {
+      fs.unlinkSync(userDir + '/build/default.yaml');
+    } catch (e) {
+      // 不存在就算了
+    }
+    try {
+      fs.unlinkSync(userDir + '/.deployed');
+    } catch (e) {
+      // 同上
+    }
+    this.ready = false;
+    this.initializing = undefined;
+    const ok: boolean = await this.ensureReady(context);
+    hilog.info(DOMAIN, TAG, 'page_size %{public}d deploy done=%{public}s', n, String(ok));
+  }
+
   async runResetAll(context: common.Context): Promise<void> {
     const ok: boolean = await this.resetAllData(context);
     hilog.info(DOMAIN, TAG, 'maintenance reset-all done=%{public}s', String(ok));
