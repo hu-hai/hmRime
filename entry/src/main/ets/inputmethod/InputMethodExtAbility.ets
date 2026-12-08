@@ -91,6 +91,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
 
   onCreate(want: Want): void {
     hilog.info(DOMAIN, TAG, 'onCreate');
+    RimeEngine.debugDumpStoredLog(this.context);
     initPanelState();
     // 设置页在另一个进程，跨进程只能靠公共事件传过来；收到后立刻刷新候选与尺寸
     subscribeSettings((next) => {

@@ -102,7 +102,10 @@ export const PREBUILD_FILES: string[] = [
   'luna_pinyin.table.bin',
   'luna_pinyin.prism.bin',
   'luna_pinyin.reverse.bin',
-  'double_pinyin.prism.bin'
+  'double_pinyin.prism.bin',
+  'stroke.table.bin',
+  'stroke.prism.bin',
+  'stroke.reverse.bin'
 ];
 
 /** 把随包的预编译索引铺进用户 build 目录；数据版本变了就整目录重铺 */
@@ -124,8 +127,36 @@ export function seedPrebuild(context: common.Context, userDir: string, version: 
     } catch (e) {
       hilog.warn(DOMAIN, TAG, 'reset build dir failed: %{public}s', (e as BusinessError).message);
     }
+    // 索引刚被重铺，build 里的配置产物已经没了，必须让下一轮重新部署：
+    // 否则会命中旧的 .deployed 戳而跳过部署，会话拿不到方案（schemaId 退化成 .default）。
+    try {
+      if (fs.accessSync(`${userDir}/.deployed`)) {
+        fs.unlinkSync(`${userDir}/.deployed`);
+        hilog.info(DOMAIN, TAG, 'invalidated deploy stamp (prebuild changed)');
+      }
+    } catch (e) {
+      // 没有戳就不用删
+    }
   }
   ensureDir(buildDir);
+  // 只要 build 里没有编译出来的 default.yaml，就说明配置还没就位，
+  // 这种情况必须重新部署（预编译索引只解决词典表，不解决配置）。
+  let hasConfig = false;
+  try {
+    hasConfig = fs.statSync(`${buildDir}/default.yaml`).size > 0;
+  } catch (e) {
+    hasConfig = false;
+  }
+  if (!hasConfig) {
+    try {
+      if (fs.accessSync(`${userDir}/.deployed`)) {
+        fs.unlinkSync(`${userDir}/.deployed`);
+        hilog.info(DOMAIN, TAG, 'invalidated deploy stamp (no compiled config in build)');
+      }
+    } catch (e) {
+      // 没有戳就不用删
+    }
+  }
   let copied = 0;
   for (const name of PREBUILD_FILES) {
     const target = `${buildDir}/${name}`;

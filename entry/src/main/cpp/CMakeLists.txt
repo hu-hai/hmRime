@@ -32,6 +32,7 @@ target_link_libraries(hmrime PRIVATE
   ${PREBUILT_ROOT}/lib/libmarisa.a
   ${PREBUILT_ROOT}/lib/libleveldb.a
   ${PREBUILT_ROOT}/lib/libyaml-cpp.a
+  ${PREBUILT_ROOT}/lib/libspdlog.a
   libace_napi.z.so
   m
   dl)

@@ -1,5 +1,5 @@
 {
-  "generated": "2026-12-08T08:51:39",
+  "generated": "2026-12-08T04:12:47",
   "files": [
     "default.yaml",
     "default.custom.yaml",
@@ -14,5 +14,14 @@
     "stroke.schema.yaml",
     "stroke.dict.yaml"
   ],
-  "dataVersion": "ddde6b08a68d"
+  "dataVersion": "a47400ec4e34",
+  "prebuild": [
+    "luna_pinyin.table.bin",
+    "luna_pinyin.prism.bin",
+    "luna_pinyin.reverse.bin",
+    "double_pinyin.prism.bin",
+    "stroke.table.bin",
+    "stroke.prism.bin",
+    "stroke.reverse.bin"
+  ]
 }

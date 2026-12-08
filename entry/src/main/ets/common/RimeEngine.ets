@@ -139,6 +139,7 @@ class RimeEngineImpl {
   private appContext: common.Context | undefined = undefined;
   /** 定制文件的指纹，参与部署指纹判断 */
   private customStamp: string = '';
+  private dumpedOnce: boolean = false;
   private sharedDir: string = '';
   /** 打包数据版本（清单指纹），升级应用后必然变化，用来触发重新部署 */
   private dataVersion: string = '';
@@ -262,6 +263,7 @@ class RimeEngineImpl {
       this.errorText = '';
       // 恢复上次的输入状态（相当于 Rime 里「配置改完重新部署后按配置生效」）
       this.applySavedModes();
+    this.selfTest();
       hilog.info(DOMAIN, TAG, 'ready %{public}dms, zh_hans=%{public}s',
         Date.now() - started, String(getOption('zh_hans')));
       // 自检：立刻送一个 'n'，看引擎是否真的接了会话
@@ -288,6 +290,10 @@ class RimeEngineImpl {
     if (!consumed) {
       hilog.info(DOMAIN, TAG, 'not consumed sym=%{public}s ctx=%{public}s',
         String(keycode), getContext());
+      if (!this.dumpedOnce && this.appCtx !== undefined) {
+        this.dumpedOnce = true;
+        this.dumpLogGrep(prepareUserData(this.appCtx as common.Context), 'key');
+      }
     }
     // 必须先把 librime 的 commit 取出来交给宿主，再刷新候选窗：
     // 空格/回车/标点在 processKey 内部就完成了上屏，只留在 commit 缓冲里。
@@ -417,7 +423,73 @@ class RimeEngineImpl {
       panelStorage.setOrCreate(KEY_STATUS, '');
       return true;
     }
+    // 预编译索引只是「词典表」，部署还必须跑一次：只有部署才会
+    // 编译出 build/default.yaml 等配置，并让会话拿到真正的方案；
+    // 少了这一步的典型症状是 schemaId() 退化成 ".default"、所有按键都被透传。
+    // 表已经在盘上时，这次部署只做配置编译，通常 1–3 秒。
+    const ready: boolean = this.buildReady(userDir);
+    hilog.info(DOMAIN, TAG, 'prebuilt ready=%{public}s, running deployment anyway', String(ready));
     return await this.runDeploy(userDir);
+  }
+
+  /**
+   * 判断随包的预编译索引是否已经够用。
+   *
+   * 每个方案必须有自己的一份 prism（韵母/音节索引），否则分不出音节；
+   * 词库表（table.bin）是按「词库名」生成的，双拼与全拼共用 luna_pinyin 词库时
+   * 只有一个 luna_pinyin.table.bin——所以这里按方案文件里的 dictionary 去找表，
+   * 而不是按方案名，避免再次出现"永远等不到 double_pinyin.table.bin"的死等。
+   */
+  private buildReady(userDir: string): boolean {
+    const buildDir: string = `${userDir}/build`;
+    const sizes: ((rel: string) => number) = (rel: string) => {
+      try {
+        return fs.statSync(`${buildDir}/${rel}`).size;
+      } catch (e) {
+        return 0;
+      }
+    };
+    const schemas: string[] = this.listedSchemas();
+    if (schemas.length === 0) {
+      return false;
+    }
+    // 方案自己的韵母索引 + 它引用到的每一个词库（含反查用的 stroke）都必须有索引。
+    // 只查三件套会漏掉「方案在、词库表没建」这种半成品，正是后来"没有候选"的来源。
+    const dicts: string[] = [];
+    for (const id of schemas) {
+      if (sizes(`${id}.prism.bin`) < 1024) {
+        hilog.info(DOMAIN, TAG, 'buildReady=false missing %{public}s.prism.bin', id);
+        return false;
+      }
+      let text: string = '';
+      try {
+        text = fs.readTextSync(`${this.sharedDir}/${id}.schema.yaml`);
+      } catch (e) {
+        text = '';
+      }
+      const re: RegExp = new RegExp('dictionary:\\s*([A-Za-z0-9_]+)', 'g');
+      let m: RegExpExecArray | null = re.exec(text);
+      let found: boolean = false;
+      while (m !== null) {
+        found = true;
+        if (dicts.indexOf(m[1]) < 0) {
+          dicts.push(m[1]);
+        }
+        m = re.exec(text);
+      }
+      if (!found && dicts.indexOf(id) < 0) {
+        dicts.push(id);
+      }
+    }
+    for (const d of dicts) {
+      for (const ext of ['.table.bin', '.prism.bin', '.reverse.bin']) {
+        if (sizes(`${d}${ext}`) < 1024) {
+          hilog.info(DOMAIN, TAG, 'buildReady=false missing %{public}s%{public}s', d, ext);
+          return false;
+        }
+      }
+    }
+    return true;
   }
 
   /**
@@ -431,6 +503,79 @@ class RimeEngineImpl {
    * `finished updating schemas: N success, M failure`，M == 0 才算部署成功。
    * 进度条用 `finished deploying unit` 的行数（分母 = schema_list 里的方案数）。
    */
+  /** 扩展进程一启动就把上一次的 librime 日志尾巴打到 hilog：不用等用户敲字就能定位 */
+  debugDumpStoredLog(context: common.Context): void {
+    try {
+      const userDir: string = prepareUserData(context);
+      this.dumpLogTail(userDir, 40);
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'debugDumpStoredLog failed');
+    }
+  }
+
+  /** 按关键词过滤 librime 日志：找「方案为什么没加载」时只看关键行，避免刷屏 */
+  /**
+   * 启动自检：把「引擎自认为的状态」和「实际按键结果」一次打全。
+   * 排「字母进编辑框、没有候选」时，这三行的组合能立刻区分是没加载方案、
+   * 还是被 ascii_mode 吞掉、还是 processKey 本身拒绝。
+   */
+  selfTest(): void {
+    const schema: string = schemaId();
+    const ascii: boolean = getOption('ascii_mode');
+    const consumedN: boolean = processKey(0x006E, 0);
+    const ctxAfterN: string = getContext();
+    if (consumedN) {
+      processKey(0xFF1B, 0);
+    }
+    hilog.info(DOMAIN, TAG, 'selftest schema=%{public}s ascii=%{public}s n=%{public}s ctx=%{public}s',
+      schema, String(ascii), String(consumedN), ctxAfterN);
+    this.publish();
+  }
+
+  private dumpLogGrep(userDir: string, tag: string): void {
+    const text: string = this.logText(userDir);
+    if (text.length === 0) {
+      hilog.info(DOMAIN, TAG, 'logGrep[%{public}s] empty', tag);
+      return;
+    }
+    const lines: string[] = text.split('\n');
+    let printed: number = 0;
+    for (const raw of lines) {
+      const ln: string = raw.trim();
+      const hit: boolean = ln.indexOf(' E20') >= 0 || ln.indexOf(' W20') >= 0
+        || ln.indexOf('schema') >= 0 || ln.indexOf('deploy') >= 0
+        || ln.indexOf('prism') >= 0 || ln.indexOf('table.bin') >= 0
+        || ln.indexOf('dictionary') >= 0 || ln.indexOf('session') >= 0
+        || ln.indexOf('loading') >= 0;
+      if (!hit) {
+        continue;
+      }
+      printed++;
+      if (printed > 45) {
+        hilog.info(DOMAIN, TAG, 'logGrep[%{public}s] ...truncated', tag);
+        return;
+      }
+      hilog.info(DOMAIN, TAG, 'grep[%{public}s] %{public}s', tag, ln);
+    }
+    hilog.info(DOMAIN, TAG, 'logGrep[%{public}s] lines=%{public}d shown=%{public}d', tag, lines.length, printed);
+  }
+
+  private dumpLogTail(userDir: string, count: number): void {
+    const text: string = this.logText(userDir);
+    if (text.length === 0) {
+      hilog.info(DOMAIN, TAG, 'rime log empty');
+      return;
+    }
+    const lines: string[] = text.split('\n');
+    const from: number = Math.max(0, lines.length - count);
+    for (let i = from; i < lines.length; i++) {
+      const ln: string = lines[i].trim();
+      if (ln.length > 0) {
+        hilog.info(DOMAIN, TAG, 'rime| %{public}s', ln);
+      }
+    }
+  }
+
   /** 从 librime INFO 日志里提取最能说明问题的一行失败原因 */
   private deployErrorText(userDir: string): string {
     const text: string = this.logText(userDir);
@@ -950,6 +1095,12 @@ class RimeEngineImpl {
     }
     hilog.info(DOMAIN, TAG, 'restore modes ascii=%{public}s zh_hans=%{public}s punct=%{public}s schema=%{public}s engine=%{public}s',
       String(s.ascii), String(s.simplified), String(s.punct), s.schema, schemaId());
+    // 引擎起不来的真实原因只能在 librime 自己的日志里，这里把第一条错误吐到 hilog
+    try {
+      this.dumpLogTail(prepareUserData(this.appCtx as common.Context), 30);
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'dump rime log failed');
+    }
   }
 
   /**

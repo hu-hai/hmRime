@@ -185,7 +185,7 @@ Step 'glog' {
 }
 # ---------------------------------------------------------------- 5. librime
 Step 'librime' {
-    $build = Configure 'librime' (Join-Path $Src 'librime-1.17.0') @(
+    $build = Configure 'librime' (Join-Path $Src 'librime-1.18.0') @(
         '-DBUILD_STATIC=ON',
         '-DBUILD_SHARED_LIBS=OFF',
         '-DBUILD_TEST=OFF',
@@ -219,7 +219,7 @@ Step 'librime' {
     if (-not $art) { throw 'librime artifact not found' }
     Copy-Item $art -Destination (Join-Path $Prefix 'lib') -Force
     # 只发布公共头：include\ 下的目录树 + src\ 顶层的 rime_api*.h（避免把 .cc/.rc 也拷进去）
-    $librimeSrc = Join-Path $Src 'librime-1.17.0'
+    $librimeSrc = Join-Path $Src 'librime-1.18.0'
     Copy-Item (Join-Path $librimeSrc 'include\*') -Destination (Join-Path $Prefix 'include') -Recurse -Force
     Get-ChildItem (Join-Path $librimeSrc 'src') -File -Filter '*.h' |
         ForEach-Object { Copy-Item $_.FullName -Destination (Join-Path $Prefix 'include') -Force }
