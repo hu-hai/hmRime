@@ -40,6 +40,12 @@ export interface SchemaInfo {
   label: string;
 }
 
+/**
+ * 真正会参与部署的方案（对应 rawfile 里 default.custom.yaml 的 schema_list）。
+ * 设置页只允许选这些：选了随包但未启用的方案，librime 不会为它建索引，
+ * 表现就是「切过去没候选」。
+ */
+export const ENABLED_SCHEMAS: string[] = ['luna_pinyin', 'double_pinyin'];
 export const SCHEMAS: SchemaInfo[] = [
   { id: 'luna_pinyin', label: '全拼' },
   { id: 'double_pinyin', label: '自然码' },

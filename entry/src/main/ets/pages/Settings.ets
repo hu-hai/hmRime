@@ -11,7 +11,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   loadSettings, saveSettings, resetSettings, RimeSettings,
 } from '../common/Settings';
-import { RimeEngine, SCHEMAS, SchemaInfo } from '../common/RimeEngine';
+import { RimeEngine, SCHEMAS, ENABLED_SCHEMAS, SchemaInfo } from '../common/RimeEngine';
 import { SKIN_PRESETS, Skin, loadSkinId, saveSkinId } from '../common/Skin';
 
 const DOMAIN = 0x0A21;
@@ -150,7 +150,7 @@ struct Settings {
 
           this.title('输入方案')
           Row({ space: 8 }) {
-            ForEach(SCHEMAS, (sc: SchemaInfo) => {
+            ForEach(SCHEMAS.filter((sc: SchemaInfo) => ENABLED_SCHEMAS.indexOf(sc.id) >= 0), (sc: SchemaInfo) => {
               Button(sc.label).fontSize(13).height(30)
                 .backgroundColor(this.schemaId === sc.id ? '#1A73E8' : '#E8EAED')
                 .fontColor(this.schemaId === sc.id ? Color.White : '#3C4043')
