@@ -296,6 +296,26 @@ struct CandidatePanel {
    * 子元素个数算少了就会把翻页箭头挤到窗口外（真机反馈：右侧被裁）。
    * 这里按「子元素宽度之和 + GAP*(n-1) + 内边距 + 余量」算。
    */
+  /**
+   * 单个候选格子的宽度（与渲染保持一致）。
+   *
+   * 之前只算了「序号 + 候选字」，辅助码方案打开注释后每个候选右侧还多一段编码，
+   * 横排把 n 个格子相加时漏掉这部分，窗口就比内容窄，最右边的翻页箭头被裁。
+   */
+  private candWidth(idx: number, text: string): number {
+    const labelW: number = this.measureVp('9', 9) + 4;
+    // 左右 padding 12 + 序号 + 候选 + 右侧 2
+    let w: number = 12 + labelW + this.measureVp(text, this.fontSize) + 2;
+    if (this.showComment) {
+      const cmt: string = this.commentAt(idx);
+      if (cmt.length > 0) {
+        // Row({ space: 3 }) → 注释前还有 3vp 间距
+        w += 3 + this.measureVp(cmt, Math.max(9, this.fontSize - 6));
+      }
+    }
+    return w;
+  }
+
   private reportWidth(): void {
     const cands: string[] = this.visibleCandidates();
     const hasContent: boolean = this.preedit.length > 0 || cands.length > 0;
@@ -317,16 +337,14 @@ struct CandidatePanel {
 
     let row2: number = 0;
     if (cands.length > 0) {
-      const labelW: number = this.measureVp('9', 9) + 4;
       if (this.layout === 'vertical') {
         // 竖排：一列一行，宽度取「最宽的那一行」，不是相加
         for (let i = 0; i < cands.length; i++) {
-          row2 = Math.max(row2, 16 + labelW + this.measureVp(cands[i], this.fontSize) + 6);
+          row2 = Math.max(row2, this.candWidth(i, cands[i]));
         }
       } else {
         for (let i = 0; i < cands.length; i++) {
-          // 每个候选：左右 padding 12 + 序号宽度 + 候选项宽度；候选之间再留 GAP
-          row2 += 12 + labelW + this.measureVp(cands[i], this.fontSize) + 2;
+          row2 += this.candWidth(i, cands[i]);
           if (i > 0) {
             row2 += GAP;
           }

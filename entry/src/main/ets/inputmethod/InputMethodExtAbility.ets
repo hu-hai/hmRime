@@ -149,6 +149,10 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
         this.controller = kbController;
         this.client = textClient;
         this.preeditLen = 0;
+        // 切窗口/换输入框时上一个会话可能没有 inputStop（实测切窗不触发），
+        // 引擎里会残留上一段 preedit，面板就会"自己又冒出来"。
+        // 这里主动清会话，保证新焦点是干净状态。
+        RimeEngine.clear();
         this.refreshEditorPrivacy(textClient);
         this.refreshEditorAscii(textClient);
         hilog.info(DOMAIN, TAG, 'inputStart private=%{public}s asciiField=%{public}s',
@@ -176,7 +180,8 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
         // 与 rime 一致：候选窗只在「有组合、有候选」时出现。
         // 获得焦点就弹窗会一直挂在编辑区上方挡住内容，所以这里先确保它是收起的，
         // 等第一次按键产生 preedit/候选时由 updatePanelVisibility() 拉起。
-        this.hidePanel();
+        // 用 force 版本：切窗时 panelVisible 标志可能是失真的（上一会话未收到 inputStop）。
+        this.forceHidePanel();
       });
 
     ime.on('inputStop', () => {
@@ -850,6 +855,18 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       .catch((err: Error) => {
         hilog.error(DOMAIN, TAG, 'showPanel failed: %{public}s', err.message);
       });
+  }
+
+  /** 不看内部标志，无条件把候选窗隐藏 */
+  private forceHidePanel(): void {
+    this.panelVisible = false;
+    const panel = this.panel;
+    if (panel === undefined) {
+      return;
+    }
+    panel.hide().catch((err: Error) => {
+      hilog.error(DOMAIN, TAG, 'forceHidePanel failed: %{public}s', err.message);
+    });
   }
 
   private hidePanel(): void {
