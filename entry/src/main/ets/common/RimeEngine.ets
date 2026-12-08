@@ -183,11 +183,19 @@ class RimeEngineImpl {
     try {
       const logDir: string = userDir + '/log';
       const logs: string[] = fs.listFileSync(logDir);
+      // 细节在 INFO 日志里（WARNING 只有寥寥几行），优先读最新 INFO
+      const info: string[] = [];
+      for (const n of logs) {
+        if (n.indexOf('.INFO.') >= 0) {
+          info.push(n);
+        }
+      }
+      info.sort();
       logs.sort();
-      const newest: string = logs[logs.length - 1];
+      const newest: string = info.length > 0 ? info[info.length - 1] : logs[logs.length - 1];
       const text: string = fs.readTextSync(logDir + '/' + newest);
       const lines: string[] = text.split('\n');
-      const tail: string[] = lines.slice(Math.max(0, lines.length - 30));
+      const tail: string[] = lines.slice(Math.max(0, lines.length - 26));
       hilog.info(DOMAIN, TAG, 'rime log %{public}s tail:', newest);
       for (const ln of tail) {
         const s: string = ln.trim();
@@ -289,41 +297,35 @@ class RimeEngineImpl {
    * 指纹 = librime 版本 + 方案文件大小；HAP 升级会带来新方案文件，
    * 指纹随之变化，自动触发一次重建索引。
    */
-  /** 索引文件是否齐全：缺任何一个都视为“没部署完”，指纹直接作废以强制重部署 */
-  private buildComplete(userDir: string): boolean {
-    const wanted: string[] = this.requiredBuilds();
-    if (wanted.length === 0) {
-      return false;
-    }
-    for (const rel of wanted) {
-      try {
-        if (fs.statSync(`${userDir}/build/${rel}`).size <= 1024) {
-          return false;
-        }
-      } catch (e) {
-        return false;
-      }
-    }
-    return true;
-  }
+  /**
+   * 数据指纹：只描述「输入数据是什么」，不描述产物。
+   *
+   * 产物是否齐全由 `.deployed` 里的 `:ok` 后缀表达——部署成功（librime 报 0 failure）
+   * 才写这个后缀，所以「有表但方案没编译完」的半成品不会被误判成已部署。
+   */
   private fingerprint(userDir: string): string {
-    let tableSize: number = 0;
+    let names: string[] = [];
     try {
-      tableSize = fs.statSync(userDir + '/build/luna_pinyin.table.bin').size;
+      names = fs.listFileSync(this.sharedDir);
     } catch (e) {
-      tableSize = 0;
-    }
-    if (tableSize === 0) {
-      // 词典表缺失 = 部署不完整，必须重新部署
       return '';
     }
-    if (!this.buildComplete(userDir)) {
-      // 方案列表里有的方案还没生出索引（table/prism/reverse 任一缺失），
-      // 属于半成品部署：指纹作废，强制重来。否则「全拼好着、自然码没表」会一直被跳过。
-      return '';
+    const parts: string[] = [];
+    for (const n of names) {
+      if (!n.endsWith('.schema.yaml') && !n.endsWith('.dict.yaml')) {
+        continue;
+      }
+      let size: number = 0;
+      try {
+        size = fs.statSync(`${this.sharedDir}/${n}`).size;
+      } catch (e) {
+        size = 0;
+      }
+      parts.push(`${n}=${size}`);
     }
+    parts.sort();
     // DATA_VERSION 在改动 rawfile 里的方案数据时手动 +1，强制已装设备重建索引
-    return rimeVersion() + ':v' + DATA_VERSION + ':' + tableSize + ':' + this.customStamp;
+    return rimeVersion() + ':v' + DATA_VERSION + ':c' + this.customStamp + ':' + parts.join(',');
   }
 
   /**
@@ -362,7 +364,7 @@ class RimeEngineImpl {
     } catch (e) {
       last = '';
     }
-    if (fp.length > 0 && fp === last) {
+    if (fp.length > 0 && (fp + ':ok') === last) {
       hilog.info(DOMAIN, TAG, 'deploy skipped (fingerprint unchanged)');
       panelStorage.setOrCreate(KEY_STATUS, '');
       return true;
@@ -374,7 +376,7 @@ class RimeEngineImpl {
       panelStorage.setOrCreate(KEY_STATUS, '部署失败：缺少方案 ' + missing.join('/'));
       return false;
     }
-    panelStorage.setOrCreate(KEY_STATUS, '部署中…（首次约需 1 分钟）');
+    panelStorage.setOrCreate(KEY_STATUS, '部署中…（首次约需 2 分钟）');
     const ok: boolean = await deployEngine();
     if (ok) {
       // librime 的部署在后台线程里跑，JS 的 promise 会提前 resolve。
@@ -387,7 +389,7 @@ class RimeEngineImpl {
         this.debugDumpRime(userDir, 'build-fail');
         return false;
       }
-      const nextFp: string = this.fingerprint(userDir);
+      const nextFp: string = this.fingerprint(userDir) + ':ok';
       try {
         const file = fs.openSync(stampPath, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
         fs.writeSync(file.fd, nextFp);
@@ -402,14 +404,40 @@ class RimeEngineImpl {
   /**
    * 等部署真正完成。
    *
-   * 不能只看 luna_pinyin.table.bin：librime 是边建边写的，方案缺失时它可能先写出表、
-   * 随后才因 "missing input schema" 中断，于是「表存在 ≠ 部署成功」——曾因此出现
-   * 「提示部署完成，但敲 nihao 只有拼音没有候选」。
+   * 不能数产物文件：不同方案共用一个词库时（如 double_pinyin 与 luna_pinyin 共用
+   * luna_pinyin.dict.yaml），librime 只给共用词库建一次 table.bin/reverse.bin，
+   * 另一个方案只有自己的 prism.bin——按「每方案三件套」判据会永远等不到，曾卡死在 4/6。
    *
-   * 现在的判据：sharedDir 里每个 <方案>.schema.yaml 都必须有配套的
-   * <方案>.table.bin / .prism.bin / .reverse.bin，且都大于 1KB。
+   * 现在改为读 librime 自己的完成信号：INFO 日志里的
+   * `finished updating schemas: N success, M failure`，M == 0 才算部署成功。
+   * 进度条用 `finished deploying unit` 的行数（分母 = schema_list 里的方案数）。
    */
-  /** 解析 default.custom.yaml 里 patch 过的 schema_list */
+  private logText(userDir: string): string {
+    const dir: string = `${userDir}/log`;
+    let names: string[] = [];
+    try {
+      names = fs.listFileSync(dir);
+    } catch (e) {
+      return '';
+    }
+    const infos: string[] = [];
+    for (const n of names) {
+      if (n.indexOf('.INFO.') >= 0) {
+        infos.push(n);
+      }
+    }
+    if (infos.length === 0) {
+      return '';
+    }
+    infos.sort();
+    try {
+      return fs.readTextSync(`${dir}/${infos[infos.length - 1]}`);
+    } catch (e) {
+      return '';
+    }
+  }
+
+  /** 解析 default.custom.yaml 里 patch 过的 schema_list（部署进度的分母） */
   private listedSchemas(): string[] {
     const ids: string[] = [];
     let patch: string = '';
@@ -426,57 +454,37 @@ class RimeEngineImpl {
     }
     return ids;
   }
-  private requiredBuilds(): string[] {
-    const need: string[] = [];
-    let names: string[] = [];
-    try {
-      names = fs.listFileSync(this.sharedDir);
-    } catch (e) {
-      return need;
-    }
-    const listed: string[] = this.listedSchemas();
-    for (const n of names) {
-      if (!n.endsWith('.schema.yaml')) {
-        continue;
-      }
-      const id: string = n.substring(0, n.length - '.schema.yaml'.length);
-      // 只算真正参与部署的方案（schema_list 里的），随包但未启用的方案不会生成索引
-      if (listed.length > 0 && listed.indexOf(id) < 0) {
-        continue;
-      }
-      need.push(`${id}.table.bin`);
-      need.push(`${id}.prism.bin`);
-      need.push(`${id}.reverse.bin`);
-    }
-    return need;
-  }
 
   private async waitBuildDone(userDir: string, timeoutMs: number): Promise<boolean> {
-    const buildDir: string = `${userDir}/build`;
-    const wanted: string[] = this.requiredBuilds();
+    const total: number = Math.max(1, this.listedSchemas().length);
     const started: number = Date.now();
     let lastReport: number = 0;
     while (Date.now() - started < timeoutMs) {
-      let have: number = 0;
-      for (const rel of wanted) {
-        try {
-          if (fs.statSync(`${buildDir}/${rel}`).size > 1024) {
-            have++;
-          }
-        } catch (e) {
-          // 还没生成
-        }
+      const text: string = this.logText(userDir);
+      const done: RegExp = new RegExp('finished updating schemas:\\s*(\\d+) success,\\s*(\\d+) failure');
+      const hit: RegExpExecArray | null = done.exec(text);
+      if (hit !== null) {
+        const failures: number = Number(hit[2]);
+        hilog.info(DOMAIN, TAG, 'deploy finished: %{public}s success, %{public}s failure',
+          hit[1], hit[2]);
+        return failures === 0;
       }
-      if (wanted.length > 0 && have === wanted.length) {
-        return true;
-      }
-      if (Date.now() - lastReport > 5000) {
+      if (Date.now() - lastReport > 3000) {
         lastReport = Date.now();
-        hilog.info(DOMAIN, TAG, 'build progress %{public}d/%{public}d (%.0fs)', have, wanted.length,
+        let units: number = 0;
+        const re: RegExp = new RegExp('finished deploying unit', 'g');
+        let u: RegExpExecArray | null = re.exec(text);
+        while (u !== null) {
+          units++;
+          u = re.exec(text);
+        }
+        const shown: number = Math.min(units, total);
+        hilog.info(DOMAIN, TAG, 'build progress %{public}d/%{public}d (%.0fs)', shown, total,
           (Date.now() - started) / 1000);
+        panelStorage.setOrCreate(KEY_STATUS, `部署中 ${shown}/${total}`);
       }
       await new Promise<void>((resolve) => {
-        setTimeout(() => resolve(), 250);
+        setTimeout(() => resolve(), 400);
       });
     }
     return false;
@@ -584,7 +592,7 @@ class RimeEngineImpl {
       panelStorage.setOrCreate(KEY_STATUS, '部署失败：缺少方案 ' + missing.join('/'));
       return false;
     }
-    panelStorage.setOrCreate(KEY_STATUS, '部署中…（首次约需 1 分钟）');
+    panelStorage.setOrCreate(KEY_STATUS, '部署中…（首次约需 2 分钟）');
     const ok: boolean = await deployEngine();
     hilog.info(DOMAIN, TAG, 'reset redeploy=%{public}s', String(ok));
     this.publish();
@@ -726,23 +734,33 @@ class RimeEngineImpl {
   }
 
   /**
-   * 简/繁：这个方案的 simplifier 用的是 option_name: zh_hans
-   * （见 luna_pinyin.schema.yaml 的 simplifier 段），不是 librime 默认的 simplification。
+   * 简/繁：官方方案里两个名字都在用 ——
+   *   luna_pinyin.schema.yaml 的 simplifier: option_name: zh_hans
+   *   double_pinyin.schema.yaml 的 switches: - name: simplification
+   * 所以两个都设；读取时任一为真即视为简体，切方案后界面标签才不会被“复位”。
    */
+  private setSimplified(value: boolean): void {
+    setOption('zh_hans', value);
+    setOption('simplification', value);
+  }
+
   toggleSimplified(): boolean {
     if (!this.ready) {
       return false;
     }
-    const next: boolean = !getOption('zh_hans');
-    setOption('zh_hans', next);
-    hilog.info(DOMAIN, TAG, 'zh_hans=%{public}s', String(next));
+    const next: boolean = !this.isSimplified();
+    this.setSimplified(next);
+    hilog.info(DOMAIN, TAG, 'simplified=%{public}s', String(next));
     this.persistModes();
     this.publish();
     return next;
   }
 
   isSimplified(): boolean {
-    return this.ready ? getOption('zh_hans') : true;
+    if (!this.ready) {
+      return true;
+    }
+    return getOption('zh_hans') || getOption('simplification');
   }
 
   /** 中文/英文标点：ascii_punct=false 即中文标点 */
@@ -842,7 +860,7 @@ class RimeEngineImpl {
   private applySavedModes(): void {
     const s: RimeSettings = currentSettings();
     setOption('ascii_mode', s.ascii);
-    setOption('zh_hans', s.simplified);
+    this.setSimplified(s.simplified);
     setOption('ascii_punct', !s.punct);
     if (s.schema.length > 0 && s.schema !== 'luna_pinyin') {
       // 方案文件不在包里时不能恢复：select_schema 会「成功」但引擎实际没有可用词典，
@@ -888,7 +906,7 @@ class RimeEngineImpl {
       return false;
     }
     setOption('ascii_mode', s.ascii);
-    setOption('zh_hans', s.simplified);
+    this.setSimplified(s.simplified);
     setOption('ascii_punct', !s.punct);
     // 切换方案必须在这个进程做：设置窗口是另一个进程，它那边的 librime 没初始化，
     // 直接调 selectSchema 一定失败（就是设置页提示「方案切换失败」的原因）
