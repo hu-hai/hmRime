@@ -2,3 +2,6 @@ patch:
   schema_list:
     - schema: double_pinyin
     - schema: luna_pinyin
+  # 每页候选数：设置里的「每页候选」只做展示截断，真正决定引擎返回多少的是这个值。
+  # 上限 9 与设置里的滑杆范围一致（再多候选横排会超出屏幕宽度）。
+  menu/page_size: 9

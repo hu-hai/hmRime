@@ -216,12 +216,13 @@ struct CandidatePanel {
     return `${this.preedit.substring(0, c)}|${this.preedit.substring(c)}`;
   }
 
-  /** 宽字符按 17vp、其它按 9vp 粗估，够用且不依赖测量 API */
-  private textWidth(s: string, wide: number, narrow: number): number {
+  /** 宽字符按 16vp、其它按 8vp 粗估（对应 17 号字；实际观感偏紧比偏松好，超了会被省略号截断） */
+  private textWidth(s: string, fontSize?: number): number {
+    const scale: number = (fontSize === undefined ? 17 : fontSize) / 17;
     let w: number = 0;
     for (let i = 0; i < s.length; i++) {
       const code: number = s.charCodeAt(i);
-      w += code > 0x2E80 ? wide : narrow;
+      w += code > 0x2E80 ? 16 * scale : 8 * scale;
     }
     return w;
   }
@@ -239,38 +240,34 @@ struct CandidatePanel {
     if (!hasContent && this.errorText.length === 0) {
       return;
     }
-    let sum: number = CHIP_W;
-    let children: number = 1;
-
+    // 面板现在是「两行」：第一行编码、第二行候选，所以宽度取两行里更宽的那一行，
+    // 不能再把两行相加（之前相加导致面板明显过长）。
+    let row1: number = CHIP_W;
     if (this.preedit.length > 0) {
-      // preedit Row（内部 space 2）+ Divider（1vp）
-      sum += this.textWidth(this.preeditWithCaret(), 17, 9) + 2 + 1;
-      children += 2;
-    }
-    if (cands.length > 0) {
-      let cw: number = 0;
-      for (let i = 0; i < cands.length; i++) {
-        // 每个候选：左右 padding 12 + 序号 6 + 候选项宽度，候选之间再留 GAP
-        cw += 12 + 6 + this.textWidth(cands[i], 17, 9);
-        if (i > 0) {
-          cw += GAP;
-        }
-      }
-      sum += cw;
-      children += 1;
+      row1 += GAP + this.textWidth(this.preeditWithCaret());
     } else {
-      sum += this.textWidth('鸿蒙 Rime · 就绪', 11, 9);
-      children += 1;
+      row1 += GAP + this.textWidth('鸿蒙 Rime · 就绪', 11);
     }
     if (this.page > 0 || !this.lastPage) {
       // 翻页块：‹(ARROW_W) + 2 + 页码 + 2 + ›(ARROW_W)
-      sum += 2 * ARROW_W + 4 + 9;
-      children += 1;
+      row1 += GAP + 2 * ARROW_W + 4 + 9;
     }
-    const w: number = PAD + sum + GAP * (children - 1) + 12;
+
+    let row2: number = 0;
+    if (cands.length > 0) {
+      for (let i = 0; i < cands.length; i++) {
+        // 每个候选：左右 padding 12 + 序号 6 + 候选项宽度；候选之间再留 GAP
+        row2 += 12 + 6 + this.textWidth(cands[i]);
+        if (i > 0) {
+          row2 += GAP;
+        }
+      }
+    }
+
+    const w: number = PAD + Math.max(row1, row2) + 8;
     if (Math.abs(w - this.reportedWidth) >= 8) {
       this.reportedWidth = w;
-      hilog.info(DOMAIN, TAG, 'report width=%{public}d children=%{public}d', w, children);
+      hilog.info(DOMAIN, TAG, 'report width=%{public}d row1=%{public}d row2=%{public}d', w, row1, row2);
       RimeEngine.requestPanelWidth(w);
     }
   }
@@ -694,6 +691,7 @@ struct CandidatePanel {
         .strokeWidth(1)
         .color(this.dividerColor())
         .opacity(this.candidates().length > 0 ? 1 : 0)
+        .margin({ top: 3, bottom: 0 })
 
       Row({ space: GAP }) {
         if (this.candidates().length === 0) {
@@ -715,6 +713,7 @@ struct CandidatePanel {
       }
       .width('100%')
       .height(ROW2_H)
+      .margin({ top: 5 })
       .alignItems(VerticalAlign.Center)
     }
     .width('100%')

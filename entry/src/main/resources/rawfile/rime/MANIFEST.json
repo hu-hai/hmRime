@@ -1,27 +1,27 @@
 {
-  "generated": "2026-12-08T04:12:47",
+  "generated": "2026-12-08T06:35:11",
   "files": [
-    "default.yaml",
     "default.custom.yaml",
-    "key_bindings.yaml",
-    "symbols.yaml",
-    "punctuation.yaml",
-    "pinyin.yaml",
-    "essay.txt",
-    "luna_pinyin.schema.yaml",
-    "luna_pinyin.dict.yaml",
+    "default.yaml",
     "double_pinyin.schema.yaml",
+    "essay.txt",
+    "key_bindings.yaml",
+    "luna_pinyin.dict.yaml",
+    "luna_pinyin.schema.yaml",
+    "pinyin.yaml",
+    "punctuation.yaml",
+    "stroke.dict.yaml",
     "stroke.schema.yaml",
-    "stroke.dict.yaml"
+    "symbols.yaml"
   ],
-  "dataVersion": "a47400ec4e34",
+  "dataVersion": "2470ce1c8181",
   "prebuild": [
-    "luna_pinyin.table.bin",
+    "double_pinyin.prism.bin",
     "luna_pinyin.prism.bin",
     "luna_pinyin.reverse.bin",
-    "double_pinyin.prism.bin",
-    "stroke.table.bin",
+    "luna_pinyin.table.bin",
     "stroke.prism.bin",
-    "stroke.reverse.bin"
+    "stroke.reverse.bin",
+    "stroke.table.bin"
   ]
 }

@@ -419,9 +419,15 @@ class RimeEngineImpl {
       last = '';
     }
     if (fp.length > 0 && (fp + ':ok') === last) {
-      hilog.info(DOMAIN, TAG, 'deploy skipped (fingerprint unchanged)');
-      panelStorage.setOrCreate(KEY_STATUS, '');
-      return true;
+      // 光看戳不够：数据版本变化时 seedPrebuild 会重建 build 目录，
+      // 目录里可能只剩词典索引、没有编译好的 <schema>.schema.yaml，
+      // 此时戳却是新的 —— 典型症状是 schemaId() 退化成 ".default"、按键全透传。
+      if (this.compiledSchemasPresent(userDir)) {
+        hilog.info(DOMAIN, TAG, 'deploy skipped (fingerprint unchanged)');
+        panelStorage.setOrCreate(KEY_STATUS, '');
+        return true;
+      }
+      hilog.info(DOMAIN, TAG, 'deploy stamp ok but build lacks compiled schema, redeploy');
     }
     // 预编译索引只是「词典表」，部署还必须跑一次：只有部署才会
     // 编译出 build/default.yaml 等配置，并让会话拿到真正的方案；
@@ -440,6 +446,31 @@ class RimeEngineImpl {
    * 只有一个 luna_pinyin.table.bin——所以这里按方案文件里的 dictionary 去找表，
    * 而不是按方案名，避免再次出现"永远等不到 double_pinyin.table.bin"的死等。
    */
+  /**
+   * build 目录里是否已经编译出每个启用方案的 `<id>.schema.yaml`。
+   *
+   * librime 部署时会把 `rime-shared/<id>.schema.yaml` 与 patch 合并后写一份到
+   * build 下，会话就是靠这份加载方案的；只拷了 rawfile、没跑过部署时这份文件不存在。
+   */
+  private compiledSchemasPresent(userDir: string): boolean {
+    const schemas: string[] = this.listedSchemas();
+    if (schemas.length === 0) {
+      return false;
+    }
+    for (const id of schemas) {
+      try {
+        if (fs.statSync(`${userDir}/build/${id}.schema.yaml`).size < 32) {
+          hilog.info(DOMAIN, TAG, 'compiled schema too small: %{public}s', id);
+          return false;
+        }
+      } catch (e) {
+        hilog.info(DOMAIN, TAG, 'compiled schema missing: %{public}s', id);
+        return false;
+      }
+    }
+    return true;
+  }
+
   private buildReady(userDir: string): boolean {
     const buildDir: string = `${userDir}/build`;
     const sizes: ((rel: string) => number) = (rel: string) => {
