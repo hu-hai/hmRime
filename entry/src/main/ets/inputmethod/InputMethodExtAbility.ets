@@ -52,6 +52,11 @@ const KEYCODE_SHIFT_RIGHT = 2048;
 export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   private client: inputMethodEngine.InputClient | undefined = undefined;
   private controller: inputMethodEngine.KeyboardController | undefined = undefined;
+  /** 隐私模式：焦点在密码类输入框时置位，不组字、不学习、不显示候选 */
+  private privateMode: boolean = false;
+  /** 引擎调用异常次数（M4-T4.3），超过阈值后只做透传，避免反复重试拖慢输入 */
+  private degradeCount: number = 0;
+  private readyTimer: number = -1;
   private panel: inputMethodEngine.Panel | undefined = undefined;
   private statusPanel: inputMethodEngine.Panel | undefined = undefined;
   private statusReady: boolean = false;
@@ -127,7 +132,8 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
         this.controller = kbController;
         this.client = textClient;
         this.preeditLen = 0;
-        hilog.info(DOMAIN, TAG, 'inputStart');
+        this.refreshEditorPrivacy(textClient);
+        hilog.info(DOMAIN, TAG, 'inputStart private=%{public}s', String(this.privateMode));
         if (STATUS_BAR_PANEL_ENABLED) {
           // 状态栏面板只能在会话内显示（脱离会话 show() 报 12800003），所以在 inputStart 创建
           this.createStatusBarOnce();
@@ -253,6 +259,10 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
    * 同一 keysym 在 20ms 内只处理一次，避免重复上字。
    */
   private processSymbol(sym: number): boolean {
+    // 隐私模式（密码框）：不经过引擎，按键原样交给应用，既不组字也不学习
+    if (this.privateMode) {
+      return false;
+    }
     if (this.shiftDownAt > 0) {
       this.otherKeyDuringShift = true;
     }
@@ -274,11 +284,60 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       this.recentResult.clear();
       this.recentKeys.set(sym, now);
     }
-    const consumed: boolean = RimeEngine.key(sym, 0);
+    const consumed: boolean = this.safeKey(sym);
     this.recentResult.set(sym, consumed);
     this.syncEditor(consumed);
     this.updatePanelVisibility();
     return consumed;
+  }
+
+  /**
+   * 引擎调用边界（M4-T4.3 崩溃防护）。
+   *
+   * native 侧异常或数据损坏时不能把整条输入链路拖死：这里兜住异常、返回 false
+   * （按键透传给应用），并触发一次带退避的重试，用户至少还能用英文继续打字。
+   */
+  /**
+   * 焦点编辑框是否属于「敏感输入」（密码等）。
+   *
+   * 从 getEditorAttribute().inputPattern 判断，命中就进隐私模式：按键全部透传、
+   * 不经过 librime，因此不会写入用户词典、不会在面板里回显内容（M4-T4.5）。
+   */
+  private refreshEditorPrivacy(client: inputMethodEngine.InputClient): void {
+    client.getEditorAttribute()
+      .then((attr: inputMethodEngine.EditorAttribute) => {
+        const pattern: number = attr.inputPattern;
+        const sensitive: boolean = pattern === inputMethodEngine.PATTERN_PASSWORD;
+        if (sensitive !== this.privateMode) {
+          hilog.info(DOMAIN, TAG, 'private mode %{public}s (pattern=%{public}d)',
+            String(sensitive), pattern);
+        }
+        this.privateMode = sensitive;
+        if (sensitive) {
+          RimeEngine.clear();
+          this.hidePanel();
+        }
+      })
+      .catch((e: Error) => {
+        // 拿不到编辑框属性时按普通输入处理，不能因此把输入法卡死
+        hilog.warn(DOMAIN, TAG, 'getEditorAttribute failed: %{public}s', e.message);
+        this.privateMode = false;
+      });
+  }
+
+private safeKey(sym: number): boolean {
+    try {
+      return RimeEngine.key(sym, 0);
+    } catch (e) {
+      hilog.error(DOMAIN, TAG, 'processKey threw, degrade to passthrough: %{public}s', String(e));
+      this.degradeCount++;
+      if (this.degradeCount <= 3) {
+        RimeEngine.requestRetry();
+      } else if (this.degradeCount === 4) {
+        hilog.error(DOMAIN, TAG, 'engine degraded: passthrough only after %{public}d errors', this.degradeCount);
+      }
+      return false;
+    }
   }
 
   /** inputMethodEngine.KeyEvent.keyCode → X11 keysym */
