@@ -158,17 +158,6 @@ struct Settings {
 
   build() {
     Column() {
-      // 自检输入框：设置页一聚焦它就开了一个输入会话，输入法扩展会立刻初始化，
-      // 便于无人工拉起输入法验证（真机排查用）。
-      TextInput({ placeholder: '自检输入框（会拉起输入法）' })
-        .id('selfTestInput')
-        .width('100%')
-        .height(38)
-        .margin({ top: 6 })
-        .onAppear(() => {
-          this.getUIContext().getFocusController().requestFocus('selfTestInput');
-        })
-
       Row() {
         Text('鸿蒙 Rime 设置').fontSize(20).fontWeight(FontWeight.Bold).layoutWeight(1)
         Text(this.hint).fontSize(12).fontColor('#5F6368').maxLines(1)

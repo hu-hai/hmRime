@@ -242,7 +242,6 @@ class RimeEngineImpl {
       } catch (e) {
         hilog.warn(DOMAIN, TAG, 'mkdir log failed');
       }
-      this.debugDumpRime(userDirForLog, 'before');
       const userDir = prepareUserData(context);
       // 定制入口：<filesDir>/custom/*.yaml 覆盖到 rime-shared，指纹变化会触发重新部署
       this.customStamp = prepareCustomData(context);
@@ -277,7 +276,6 @@ class RimeEngineImpl {
       this.errorText = '';
       // 恢复上次的输入状态（相当于 Rime 里「配置改完重新部署后按配置生效」）
       this.applySavedModes();
-    this.selfTest();
       hilog.info(DOMAIN, TAG, 'ready %{public}dms, zh_hans=%{public}s',
         Date.now() - started, String(getOption('zh_hans')));
       // 自检：立刻送一个 'n'，看引擎是否真的接了会话
@@ -408,7 +406,6 @@ class RimeEngineImpl {
       const reason: string = this.deployErrorText(userDir);
       panelStorage.setOrCreate(KEY_STATUS, '部署失败：' + reason);
       hilog.error(DOMAIN, TAG, 'deploy failed: %{public}s', reason);
-      this.debugDumpRime(userDir, 'build-fail');
       return false;
     }
     panelStorage.setOrCreate(KEY_STATUS, '部署完成');
