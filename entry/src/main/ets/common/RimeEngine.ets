@@ -1284,6 +1284,24 @@ class RimeEngineImpl {
     }
     hilog.info(DOMAIN, TAG, 'page_size %{public}d deploy done=%{public}s compiled=%{public}s',
       n, String(ok), compiled);
+    // 兜底：只重编译配置没生效（编译产物里还是旧值）时，退化成整目录重建再部署一次。
+    // 之前的现象是「界面提示部署完成，实际要切输入法才生效」，就是卡在这一步。
+    if (compiled !== String(n)) {
+      hilog.warn(DOMAIN, TAG, 'page_size not applied (compiled=%{public}s), full redeploy', compiled);
+      await this.redeploy(context);
+      let again: string = 'none';
+      try {
+        const text2: string = fs.readTextSync(userDir + '/build/default.yaml');
+        const m2: RegExpMatchArray | null = text2.match(/page_size:\s*(\d+)/);
+        if (m2 !== null) {
+          again = m2[1];
+        }
+      } catch (e) {
+        again = 'unreadable';
+      }
+      hilog.info(DOMAIN, TAG, 'page_size after full redeploy compiled=%{public}s expect=%{public}d',
+        again, n);
+    }
   }
 
   async runResetAll(context: common.Context): Promise<void> {
