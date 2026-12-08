@@ -12,6 +12,8 @@
  * 与扩展写的是同一个实例，所以这里改为定时读 panelStorage 并写进 @State。
  */
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { display } from '@kit.ArkUI';
+import measure, { MeasureOptions } from '@ohos.measure';
 import { common } from '@kit.AbilityKit';
 import { skinById, nextSkinId, colorsOf, loadSkinId, saveSkinId, loadCustomSkins, SkinColors } from '../../common/Skin';
 import {
@@ -216,15 +218,42 @@ struct CandidatePanel {
     return `${this.preedit.substring(0, c)}|${this.preedit.substring(c)}`;
   }
 
-  /** 宽字符按 16vp、其它按 8vp 粗估（对应 17 号字；实际观感偏紧比偏松好，超了会被省略号截断） */
+  /** 宽字符按 1.02×字号、其它按 0.56×字号粗估（仅在测量 API 不可用时兜底） */
   private textWidth(s: string, fontSize?: number): number {
-    const scale: number = (fontSize === undefined ? 17 : fontSize) / 17;
+    const fs: number = fontSize === undefined ? 17 : fontSize;
     let w: number = 0;
     for (let i = 0; i < s.length; i++) {
       const code: number = s.charCodeAt(i);
-      w += code > 0x2E80 ? 16 * scale : 8 * scale;
+      w += code > 0x2E80 ? 1.02 * fs : 0.56 * fs;
     }
     return w;
+  }
+
+  /**
+   * 量一段文字在给定字号下占多少 vp。
+   *
+   * `measure.measureTextSize` 返回的是 px，面板布局是 vp，所以按屏幕 density 换算。
+   * 之前用「按字符数 × 固定宽度」估算，字号调大或中英混排时就会偏窄，
+   * 真机表现是候选行右侧被裁掉。测量失败时退回估算，保证不会崩。
+   */
+  private measureVp(text: string, fontSizeVp: number): number {
+    if (text.length === 0) {
+      return 0;
+    }
+    try {
+      const opt: MeasureOptions = { textContent: text, fontSize: `${fontSizeVp}vp` };
+      const size: SizeOptions = measure.measureTextSize(opt);
+      const w: Length = size.width as Length;
+      const raw: number = typeof w === 'number' ? w : parseFloat(w as string);
+      if (raw > 0) {
+        const d = display.getDefaultDisplaySync();
+        const density: number = d.densityPixels > 0 ? d.densityPixels : 1;
+        return raw / density;
+      }
+    } catch (e) {
+      hilog.debug(DOMAIN, TAG, 'measure failed, fallback to estimate');
+    }
+    return this.textWidth(text, fontSizeVp);
   }
 
   /**
@@ -244,20 +273,21 @@ struct CandidatePanel {
     // 不能再把两行相加（之前相加导致面板明显过长）。
     let row1: number = CHIP_W;
     if (this.preedit.length > 0) {
-      row1 += GAP + this.textWidth(this.preeditWithCaret());
+      row1 += GAP + this.measureVp(this.preeditWithCaret(), this.fontSize) + 6;
     } else {
-      row1 += GAP + this.textWidth('鸿蒙 Rime · 就绪', 11);
+      row1 += GAP + this.measureVp(this.status.length > 0 ? this.status : '鸿蒙 Rime · 就绪', 11) + 6;
     }
     if (this.page > 0 || !this.lastPage) {
       // 翻页块：‹(ARROW_W) + 2 + 页码 + 2 + ›(ARROW_W)
-      row1 += GAP + 2 * ARROW_W + 4 + 9;
+      row1 += GAP + 2 * ARROW_W + 4 + this.measureVp(`${this.page + 1}`, 11) + 4;
     }
 
     let row2: number = 0;
     if (cands.length > 0) {
+      const labelW: number = this.measureVp('9', 9) + 3;
       for (let i = 0; i < cands.length; i++) {
-        // 每个候选：左右 padding 12 + 序号 6 + 候选项宽度；候选之间再留 GAP
-        row2 += 12 + 6 + this.textWidth(cands[i]);
+        // 每个候选：左右 padding 12 + 序号宽度 + 候选项宽度；候选之间再留 GAP
+        row2 += 12 + labelW + this.measureVp(cands[i], this.fontSize) + 2;
         if (i > 0) {
           row2 += GAP;
         }
