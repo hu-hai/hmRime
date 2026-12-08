@@ -59,6 +59,9 @@ speller:
     # 辅助码派生：全码 -> 首码 -> 无码（顺序在其它变换之前）
     - derive/^([a-z]*);([a-z])[a-z]*$/$1;$2/
     - derive/^([a-z]*);[a-z]*$/$1/
+    # 直接辅助码：不打分号，拼音后直接接辅码（社区「直接辅助」）
+    - derive/^([a-z]+?);([a-z][a-z])$/$1$2/
+    - derive/^([a-z]+?);([a-z])[a-z]*$/$1$2/
 
 translator:
   dictionary: double_pinyin_fuzhu
