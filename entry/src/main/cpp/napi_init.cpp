@@ -352,6 +352,24 @@ napi_value SelectSchema(napi_env env, napi_callback_info info) {
   }
   return MakeBool(env, ok);
 }
+// 当前生效的方案 id（空字符串表示还没选方案）
+napi_value SchemaId(napi_env env, napi_callback_info info) {
+  (void)info;
+  char buf[256] = {0};
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_ready || g_session == 0) {
+      napi_value empty = nullptr;
+      napi_create_string_utf8(env, "", 0, &empty);
+      return empty;
+    }
+    Api()->get_current_schema(g_session, buf, sizeof(buf));
+  }
+  napi_value out = nullptr;
+  napi_create_string_utf8(env, buf, NAPI_AUTO_LENGTH, &out);
+  return out;
+}
+
 napi_value ProcessKey(napi_env env, napi_callback_info info) {
   size_t argc = 2;
   napi_value args[2] = {nullptr, nullptr};
@@ -499,6 +517,7 @@ static napi_value Init(napi_env env, napi_value exports) {
     {"getOption", nullptr, GetOption, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"setOption", nullptr, SetOption, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"selectSchema", nullptr, SelectSchema, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"schemaId", nullptr, SchemaId, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"getContext", nullptr, GetContext, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"getCommit", nullptr, GetCommit, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"selectCandidate", nullptr, SelectCandidate, nullptr, nullptr, nullptr, napi_default, nullptr},

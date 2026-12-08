@@ -13,7 +13,7 @@ import { prepareRimeData, prepareUserData, prepareCustomData } from './EngineDat
 import { currentSettings, saveSettings, RimeSettings } from './Settings';
 import {
   initEngine, deployEngine, processKey, getContext, getCommit,
-  selectCandidate, clearComposition, lastError, getOption, setOption, rimeVersion, selectSchema
+  selectCandidate, clearComposition, lastError, getOption, setOption, rimeVersion, selectSchema, schemaId
 } from 'libhmrime.so';
 import type { RimeContext, EngineOptions } from 'libhmrime.so';
 
@@ -69,6 +69,7 @@ export const KEY_ERROR = 'rimeError';
 export const KEY_LIMIT = 'rimeLimit';
 export const KEY_FONT = 'rimeFont';
 export const KEY_DARK = 'rimeDark';
+export const KEY_SKIN = 'rimeSkin';
 /** 状态栏上的 ⚙ 被点击后置 true，候选面板看到就切到设置视图 */
 export const KEY_OPEN_SETTINGS = 'rimeOpenSettings';
 export const KEY_STATUS = 'rimeStatus';
@@ -845,7 +846,8 @@ class RimeEngineImpl {
       ascii: this.isAscii(),
       simplified: this.isSimplified(),
       punct: this.isChinesePunct(),
-      schema: currentSettings().schema
+      schema: currentSettings().schema,
+      skin: currentSettings().skin
     };
     saveSettings(ctx, next);
   }
@@ -882,7 +884,7 @@ class RimeEngineImpl {
       const next: RimeSettings = {
         candidateLimit: cur.candidateLimit, fontSize: cur.fontSize, darkMode: cur.darkMode,
         showComment: cur.showComment, ascii: cur.ascii, simplified: cur.simplified,
-        punct: cur.punct, schema: id
+        punct: cur.punct, schema: id, skin: cur.skin
       };
       saveSettings(ctx, next);
     }
@@ -927,6 +929,7 @@ class RimeEngineImpl {
           darkMode: s.darkMode,
           showComment: s.showComment,
           schema: 'luna_pinyin',
+          skin: s.skin,
           ascii: s.ascii,
           simplified: s.simplified,
           punct: s.punct
@@ -940,8 +943,8 @@ class RimeEngineImpl {
         hilog.info(DOMAIN, TAG, 'restore schema %{public}s => %{public}s', s.schema, String(ok));
       }
     }
-    hilog.info(DOMAIN, TAG, 'restore modes ascii=%{public}s zh_hans=%{public}s punct=%{public}s',
-      String(s.ascii), String(s.simplified), String(s.punct));
+    hilog.info(DOMAIN, TAG, 'restore modes ascii=%{public}s zh_hans=%{public}s punct=%{public}s schema=%{public}s engine=%{public}s',
+      String(s.ascii), String(s.simplified), String(s.punct), s.schema, schemaId());
   }
 
   /**
@@ -957,7 +960,10 @@ class RimeEngineImpl {
     setOption('ascii_punct', !s.punct);
     // 切换方案必须在这个进程做：设置窗口是另一个进程，它那边的 librime 没初始化，
     // 直接调 selectSchema 一定失败（就是设置页提示「方案切换失败」的原因）
-    if (s.schema.length > 0 && s.schema !== this.currentSchema()) {
+    // 注意：不能拿 currentSchema()（设置文件里的期望值）来比，否则文件已经写上
+    // 目标方案时这里永远为 false，引擎就再也不会被切换。要比引擎自己的当前方案。
+    const engineSchema: string = schemaId();
+    if (s.schema.length > 0 && s.schema !== engineSchema) {
       let exists: boolean = false;
       try {
         exists = fs.accessSync(this.sharedDir + '/' + s.schema + '.schema.yaml');
@@ -965,9 +971,17 @@ class RimeEngineImpl {
         exists = false;
       }
       if (exists) {
-        const switched: boolean = selectSchema(s.schema);
-        hilog.info(DOMAIN, TAG, 'switch schema to %{public}s => %{public}s',
-          s.schema, String(switched));
+        let switched: boolean = selectSchema(s.schema);
+        let now: string = schemaId();
+        // select_schema 只是登记请求，引擎可能要到下一次 update 才真正换方案。
+        // 这里读引擎自己的当前方案做校验，不一致就再试一次，别让界面显示成功而实际没换。
+        if (now !== s.schema) {
+          hilog.info(DOMAIN, TAG, 'schema not switched yet (%{public}s), retry', now);
+          switched = selectSchema(s.schema);
+          now = schemaId();
+        }
+        hilog.info(DOMAIN, TAG, 'switch schema to %{public}s => %{public}s (engine now %{public}s)',
+          s.schema, String(switched), now);
         this.publish();
       } else {
         hilog.warn(DOMAIN, TAG, 'schema %{public}s not deployed, keep %{public}s',
@@ -977,6 +991,7 @@ class RimeEngineImpl {
     panelStorage.setOrCreate<number>(KEY_LIMIT, s.candidateLimit);
     panelStorage.setOrCreate<number>(KEY_FONT, s.fontSize);
     panelStorage.setOrCreate<string>(KEY_DARK, s.darkMode);
+    panelStorage.setOrCreate<string>(KEY_SKIN, s.skin);
     this.publish();
     // 回读引擎自己的 option，区分「没送到引擎」和「送了但引擎不认」
     hilog.info(DOMAIN, TAG, 'live settings applied want zh_hans=%{public}s ascii_punct=%{public}s limit=%{public}d | engine zh_hans=%{public}s ascii_punct=%{public}s',

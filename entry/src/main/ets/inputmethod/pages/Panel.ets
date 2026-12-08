@@ -13,9 +13,9 @@
  */
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { common } from '@kit.AbilityKit';
-import { skinById, nextSkinId, loadSkinId, saveSkinId, SKIN_PRESETS, Skin } from '../../common/Skin';
+import { skinById, nextSkinId, colorsOf, loadSkinId, saveSkinId, SkinColors } from '../../common/Skin';
 import {
-  RimeEngine, panelStorage, KEY_LIMIT, KEY_FONT, KEY_DARK, KEY_OPEN_SETTINGS, KEY_PREEDIT, KEY_CANDIDATES, KEY_HIGHLIGHTED, KEY_CURSOR, KEY_ASCII,
+  RimeEngine, panelStorage, KEY_LIMIT, KEY_FONT, KEY_DARK, KEY_SKIN, KEY_OPEN_SETTINGS, KEY_PREEDIT, KEY_CANDIDATES, KEY_HIGHLIGHTED, KEY_CURSOR, KEY_ASCII,
   KEY_SIMPLIFIED, KEY_PUNCT, KEY_PAGE, KEY_LAST_PAGE, KEY_ERROR
 } from '../../common/RimeEngine';
 import {
@@ -108,6 +108,10 @@ struct CandidatePanel {
     const pun: boolean = panelStorage.get<boolean>(KEY_PUNCT) ?? true;
     const pg: number = panelStorage.get<number>(KEY_PAGE) ?? 0;
     const last: boolean = panelStorage.get<boolean>(KEY_LAST_PAGE) ?? true;
+    const skinKey: string = panelStorage.get<string>(KEY_SKIN) ?? '';
+    if (skinKey.length > 0 && skinKey !== this.skinId) {
+      this.skinId = skinKey;
+    }
     const err: string = panelStorage.get<string>(KEY_ERROR) ?? '';
     // 设置窗口在另一个进程，面板只能从 panelStorage 拿它推过来的值
     const limit: number = panelStorage.get<number>(KEY_LIMIT) ?? this.candLimit;
@@ -323,7 +327,7 @@ struct CandidatePanel {
   }
 
   private cycleSkin(): void {
-    const next = nextSkinId(this.skinId);
+    const next = nextSkinId(this.skinId, 1);
     this.skinId = next;
     try {
       saveSkinId(getContext(this) as common.Context, next);
@@ -357,7 +361,8 @@ struct CandidatePanel {
       ascii: RimeEngine.isAscii(),
       simplified: RimeEngine.isSimplified(),
       punct: RimeEngine.isChinesePunct(),
-      schema: RimeEngine.currentSchema()
+      schema: RimeEngine.currentSchema(),
+      skin: this.skinId
     };
   }
 
@@ -386,32 +391,33 @@ struct CandidatePanel {
 
   // ------------------------------------------------------------ 配色
 
-  private skin(): Skin {
-    return skinById(this.skinId);
+  /** 当前生效的一组颜色：皮肤定颜色，明暗开关定用哪一套 */
+  private colors(): SkinColors {
+    return colorsOf(this.skinId, this.dark);
   }
 
   private bgColor(): string {
-    return this.skin().back;
+    return this.colors().back;
   }
 
   private mainColor(): string {
-    return this.skin().text;
+    return this.colors().text;
   }
 
   private hintColor(): string {
-    return this.dark ? '#9AA0A6' : '#9AA0A6';
+    return this.dark ? '#9AA0A6' : '#5F6368';
   }
 
   private accentColor(): string {
-    return this.skin().accent;
+    return this.colors().accent;
   }
 
   private dividerColor(): string {
-    return this.skin().divider;
+    return this.colors().divider;
   }
 
   private highlightColor(): string {
-    return this.skin().hilite;
+    return this.colors().hilite;
   }
 
   build() {
@@ -473,7 +479,7 @@ struct CandidatePanel {
 
       Row({ space: 6 }) {
         Text('皮肤').fontSize(12).fontColor(this.hintColor()).width(64)
-        Text(this.skin().label).fontSize(13).fontColor(this.accentColor()).width(56)
+        Text(skinById(this.skinId).label).fontSize(13).fontColor(this.accentColor()).width(56)
         this.optChip('切换', true, () => this.cycleSkin())
       }
       Row({ space: 8 }) {

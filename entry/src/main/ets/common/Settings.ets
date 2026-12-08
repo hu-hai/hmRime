@@ -39,6 +39,8 @@ export interface RimeSettings {
   punct: boolean;
   /** 输入方案 id（luna_pinyin / double_pinyin_flypy …） */
   schema: string;
+  /** 外观皮肤 id（light / dark / sepia / ink） */
+  skin: string;
 }
 
 export const DEFAULT_SETTINGS: RimeSettings = {
@@ -49,7 +51,8 @@ export const DEFAULT_SETTINGS: RimeSettings = {
   ascii: false,
   simplified: true,
   punct: true,
-  schema: 'luna_pinyin'
+  schema: 'luna_pinyin',
+  skin: 'light'
 };
 
 let cache: RimeSettings = {
@@ -60,7 +63,8 @@ let cache: RimeSettings = {
   ascii: DEFAULT_SETTINGS.ascii,
   simplified: DEFAULT_SETTINGS.simplified,
   punct: DEFAULT_SETTINGS.punct,
-  schema: DEFAULT_SETTINGS.schema
+  schema: DEFAULT_SETTINGS.schema,
+  skin: DEFAULT_SETTINGS.skin
 };
 let version: number = 0;
 /** 上次读到的文件戳（mtime*1e3 + size），用来判断要不要重新解析 */
@@ -119,7 +123,8 @@ function parse(text: string): RimeSettings {
     ascii: DEFAULT_SETTINGS.ascii,
     simplified: DEFAULT_SETTINGS.simplified,
     punct: DEFAULT_SETTINGS.punct,
-    schema: DEFAULT_SETTINGS.schema
+    schema: DEFAULT_SETTINGS.schema,
+    skin: DEFAULT_SETTINGS.skin
   };
   try {
     const obj: Record<string, Object> = JSON.parse(text) as Record<string, Object>;
@@ -154,6 +159,10 @@ function parse(text: string): RimeSettings {
     const schemaObj: Object = obj['schema'];
     if (typeof schemaObj === 'string' && (schemaObj as string).length > 0) {
       out.schema = schemaObj as string;
+    }
+    const skinObj: Object = obj['skin'];
+    if (typeof skinObj === 'string' && (skinObj as string).length > 0) {
+      out.skin = skinObj as string;
     }
   } catch (e) {
     hilog.warn(DOMAIN, TAG, 'parse failed, keep defaults');
@@ -210,7 +219,8 @@ function writeSettings(context: common.Context, next: RimeSettings, broadcast: b
     ascii: next.ascii,
     simplified: next.simplified,
     punct: next.punct,
-    schema: next.schema
+    schema: next.schema,
+    skin: next.skin
   };
   cache = clean;
   version++;
@@ -218,7 +228,7 @@ function writeSettings(context: common.Context, next: RimeSettings, broadcast: b
   const json: string = '{"candidateLimit":' + clean.candidateLimit + ',"fontSize":' + clean.fontSize
     + ',"darkMode":"' + clean.darkMode + '","showComment":' + clean.showComment
     + ',"ascii":' + clean.ascii + ',"simplified":' + clean.simplified + ',"punct":' + clean.punct
-    + ',"schema":"' + clean.schema + '"}';
+    + ',"schema":"' + clean.schema + '","skin":"' + clean.skin + '"}';
   try {
     const file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
     try {
@@ -251,7 +261,7 @@ function toJson(s: RimeSettings): string {
   return '{"candidateLimit":' + s.candidateLimit + ',"fontSize":' + s.fontSize
     + ',"darkMode":"' + s.darkMode + '","showComment":' + s.showComment
     + ',"ascii":' + s.ascii + ',"simplified":' + s.simplified + ',"punct":' + s.punct
-    + ',"schema":"' + s.schema + '"}';
+    + ',"schema":"' + s.schema + '","skin":"' + s.skin + '"}';
 }
 
 /**

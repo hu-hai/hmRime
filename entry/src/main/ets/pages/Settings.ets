@@ -12,7 +12,7 @@ import {
   loadSettings, saveSettings, resetSettings, RimeSettings,
 } from '../common/Settings';
 import { RimeEngine, SCHEMAS, ENABLED_SCHEMAS, SchemaInfo } from '../common/RimeEngine';
-import { SKIN_PRESETS, Skin, loadSkinId, saveSkinId } from '../common/Skin';
+import { allSkins, Skin, loadSkinId, saveSkinId, loadCustomSkins } from '../common/Skin';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/SettingsPage';
@@ -27,7 +27,9 @@ struct Settings {
   @State simplified: boolean = true;
   @State punct: boolean = true;
   @State skinId: string = 'light';
+  @State skins: Skin[] = allSkins();
   @State schemaId: string = 'luna_pinyin';
+  @State ascii: boolean = false;
   @State hint: string = '';
   private ctx: common.Context = getContext(this) as common.Context;
 
@@ -42,8 +44,15 @@ struct Settings {
     this.darkMode = s.darkMode;
     this.simplified = s.simplified;
     this.punct = s.punct;
+    const custom: number = loadCustomSkins(this.ctx);
+    this.skins = allSkins();
+    if (custom > 0) {
+      hilog.info(0x0A21, 'HmRime/Settings', 'custom skins=%{public}d', custom);
+    }
     this.skinId = loadSkinId(this.ctx);
     this.schemaId = s.schema;
+    this.ascii = s.ascii;
+    this.skinId = s.skin;
   }
 
   private apply(next: RimeSettings, msg: string): void {
@@ -58,6 +67,21 @@ struct Settings {
     this.hint = ok ? msg : '保存失败';
   }
 
+  /** 只改皮肤，其余沿用当前状态 */
+  private curSkin(skin: string): RimeSettings {
+    return {
+      candidateLimit: this.candidateLimit,
+      fontSize: this.fontSize,
+      darkMode: this.darkMode,
+      showComment: false,
+      schema: this.schemaId,
+      skin: skin,
+      ascii: this.ascii,
+      simplified: this.simplified,
+      punct: this.punct,
+    };
+  }
+
   private cur(simplified: boolean, punct: boolean): RimeSettings {
     return {
       candidateLimit: this.candidateLimit,
@@ -65,7 +89,8 @@ struct Settings {
       darkMode: this.darkMode,
       showComment: false,
       schema: this.schemaId,
-      ascii: false,
+      skin: this.skinId,
+      ascii: this.ascii,
       simplified: simplified,
       punct: punct,
     };
@@ -91,7 +116,7 @@ struct Settings {
               .onClick(() => {
                 const v: number = Math.max(3, this.candidateLimit - 1);
                 this.apply({ candidateLimit: v, fontSize: this.fontSize, darkMode: this.darkMode,
-                  showComment: false, schema: 'luna_pinyin', ascii: false,
+                  showComment: false, schema: this.schemaId, skin: this.skinId, ascii: this.ascii,
                   simplified: this.simplified, punct: this.punct }, `候选数 ${v}`);
               })
             Text(String(this.candidateLimit)).fontSize(15).width(40).textAlign(TextAlign.Center)
@@ -99,7 +124,7 @@ struct Settings {
               .onClick(() => {
                 const v: number = Math.min(9, this.candidateLimit + 1);
                 this.apply({ candidateLimit: v, fontSize: this.fontSize, darkMode: this.darkMode,
-                  showComment: false, schema: 'luna_pinyin', ascii: false,
+                  showComment: false, schema: this.schemaId, skin: this.skinId, ascii: this.ascii,
                   simplified: this.simplified, punct: this.punct }, `候选数 ${v}`);
               })
           }.width('100%').height(40).alignItems(VerticalAlign.Center)
@@ -110,7 +135,7 @@ struct Settings {
               .onClick(() => {
                 const v: number = Math.max(12, this.fontSize - 1);
                 this.apply({ candidateLimit: this.candidateLimit, fontSize: v, darkMode: this.darkMode,
-                  showComment: false, schema: 'luna_pinyin', ascii: false,
+                  showComment: false, schema: this.schemaId, skin: this.skinId, ascii: this.ascii,
                   simplified: this.simplified, punct: this.punct }, `字号 ${v}`);
               })
             Text(String(this.fontSize)).fontSize(15).width(40).textAlign(TextAlign.Center)
@@ -118,7 +143,7 @@ struct Settings {
               .onClick(() => {
                 const v: number = Math.min(24, this.fontSize + 1);
                 this.apply({ candidateLimit: this.candidateLimit, fontSize: v, darkMode: this.darkMode,
-                  showComment: false, schema: 'luna_pinyin', ascii: false,
+                  showComment: false, schema: this.schemaId, skin: this.skinId, ascii: this.ascii,
                   simplified: this.simplified, punct: this.punct }, `字号 ${v}`);
               })
           }.width('100%').height(40).alignItems(VerticalAlign.Center)
@@ -159,7 +184,7 @@ struct Settings {
                   // （本进程没有初始化 librime 的会话，直接切必然失败）
                   this.schemaId = sc.id;
                   this.apply({ candidateLimit: this.candidateLimit, fontSize: this.fontSize,
-                    darkMode: this.darkMode, showComment: false, schema: sc.id, ascii: false,
+                    darkMode: this.darkMode, showComment: false, schema: sc.id, skin: this.skinId, ascii: this.ascii,
                     simplified: this.simplified, punct: this.punct }, `方案 ${sc.label}`);
                 })
             }, (sc: SchemaInfo) => sc.id)
@@ -173,7 +198,7 @@ struct Settings {
               .fontColor(this.darkMode === DARK_AUTO ? Color.White : '#3C4043')
               .onClick(() => {
                 this.apply({ candidateLimit: this.candidateLimit, fontSize: this.fontSize,
-                  darkMode: DARK_AUTO, showComment: false, schema: 'luna_pinyin', ascii: false,
+                  darkMode: DARK_AUTO, showComment: false, schema: this.schemaId, skin: this.skinId, ascii: this.ascii,
                   simplified: this.simplified, punct: this.punct }, '跟随系统');
               })
             Button('浅色').fontSize(13).height(30).margin({ left: 8 })
@@ -181,7 +206,7 @@ struct Settings {
               .fontColor(this.darkMode === 'light' ? Color.White : '#3C4043')
               .onClick(() => {
                 this.apply({ candidateLimit: this.candidateLimit, fontSize: this.fontSize,
-                  darkMode: 'light', showComment: false, schema: 'luna_pinyin', ascii: false,
+                  darkMode: 'light', showComment: false, schema: this.schemaId, skin: this.skinId, ascii: this.ascii,
                   simplified: this.simplified, punct: this.punct }, '浅色');
               })
             Button('深色').fontSize(13).height(30).margin({ left: 8 })
@@ -189,25 +214,44 @@ struct Settings {
               .fontColor(this.darkMode === 'dark' ? Color.White : '#3C4043')
               .onClick(() => {
                 this.apply({ candidateLimit: this.candidateLimit, fontSize: this.fontSize,
-                  darkMode: 'dark', showComment: false, schema: 'luna_pinyin', ascii: false,
+                  darkMode: 'dark', showComment: false, schema: this.schemaId, skin: this.skinId, ascii: this.ascii,
                   simplified: this.simplified, punct: this.punct }, '深色');
               })
           }.width('100%').height(40).alignItems(VerticalAlign.Center)
 
           Row({ space: 8 }) {
-            ForEach(SKIN_PRESETS, (sk: Skin) => {
+            ForEach(this.skins, (sk: Skin) => {
               Text(sk.label).fontSize(12).fontColor(sk.text)
                 .width(72).height(40).textAlign(TextAlign.Center)
                 .backgroundColor(sk.back).borderRadius(8)
                 .border({ width: this.skinId === sk.id ? 2 : 1,
                   color: this.skinId === sk.id ? sk.accent : '#DADCE0' })
                 .onClick(() => {
-                  saveSkinId(this.ctx, sk.id);
                   this.skinId = sk.id;
+                  this.apply(this.curSkin(sk.id), `外观 ${sk.label}`);
                   this.hint = `皮肤 ${sk.label}`;
                 })
             }, (sk: Skin) => sk.id)
           }.width('100%').margin({ top: 6 })
+
+          this.title('导入（预留）')
+          Row({ space: 12 }) {
+            Button('导入输入方案').fontSize(14).backgroundColor('#E8EAED')
+              .fontColor('#5F6368')
+              .enabled(false)
+              .onClick(() => {
+                this.hint = '预留入口：后续支持导入 .schema.yaml + 词典';
+              })
+            Button('导入外观').fontSize(14).backgroundColor('#E8EAED')
+              .fontColor('#5F6368')
+              .enabled(false)
+              .onClick(() => {
+                this.hint = '预留入口：后续支持导入皮肤定义';
+              })
+          }.width('100%').margin({ top: 6 })
+          Text('预留说明：输入方案（含 lua 插件方案）与外观皮肤将以「导入包」形式加入，' +
+            '导入后走同一套部署流程，不在本版本实现。')
+            .fontSize(12).fontColor('#9AA0A6').width('100%').margin({ top: 6 })
 
           this.title('维护')
           Row({ space: 12 }) {

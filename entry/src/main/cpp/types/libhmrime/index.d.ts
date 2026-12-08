@@ -53,3 +53,4 @@ export const setOption: (name: string, value: boolean) => boolean;
 
 export const openccProbe: (configPath: string) => string;
 export const selectSchema: (schemaId: string) => boolean;
+export const schemaId: () => string;

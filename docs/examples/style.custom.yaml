@@ -1,0 +1,18 @@
+# 示例：自定义配色方案（weasel 字段口径），推到设备后重启应用即可在设置页看到「麻薯」
+# 目标路径：/data/app/el2/100/base/org.hmrime.ime/haps/entry/files/style.custom.yaml
+
+preset_color_schemes:
+  mochi:
+    name: 麻薯
+    back_color: 0xFAF4E4
+    text_color: 0x3B3226
+    hilited_candidate_back_color: 0xF0E3C8
+    hilited_candidate_text_color: 0x8C6D3F
+    border_color: 0xE2D6BE
+  midnight:
+    name: 午夜
+    back_color: 0x10202F
+    text_color: 0xD8E2EC
+    hilited_candidate_back_color: 0x1E3A56
+    hilited_candidate_text_color: 0x8FD0FF
+    border_color: 0x22364A
