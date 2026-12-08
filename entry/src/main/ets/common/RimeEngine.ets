@@ -10,7 +10,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { prepareRimeData, prepareUserData, prepareCustomData, packagedDataVersion, seedPrebuild } from './EngineData';
-import { currentSettings, saveSettings, RimeSettings } from './Settings';
+import { currentSettings, loadSettings, saveSettings, RimeSettings } from './Settings';
 import {
   initEngine, deployEngine, processKey, getContext, getCommit,
   selectCandidate, clearComposition, lastError, getOption, setOption, rimeVersion, selectSchema, schemaId
@@ -1242,6 +1242,15 @@ class RimeEngineImpl {
 
   /** 扩展进程调用的维护动作：失败只记日志，不把异常抛给调用方 */
   async runRedeploy(context: common.Context): Promise<void> {
+    // 重新部署前先把「用户配置文件里的当前值」同步成 rime 补丁，这样手改
+    // hmrime.custom.yaml 之后点一次重新部署就能生效（配置即真相）。
+    try {
+      const want: RimeSettings = loadSettings(context);
+      this.writePageSizePatch(want.candidateLimit);
+      hilog.info(DOMAIN, TAG, 'redeploy sync page_size=%{public}d from settings file', want.candidateLimit);
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'redeploy sync settings failed: %{public}s', (e as Error).message);
+    }
     const ok: boolean = await this.redeploy(context);
     hilog.info(DOMAIN, TAG, 'maintenance redeploy done=%{public}s', String(ok));
   }

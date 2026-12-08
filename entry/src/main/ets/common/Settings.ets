@@ -18,7 +18,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/Settings';
-const FILE_NAME = 'settings-v2.json';
+const FILE_NAME = 'hmrime.custom.yaml';
 
 export const SETTINGS_EVENT = 'org.hmrime.settings.changed';
 
@@ -134,6 +134,26 @@ function fileStamp(path: string): number {
   }
 }
 
+/**
+ * 解析 hmrime.custom.yaml。
+ *
+ * 格式固定成 rime 的 patch 风格（扁平键 + 缩进两级），只支持本项目用到的子集，
+ * 目的是让「设置窗口」和「配置文件」是同一份真相：用户手改这个文件，
+ * 下次打开设置窗口 / 下次重新部署都按文件走。
+ *
+ * 例：
+ *   patch:
+ *     menu/page_size: 7
+ *     style/hmrime_font_point: 17
+ *     style/hmrime_dark_mode: auto
+ *     style/hmrime_layout: vertical
+ *     style/color_scheme: mochi
+ *     hmrime/simplified: true
+ *     hmrime/punct: true
+ *     hmrime/ascii: false
+ *     hmrime/schema: luna_pinyin
+ *     hmrime/deploy_seq: 0
+ */
 function parse(text: string): RimeSettings {
   const out: RimeSettings = {
     candidateLimit: DEFAULT_SETTINGS.candidateLimit,
@@ -147,62 +167,49 @@ function parse(text: string): RimeSettings {
     skin: DEFAULT_SETTINGS.skin,
     layout: DEFAULT_SETTINGS.layout
   };
-  try {
-    const obj: Record<string, Object> = JSON.parse(text) as Record<string, Object>;
-    const limit: Object = obj['candidateLimit'];
-    const size: Object = obj['fontSize'];
-    const dark: Object = obj['darkMode'];
-    const comment: Object = obj['showComment'];
-    const asciiObj: Object = obj['ascii'];
-    const simObj: Object = obj['simplified'];
-    const punctObj: Object = obj['punct'];
-    if (typeof limit === 'number') {
-      out.candidateLimit = clampInt(limit as number, 3, 9, DEFAULT_SETTINGS.candidateLimit);
+  const lines: string[] = text.split('\n');
+  for (const raw of lines) {
+    const line: string = raw.replace('\r', '').trim();
+    if (line.length === 0 || line.startsWith('#') || line === 'patch:') {
+      continue;
     }
-    if (typeof size === 'number') {
-      out.fontSize = clampInt(size as number, 12, 24, DEFAULT_SETTINGS.fontSize);
+    const colon: number = line.indexOf(':');
+    if (colon < 0) {
+      continue;
     }
-    if (typeof dark === 'string') {
-      out.darkMode = normalize(dark as string);
+    const key: string = line.substring(0, colon).trim();
+    const value: string = line.substring(colon + 1).trim();
+    if (key === 'menu/page_size') {
+      out.candidateLimit = clampInt(Number(value), 3, 9, DEFAULT_SETTINGS.candidateLimit);
+    } else if (key === 'style/hmrime_font_point') {
+      out.fontSize = clampInt(Number(value), 12, 24, DEFAULT_SETTINGS.fontSize);
+    } else if (key === 'style/hmrime_dark_mode') {
+      out.darkMode = normalize(value);
+    } else if (key === 'style/hmrime_layout') {
+      out.layout = value === LAYOUT_VERTICAL ? LAYOUT_VERTICAL : LAYOUT_HORIZONTAL;
+    } else if (key === 'style/color_scheme') {
+      if (value.length > 0) {
+        out.skin = value;
+      }
+    } else if (key === 'hmrime/simplified') {
+      out.simplified = value === 'true';
+    } else if (key === 'hmrime/punct') {
+      out.punct = value === 'true';
+    } else if (key === 'hmrime/ascii') {
+      out.ascii = value === 'true';
+    } else if (key === 'hmrime/comment') {
+      out.showComment = value === 'true';
+    } else if (key === 'hmrime/schema') {
+      if (value.length > 0) {
+        out.schema = value;
+      }
+    } else if (key === 'hmrime/deploy_seq') {
+      out.deploySeq = Number(value) || 0;
+    } else if (key === 'hmrime/reset_seq') {
+      out.resetSeq = Number(value) || 0;
+    } else if (key === 'hmrime/clear_seq') {
+      out.clearSeq = Number(value) || 0;
     }
-    if (typeof comment === 'boolean') {
-      out.showComment = comment as boolean;
-    }
-    if (typeof asciiObj === 'boolean') {
-      out.ascii = asciiObj as boolean;
-    }
-    if (typeof simObj === 'boolean') {
-      out.simplified = simObj as boolean;
-    }
-    if (typeof punctObj === 'boolean') {
-      out.punct = punctObj as boolean;
-    }
-    const schemaObj: Object = obj['schema'];
-    if (typeof schemaObj === 'string' && (schemaObj as string).length > 0) {
-      out.schema = schemaObj as string;
-    }
-    const skinObj: Object = obj['skin'];
-    if (typeof skinObj === 'string' && (skinObj as string).length > 0) {
-      out.skin = skinObj as string;
-    }
-    const layoutObj: Object = obj['layout'];
-    if (typeof layoutObj === 'string') {
-      out.layout = (layoutObj as string) === LAYOUT_VERTICAL ? LAYOUT_VERTICAL : LAYOUT_HORIZONTAL;
-    }
-    const dseq: Object = obj['deploySeq'];
-    if (typeof dseq === 'number') {
-      out.deploySeq = dseq as number;
-    }
-    const rseq: Object = obj['resetSeq'];
-    if (typeof rseq === 'number') {
-      out.resetSeq = rseq as number;
-    }
-    const cseq: Object = obj['clearSeq'];
-    if (typeof cseq === 'number') {
-      out.clearSeq = cseq as number;
-    }
-  } catch (e) {
-    hilog.warn(DOMAIN, TAG, 'parse failed, keep defaults');
   }
   return out;
 }
@@ -266,16 +273,11 @@ function writeSettings(context: common.Context, next: RimeSettings, broadcast: b
   cache = clean;
   version++;
   const path: string = settingsPath(context);
-  const json: string = '{"candidateLimit":' + clean.candidateLimit + ',"fontSize":' + clean.fontSize
-    + ',"darkMode":"' + clean.darkMode + '","showComment":' + clean.showComment
-    + ',"ascii":' + clean.ascii + ',"simplified":' + clean.simplified + ',"punct":' + clean.punct
-    + ',"schema":"' + clean.schema + '","skin":"' + clean.skin + '","layout":"' + clean.layout + '"'
-    + ',"deploySeq":' + (clean.deploySeq ?? 0) + ',"resetSeq":' + (clean.resetSeq ?? 0)
-    + ',"clearSeq":' + (clean.clearSeq ?? 0) + '}';
+  const yaml: string = serializeYaml(clean);
   try {
     const file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
     try {
-      fs.writeSync(file.fd, json);
+      fs.writeSync(file.fd, yaml);
       fs.fsyncSync(file.fd);
     } finally {
       fs.closeSync(file);
@@ -297,16 +299,38 @@ function writeSettings(context: common.Context, next: RimeSettings, broadcast: b
 export function resetSettings(context: common.Context): boolean {
   return saveSettings(context, DEFAULT_SETTINGS);
 }
+/** 把设置写成 rime patch 风格的 YAML（设置窗口与配置文件共用这一份） */
+function serializeYaml(s: RimeSettings): string {
+  const lines: string[] = [
+    '# 鸿蒙 Rime 用户设置（可直接编辑，改完在设置页点「重新部署」或重开设置窗口生效）',
+    '# menu/page_size      每页候选数（3-9，同时决定数字键可选范围）',
+    '# style/color_scheme  配色方案 id（内置 light/dark/sepia/ink，或 style.custom.yaml 里的自定义方案）',
+    '# style/hmrime_*      本输入法专用项，librime 不读，只给面板用',
+    'patch:',
+    '  menu/page_size: ' + s.candidateLimit,
+    '  style/color_scheme: ' + s.skin,
+    '  style/hmrime_font_point: ' + s.fontSize,
+    '  style/hmrime_dark_mode: ' + s.darkMode,
+    '  style/hmrime_layout: ' + s.layout,
+    '  hmrime/simplified: ' + String(s.simplified),
+    '  hmrime/punct: ' + String(s.punct),
+    '  hmrime/ascii: ' + String(s.ascii),
+    '  hmrime/comment: ' + String(s.showComment),
+    '  hmrime/schema: ' + s.schema,
+    '  hmrime/deploy_seq: ' + (s.deploySeq ?? 0),
+    '  hmrime/reset_seq: ' + (s.resetSeq ?? 0),
+    '  hmrime/clear_seq: ' + (s.clearSeq ?? 0),
+    ''
+  ];
+  return lines.join('\n');
+}
+
 /** 把设置序列化成一行 JSON（文件与跨进程事件共用同一格式） */
 function toJson(s: RimeSettings): string {
   // 必须带上全部字段：事件是跨进程唯一的实时通道，漏字段会让对面 parse 成默认值
   // （曾经漏了 simplified/punct，表现为「点繁体、对面仍是简体」）
-  return '{"candidateLimit":' + s.candidateLimit + ',"fontSize":' + s.fontSize
-    + ',"darkMode":"' + s.darkMode + '","showComment":' + s.showComment
-    + ',"ascii":' + s.ascii + ',"simplified":' + s.simplified + ',"punct":' + s.punct
-    + ',"schema":"' + s.schema + '","skin":"' + s.skin + '","layout":"' + s.layout + '"'
-    + ',"deploySeq":' + (s.deploySeq ?? 0) + ',"resetSeq":' + (s.resetSeq ?? 0)
-    + ',"clearSeq":' + (s.clearSeq ?? 0) + '}';
+  // 事件载荷复用同一份 YAML：保证「文件」与「跨进程事件」永远同构，解析器只有一个
+  return serializeYaml(s);
 }
 
 /**

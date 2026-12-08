@@ -481,13 +481,30 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     }
     this.enqueueEditorOp(async () => {
       await this.deletePreeditAsync(client);
+      // 先用同步接口；Web 类编辑框（浏览器地址栏）上同步接口会“返回成功但不写入”，
+      // 所以再补一次异步 insertText（走输入法框架的提交通道），两者都失败才算真失败。
+      let okText: string = '';
       try {
         client.insertTextSync(text);
-        hilog.debug(DOMAIN, TAG, 'insertText len=%{public}d', text.length);
-        this.updatePanelVisibility();
+        okText = text;
+        hilog.debug(DOMAIN, TAG, 'insertTextSync len=%{public}d', text.length);
       } catch (e) {
-        hilog.error(DOMAIN, TAG, 'insertText failed: %{public}s', (e as Error).message);
+        hilog.warn(DOMAIN, TAG, 'insertTextSync failed: %{public}s', (e as Error).message);
       }
+      if (okText.length === 0) {
+        try {
+          client.insertText(text, (err: Error) => {
+            if (err) {
+              hilog.error(DOMAIN, TAG, 'insertText async failed: %{public}s', JSON.stringify(err));
+            } else {
+              hilog.info(DOMAIN, TAG, 'insertText async ok len=%{public}d', text.length);
+            }
+          });
+        } catch (e) {
+          hilog.error(DOMAIN, TAG, 'insertText async threw: %{public}s', (e as Error).message);
+        }
+      }
+      this.updatePanelVisibility();
     });
   }
 
