@@ -16,7 +16,7 @@
     "stroke.schema.yaml",
     "symbols.yaml"
   ],
-  "dataVersion": "fuzhu-20261208b",
+  "dataVersion": "fuzhu-20261208c",
   "prebuild": [
     "double_pinyin.prism.bin",
     "luna_pinyin.prism.bin",

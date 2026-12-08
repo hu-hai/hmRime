@@ -66,6 +66,8 @@ speller:
 translator:
   dictionary: double_pinyin_fuzhu
   prism: double_pinyin_fuzhu
+  # 候选注释里显示编码（含辅码），便于边打边学辅码
+  spelling_hints: 10
   # 回显：把双拼还原成全拼；分号后的辅助码原样保留
   preedit_format:
     - xform/(?<!;)([bpmnljqxy])n/$1in/

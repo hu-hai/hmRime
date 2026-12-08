@@ -59,6 +59,10 @@ export const SCHEMAS: SchemaInfo[] = [
 
 export const KEY_PREEDIT = 'rimePreedit';
 export const KEY_CANDIDATES = 'rimeCandidates';
+/** 候选注释（与候选序号对齐的 JSON 数组），如辅助码方案里的编码提示 */
+export const KEY_COMMENTS = 'rimeComments';
+/** 设置里的「显示注释」开关 */
+export const KEY_SHOW_COMMENT = 'rimeShowComment';
 export const KEY_HIGHLIGHTED = 'rimeHighlighted';
 export const KEY_CURSOR = 'rimeCursor';
 export const KEY_ASCII = 'rimeAscii';
@@ -86,6 +90,8 @@ export const KEY_LAT = 'rimeLatency';
 interface PanelState {
   rimePreedit: string;
   rimeCandidates: string;
+  rimeComments: string;
+  rimeShowComment: boolean;
   rimeHighlighted: number;
   rimeCursor: number;
   rimeAscii: boolean;
@@ -101,6 +107,8 @@ interface PanelState {
 const INITIAL_PANEL_STATE: PanelState = {
   rimePreedit: '',
   rimeCandidates: '[]',
+  rimeComments: '[]',
+  rimeShowComment: false,
   rimeHighlighted: 0,
   rimeCursor: 0,
   rimeAscii: false,
@@ -1429,12 +1437,17 @@ class RimeEngineImpl {
         this.firstCandidateAt - base, base - this.sessionStart);
     }
     const texts: string[] = [];
+    const comments: string[] = [];
     for (let i = 0; i < ctx.candidates.length; i++) {
       texts.push(ctx.candidates[i].text);
+      const cm: string | undefined = ctx.candidates[i].comment;
+      comments.push(cm === undefined ? '' : cm);
     }
     hilog.debug(DOMAIN, TAG, 'publish preedit="%{public}s" cands=%{public}d', ctx.preedit, texts.length);
     panelStorage.setOrCreate<string>(KEY_PREEDIT, ctx.preedit);
     panelStorage.setOrCreate<string>(KEY_CANDIDATES, JSON.stringify(texts));
+    panelStorage.setOrCreate<string>(KEY_COMMENTS, JSON.stringify(comments));
+    panelStorage.setOrCreate<boolean>(KEY_SHOW_COMMENT, currentSettings().showComment);
     panelStorage.setOrCreate<number>(KEY_HIGHLIGHTED, ctx.highlighted);
     panelStorage.setOrCreate<number>(KEY_CURSOR, ctx.cursor);
     panelStorage.setOrCreate<boolean>(KEY_ASCII, this.isAscii());

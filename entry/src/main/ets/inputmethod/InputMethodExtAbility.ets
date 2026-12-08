@@ -173,7 +173,10 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
             hilog.error(DOMAIN, TAG, 'ensureReady failed: %{public}s', err.message);
           });
         this.startSettingsPolling();
-        this.showPanel();
+        // 与 rime 一致：候选窗只在「有组合、有候选」时出现。
+        // 获得焦点就弹窗会一直挂在编辑区上方挡住内容，所以这里先确保它是收起的，
+        // 等第一次按键产生 preedit/候选时由 updatePanelVisibility() 拉起。
+        this.hidePanel();
       });
 
     ime.on('inputStop', () => {

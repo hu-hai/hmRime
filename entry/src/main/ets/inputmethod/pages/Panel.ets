@@ -17,7 +17,7 @@ import measure, { MeasureOptions } from '@ohos.measure';
 import { common } from '@kit.AbilityKit';
 import { skinById, nextSkinId, colorsOf, loadSkinId, saveSkinId, loadCustomSkins, SkinColors } from '../../common/Skin';
 import {
-  RimeEngine, panelStorage, KEY_LIMIT, KEY_FONT, KEY_DARK, KEY_SKIN, KEY_OPEN_SETTINGS, KEY_PREEDIT, KEY_CANDIDATES, KEY_HIGHLIGHTED, KEY_CURSOR, KEY_ASCII,
+  RimeEngine, panelStorage, KEY_LIMIT, KEY_FONT, KEY_DARK, KEY_SKIN, KEY_OPEN_SETTINGS, KEY_PREEDIT, KEY_CANDIDATES, KEY_HIGHLIGHTED, KEY_CURSOR, KEY_ASCII, KEY_COMMENTS, KEY_SHOW_COMMENT,
   KEY_SIMPLIFIED, KEY_PUNCT, KEY_PAGE, KEY_LAST_PAGE, KEY_ERROR, KEY_LAYOUT
 } from '../../common/RimeEngine';
 import {
@@ -43,6 +43,8 @@ struct CandidatePanel {
   @State preedit: string = '';
   @State status: string = '';
   @State candRaw: string = '[]';
+  @State commentRaw: string = '[]';
+  @State showComment: boolean = false;
   @State highlighted: number = 0;
   @State cursor: number = 0;
   @State ascii: boolean = false;
@@ -114,6 +116,8 @@ struct CandidatePanel {
     const p: string = panelStorage.get<string>(KEY_PREEDIT) ?? '';
     this.status = panelStorage.get<string>('rimeStatus') ?? '';
     const c: string = panelStorage.get<string>(KEY_CANDIDATES) ?? '[]';
+    const cmt: string = panelStorage.get<string>(KEY_COMMENTS) ?? '[]';
+    const show: boolean = panelStorage.get<boolean>(KEY_SHOW_COMMENT) ?? false;
     const h: number = panelStorage.get<number>(KEY_HIGHLIGHTED) ?? 0;
     const cur: number = panelStorage.get<number>(KEY_CURSOR) ?? 0;
     const asc: boolean = panelStorage.get<boolean>(KEY_ASCII) ?? false;
@@ -132,7 +136,7 @@ struct CandidatePanel {
     const font: number = panelStorage.get<number>(KEY_FONT) ?? this.fontSize;
     const dark: string = panelStorage.get<string>(KEY_DARK) ?? this.darkMode;
     const settingsChanged: boolean = limit !== this.candLimit || font !== this.fontSize || dark !== this.darkMode;
-    const changed: boolean = p !== this.preedit || c !== this.candRaw || h !== this.highlighted
+    const changed: boolean = p !== this.preedit || c !== this.candRaw || cmt !== this.commentRaw || show !== this.showComment || h !== this.highlighted
       || cur !== this.cursor || asc !== this.ascii || sim !== this.simplified || pun !== this.punct
       || pg !== this.page || last !== this.lastPage || err !== this.errorText || lay !== this.layout
       || settingsChanged;
@@ -149,6 +153,8 @@ struct CandidatePanel {
     }
     this.preedit = p;
     this.candRaw = c;
+    this.commentRaw = cmt;
+    this.showComment = show;
     this.highlighted = h;
     this.cursor = cur;
     this.ascii = asc;
@@ -218,6 +224,21 @@ struct CandidatePanel {
       hilog.error(DOMAIN, TAG, 'parse candidates failed');
       return [];
     }
+  }
+
+  /** 候选注释（与候选一一对应；没注释的位置是空串） */
+  private comments(): string[] {
+    try {
+      const parsed = JSON.parse(this.commentRaw) as string[];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  private commentAt(idx: number): string {
+    const list: string[] = this.comments();
+    return idx >= 0 && idx < list.length ? list[idx] : '';
   }
 
   /** 组合串 + 光标（用 | 标记，librime 的 cursor 是串内位置） */
@@ -790,7 +811,13 @@ struct CandidatePanel {
               .fontColor(this.mainColor())
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .layoutWeight(1)
+            if (this.showComment && this.commentAt(idx).length > 0) {
+              Text(this.commentAt(idx))
+                .fontSize(Math.max(9, this.fontSize - 6))
+                .fontColor(this.hintColor())
+                .maxLines(1)
+            }
+            Blank()
           }
           .width('100%')
           .height(this.fontSize * ITEM_RATIO)
@@ -798,7 +825,7 @@ struct CandidatePanel {
           .borderRadius(this.colors().radius > 0 ? Math.min(this.colors().radius, 8) : 4)
           .backgroundColor(idx === this.highlighted ? this.highlightColor() : Color.Transparent)
           .onClick(() => this.pick(idx))
-        }, (text: string, idx: number) => `v-${idx}-${text}`)
+        }, (text: string, idx: number) => `v-${idx}-${text}-${this.commentAt(idx)}`)
       }
     }
     .width('100%')
@@ -818,12 +845,18 @@ struct CandidatePanel {
           Row({ space: 3 }) {
             Text(`${idx + 1}`).fontSize(9).fontColor(this.labelColor())
             Text(text).fontSize(this.fontSize).fontColor(this.mainColor())
+            if (this.showComment && this.commentAt(idx).length > 0) {
+              Text(this.commentAt(idx))
+                .fontSize(Math.max(9, this.fontSize - 6))
+                .fontColor(this.hintColor())
+                .maxLines(1)
+            }
           }
           .padding({ left: 6, right: 6, top: 1, bottom: 1 })
           .borderRadius(this.colors().radius > 0 ? Math.min(this.colors().radius, 8) : 4)
           .backgroundColor(idx === this.highlighted ? this.highlightColor() : Color.Transparent)
           .onClick(() => this.pick(idx))
-        }, (text: string, idx: number) => `${idx}-${text}`)
+        }, (text: string, idx: number) => `${idx}-${text}-${this.commentAt(idx)}`)
       }
       Blank()
     }

@@ -32,6 +32,8 @@ struct Settings {
   @State schemaId: string = 'luna_pinyin';
   @State ascii: boolean = false;
   @State hint: string = '';
+  /** 候选注释（辅助码方案里显示编码）：原来是写死的 false，导致没有开关 */
+  @State commentOn: boolean = false;
   private ctx: common.Context = getContext(this) as common.Context;
 
   aboutToAppear(): void {
@@ -45,6 +47,7 @@ struct Settings {
     this.darkMode = s.darkMode;
     this.simplified = s.simplified;
     this.punct = s.punct;
+    this.commentOn = s.showComment;
     const custom: number = loadCustomSkins(this.ctx);
     this.skins = allSkins();
     if (custom > 0) {
@@ -93,6 +96,7 @@ struct Settings {
     this.fontSize = next.fontSize;
     this.darkMode = next.darkMode;
     this.simplified = next.simplified;
+    this.commentOn = next.showComment;
     this.punct = next.punct;
     this.layout = next.layout;
     this.hint = ok ? msg : '保存失败';
@@ -104,7 +108,7 @@ struct Settings {
       candidateLimit: this.candidateLimit,
       fontSize: this.fontSize,
       darkMode: this.darkMode,
-      showComment: false,
+      showComment: this.commentOn,
       schema: this.schemaId,
       skin: skin,
       layout: this.layout,
@@ -119,7 +123,7 @@ struct Settings {
       candidateLimit: this.candidateLimit,
       fontSize: this.fontSize,
       darkMode: this.darkMode,
-      showComment: false,
+      showComment: this.commentOn,
       schema: this.schemaId,
       skin: this.skinId,
       layout: this.layout,
@@ -141,7 +145,7 @@ struct Settings {
       candidateLimit: kind === 0 ? value : this.candidateLimit,
       fontSize: kind === 1 ? value : this.fontSize,
       darkMode: kind === 3 ? (darkMode === undefined ? this.darkMode : darkMode) : this.darkMode,
-      showComment: false,
+      showComment: kind === 5 ? value === 1 : this.commentOn,
       schema: kind === 2 ? (schema === undefined ? this.schemaId : schema) : this.schemaId,
       skin: this.skinId,
       layout: kind === 4 ? (layout === undefined ? this.layout : layout) : this.layout,
@@ -211,6 +215,19 @@ struct Settings {
                   .backgroundColor(this.punct ? '#E8EAED' : '#1A73E8')
                   .fontColor(this.punct ? '#3C4043' : Color.White)
                   .onClick(() => { this.apply(this.cur(this.simplified, false), '英文标点'); })
+              }.width('100%').height(42).alignItems(VerticalAlign.Center)
+
+              Row() {
+                Text('注释').fontSize(15).width(96)
+                Button('显示').fontSize(13).height(30).margin({ left: 8 })
+                  .backgroundColor(this.commentOn ? '#1A73E8' : '#E8EAED')
+                  .fontColor(this.commentOn ? Color.White : '#3C4043')
+                  .onClick(() => { this.apply(this.next(5, 1), '显示注释'); })
+                Button('隐藏').fontSize(13).height(30).margin({ left: 8 })
+                  .backgroundColor(!this.commentOn ? '#1A73E8' : '#E8EAED')
+                  .fontColor(!this.commentOn ? Color.White : '#3C4043')
+                  .onClick(() => { this.apply(this.next(5, 0), '隐藏注释'); })
+                Text('辅助码方案里显示候选编码').fontSize(11).fontColor('#5F6368').margin({ left: 8 })
               }.width('100%').height(42).alignItems(VerticalAlign.Center)
 
               Text('输入方案').fontSize(13).fontColor('#5F6368').width('100%').margin({ top: 12, bottom: 4 })
