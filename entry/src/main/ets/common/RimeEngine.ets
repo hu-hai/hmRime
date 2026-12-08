@@ -1270,7 +1270,20 @@ class RimeEngineImpl {
     this.ready = false;
     this.initializing = undefined;
     const ok: boolean = await this.ensureReady(context);
-    hilog.info(DOMAIN, TAG, 'page_size %{public}d deploy done=%{public}s', n, String(ok));
+    // 关键校验：编译产物里的 page_size 是否真的变成了新值。
+    // 只打「部署完成」是不够的——之前就是界面说完成、引擎仍按旧值返回候选。
+    let compiled: string = 'none';
+    try {
+      const text: string = fs.readTextSync(userDir + '/build/default.yaml');
+      const m: RegExpMatchArray | null = text.match(/page_size:\s*(\d+)/);
+      if (m !== null) {
+        compiled = m[1];
+      }
+    } catch (e) {
+      compiled = 'unreadable';
+    }
+    hilog.info(DOMAIN, TAG, 'page_size %{public}d deploy done=%{public}s compiled=%{public}s',
+      n, String(ok), compiled);
   }
 
   async runResetAll(context: common.Context): Promise<void> {

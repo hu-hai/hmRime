@@ -198,11 +198,14 @@ struct CandidatePanel {
     }
   }
 
-  /** 按设置的候选数截断，超出的靠翻页看 */
+  /**
+   * 候选列表直接照引擎返回的原样显示。
+   *
+   * 每页候选数由 librime 的 menu/page_size 决定（改设置会重新部署配置），
+   * 这里再截断会造出「显示 5 个、数字键却能选到第 6 个」的不一致，所以不截断。
+   */
   private visibleCandidates(): string[] {
-    const all: string[] = this.candidates();
-    const limit: number = Math.max(3, this.candLimit);
-    return all.length > limit ? all.slice(0, limit) : all;
+    return this.candidates();
   }
 
   private candidates(): string[] {
