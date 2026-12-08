@@ -131,6 +131,8 @@ export function initPanelState(): void {
 
 class RimeEngineImpl {
   private ready: boolean = false;
+  /** 用户设定的每页候选上限（3–9）；librime 的 page_size 由部署决定，这里只做过滤 */
+  private candidateLimit: number = 9;
   private initializing: Promise<boolean> | undefined = undefined;
   private commitSink: ((text: string) => void) | undefined = undefined;
   private resizeSink: ((vpWidth: number) => void) | undefined = undefined;
@@ -161,6 +163,11 @@ class RimeEngineImpl {
 
   isReady(): boolean {
     return this.ready;
+  }
+
+  /** 当前生效的候选数上限（6-9 条候选里只允许选前 N 个） */
+  limit(): number {
+    return this.candidateLimit;
   }
 
   /**
@@ -1094,6 +1101,7 @@ class RimeEngineImpl {
   }
   private applySavedModes(): void {
     const s: RimeSettings = currentSettings();
+    this.candidateLimit = s.candidateLimit;
     setOption('ascii_mode', s.ascii);
     this.setSimplified(s.simplified);
     setOption('ascii_punct', !s.punct);
@@ -1147,6 +1155,9 @@ class RimeEngineImpl {
   applyLiveSettings(s: RimeSettings): boolean {
     hilog.info(DOMAIN, TAG, 'applyLive dark=%{public}s skin=%{public}s limit=%{public}d ready=%{public}s',
       s.darkMode, s.skin, s.candidateLimit, String(this.ready));
+    // 候选数上限缓存：librime 的 page_size 是部署期编译的（当前 9），
+    // 用户把它调小以后只能在我们这一层过滤，键盘选择也要按这个上限判断。
+    this.candidateLimit = s.candidateLimit;
     if (!this.ready) {
       return false;
     }

@@ -284,11 +284,44 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       this.recentResult.clear();
       this.recentKeys.set(sym, now);
     }
+    if (this.limitGuard(sym)) {
+      return true;
+    }
     const consumed: boolean = this.safeKey(sym);
     this.recentResult.set(sym, consumed);
     this.syncEditor(consumed);
     this.updatePanelVisibility();
     return consumed;
+  }
+
+  /**
+   * 候选数上限（M4 缺陷修复）。
+   *
+   * librime 每页候选数由部署期编译的 `menu/page_size` 决定（当前 9），设置里改成
+   * 5 只能截断显示；键盘的数字键、上下方向键仍能选到第 6–9 个。这里在送引擎前
+   * 拦掉越界的选择，让「显示几个就只能选几个」成立。
+   */
+  private limitGuard(sym: number): boolean {
+    const limit: number = RimeEngine.limit();
+    const ctx = RimeEngine.context();
+    const total: number = ctx.candidates.length;
+    if (total <= limit) {
+      return false;
+    }
+    if (sym >= 0x31 && sym <= 0x39) {
+      if (sym - 0x31 >= limit) {
+        hilog.debug(DOMAIN, TAG, 'digit beyond limit sym=%{public}d limit=%{public}d', sym, limit);
+        return true;
+      }
+      return false;
+    }
+    if (sym === XK_DOWN && ctx.highlighted >= limit - 1) {
+      return true;
+    }
+    if (sym === XK_UP && ctx.highlighted <= 0) {
+      return true;
+    }
+    return false;
   }
 
   /**
