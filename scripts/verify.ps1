@@ -1,4 +1,4 @@
-# 冒烟校验：构建 + 产物断言（+ 可选真机检查）
+﻿# 冒烟校验：构建 + 产物断言（+ 可选真机检查）
 #
 # 用法：
 #   powershell -ExecutionPolicy Bypass -File scripts\verify.ps1

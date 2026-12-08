@@ -1,4 +1,4 @@
-# 扫描局域网内某个 IP 上开着的 hdc 端口（无线调试每次重开端口都会变）
+﻿# 扫描局域网内某个 IP 上开着的 hdc 端口（无线调试每次重开端口都会变）
 # 用法： powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\find-hdc-port.ps1 -Ip 172.28.117.52
 param(
   [string]$Ip = '172.28.117.52',
