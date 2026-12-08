@@ -1,8 +1,7 @@
 # hmRime —— 鸿蒙 PC 版 Rime 输入法移植
 
 把 [rime/librime](https://github.com/rime/librime)（C++17 输入法引擎，BSD-3-Clause）移植到 **HarmonyOS PC（设备形态 `2in1`）**，做成一个可安装、可启用的第三方输入法。
-> 当前状态：**M0 可行性验证已通过（真机跑通引擎链路）**；M1 起进入实现。引擎侧实机结果见 [docs/M0-验证报告.md](docs/M0-验证报告.md)。
-> 当前状态：**需求分析与任务拆解（评审稿）**。按约定，本阶段不写实现代码。
+> 当前状态（2026-12-08）：**M0 通过、M1 主链路可用、M2/M3 部分完成**——真机上已能打字（候选/翻页/中英文标点/中英切换/跟随光标/设置生效/四套皮肤），当前阻塞点是**多方案（全拼 + 自然码）部署**，排查与处置见 [docs/部署故障手册.md](docs/部署故障手册.md)；夜间可执行清单见 [docs/今晚任务清单.md](docs/今晚任务清单.md)。
 
 ## 一句话结论
 
@@ -26,7 +25,7 @@ InputMethodExtensionAbility（独立进程/沙箱）
 设置应用（独立 UIAbility） ⇄ data-group-id 共享目录 ⇄ 扩展
 ```
 
-- 构建：xmake `harmony` 平台产出 arm64-v8a / x86_64 静态库；失败回退 OHOS NDK + CMake 脚本。
+- 构建：DevEco 自带 CMake + Ninja + `ohos.toolchain.cmake` 交叉编译依赖与 librime（Windows 宿主即可，脚本 `scripts/build-rime-deps.ps1`）；xmake `harmony` 路线已验证可编但包管理在本机不可用，仅作后备。
 - 首要风险验证（M0）：物理键盘事件、候选窗定位、`setPreviewText` 支持矩阵、librime 交叉编译。
 
 ## 规模

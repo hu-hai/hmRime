@@ -996,7 +996,7 @@ class RimeEngineImpl {
     for (let i = 0; i < ctx.candidates.length; i++) {
       texts.push(ctx.candidates[i].text);
     }
-    hilog.info(DOMAIN, TAG, 'publish preedit="%{public}s" cands=%{public}d', ctx.preedit, texts.length);
+    hilog.debug(DOMAIN, TAG, 'publish preedit="%{public}s" cands=%{public}d', ctx.preedit, texts.length);
     panelStorage.setOrCreate<string>(KEY_PREEDIT, ctx.preedit);
     panelStorage.setOrCreate<string>(KEY_CANDIDATES, JSON.stringify(texts));
     panelStorage.setOrCreate<number>(KEY_HIGHLIGHTED, ctx.highlighted);

@@ -177,7 +177,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
         // 只按了 Shift、期间没按别的键 → 切换中英
         if (this.shiftDownAt > 0 && !this.otherKeyDuringShift) {
           const ascii: boolean = RimeEngine.toggleAscii();
-          hilog.info(DOMAIN, TAG, 'shift tapped, ascii_mode=%{public}s', String(ascii));
+          hilog.debug(DOMAIN, TAG, 'shift tapped, ascii_mode=%{public}s', String(ascii));
         }
         this.shiftDownAt = 0;
         return false;
@@ -202,7 +202,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   // ---------------------------------------------------------------- 按键
 
   private handleKeyEvent(event: InputKeyEvent): boolean {
-    hilog.info(DOMAIN, TAG, 'ev action=%{public}d uni=%{public}d code=%{public}d ctrl=%{public}s alt=%{public}s',
+    hilog.debug(DOMAIN, TAG, 'ev action=%{public}d uni=%{public}d code=%{public}d ctrl=%{public}s alt=%{public}s',
       event.action, event.unicodeChar, event.key.code, String(event.ctrlKey), String(event.altKey));
     // 按下与抬起各来一次，只处理按下，否则字符会重复、退格会删两次
     if (event.action !== Action.DOWN) {
@@ -258,7 +258,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       // 两条通道送来的同一个键：沿用上次的结果，不能一律返回 true，
       // 否则 退格/方向键 会被吞掉，应用那边收不到、删不掉字。
       const prev: boolean = this.recentResult.get(sym) ?? false;
-      hilog.info(DOMAIN, TAG, 'skip dup sym=%{public}d prev=%{public}s', sym, String(prev));
+      hilog.debug(DOMAIN, TAG, 'skip dup sym=%{public}d prev=%{public}s', sym, String(prev));
       return prev;
     }
     this.recentKeys.set(sym, now);
@@ -368,7 +368,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       await this.deletePreeditAsync(client);
       try {
         client.insertTextSync(text);
-        hilog.info(DOMAIN, TAG, 'insertText len=%{public}d', text.length);
+        hilog.debug(DOMAIN, TAG, 'insertText len=%{public}d', text.length);
         this.updatePanelVisibility();
       } catch (e) {
         hilog.error(DOMAIN, TAG, 'insertText failed: %{public}s', (e as Error).message);
@@ -389,7 +389,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     this.preeditLen = 0;
     try {
       const ok: boolean = await client.deleteBackward(n);
-      hilog.info(DOMAIN, TAG, 'deleteBackward n=%{public}d ok=%{public}s', n, String(ok));
+      hilog.debug(DOMAIN, TAG, 'deleteBackward n=%{public}d ok=%{public}s', n, String(ok));
       if (!ok) {
         this.inlinePreedit = false;
         hilog.warn(DOMAIN, TAG, '编辑框不支持 deleteBackward，组合态改在面板显示');
@@ -413,7 +413,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     }
     const ctx = RimeEngine.context();
     if (consumed) {
-      hilog.info(DOMAIN, TAG, 'preedit="%{public}s" cands=%{public}d', ctx.preedit, ctx.candidates.length);
+      hilog.debug(DOMAIN, TAG, 'preedit="%{public}s" cands=%{public}d', ctx.preedit, ctx.candidates.length);
     }
     if (!this.inlinePreedit) {
       return;
