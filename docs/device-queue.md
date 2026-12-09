@@ -16,3 +16,16 @@
 - 结论: <一句话>
 - 日志: <≤10 行关键片段>
 ```
+
+### 2026-12-09 16:35 — device（自检）: 就绪检查与 30s 基线
+- 命令: `hdc list targets`；`bm dump -n org.hmrime.ime`；`ime -l`；`hilog -x | grep -i hmrime`；`hilog -e org.hmrime.ime`（30s，含 `aa force-stop`）
+- 结论: 设备可用；包 0.1.0（updateTime 16:17:05）与本地产物 16:16:36 同一构建，无需重装；IME=FULL_EXPERIENCE_MODE；但当前构建在 hilog 里**没有任何 HmRime 应用日志**（全 12 天缓冲 0 行），基线只能靠 `files/lua-probe.txt`。
+- 日志:
+```
+bundle: org.hmrime.ime, status: FULL_EXPERIENCE_MODE
+versionName: "0.1.0"  updateTime: 2026-12-09 16:17:05  enabled: true
+files/lua-probe.txt -> translator=1 filter=1 engine=0   (mtime 16:21)
+hilog -x | grep -c 'HmRime' = 0     （仅系统侧 org.hmrime.ime 行）
+```
+- 详细: docs/device-check.md
+- 备注: 16:35 起按 lead 要求暂停设备操作，等新包装好后的队列请求。

@@ -104,6 +104,8 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   private appliedSettingsVersion: number = -1;
   // 维护请求序号：设置窗口只递增，真正的动作在扩展进程里做
   private lastDeploySeq: number = -1;
+  /** 上次看到的部署戳（.deployed 的 mtime+size），用于发现"别处重建过 build" */
+  private lastDeployedStamp: string = '';
   private lastResetSeq: number = -1;
   private lastClearSeq: number = -1;
   private maintenanceBusy: boolean = false;
@@ -171,6 +173,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
         // 引擎里会残留上一段 preedit，面板就会"自己又冒出来"。
         // 这里主动清会话，保证新焦点是干净状态。
         RimeEngine.clear();
+        this.reloadIfRebuilt();
         this.refreshEditorPrivacy(textClient);
         this.refreshEditorAscii(textClient);
         hilog.info(DOMAIN, TAG, 'inputStart private=%{public}s asciiField=%{public}s',
@@ -192,6 +195,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
             if (!ok) {
               hilog.error(DOMAIN, TAG, 'engine unavailable: %{public}s', RimeEngine.errorMessage());
             }
+            this.lastDeployedStamp = this.deployedStamp();
             RimeEngine.publish();
           })
           .catch((err: Error) => {
@@ -446,6 +450,37 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       });
   }
 
+  /** 部署戳：<filesDir>/rime-user/.deployed 的 mtime+size，变了说明 build 被重建过 */
+  private deployedStamp(): string {
+    try {
+      const p: string = `${this.context.filesDir}/rime-user/.deployed`;
+      const st = fs.statSync(p);
+      return `${st.mtime}:${st.size}`;
+    } catch (e) {
+      return 'none';
+    }
+  }
+
+  /**
+   * 设置窗口有它自己的引擎实例，它点「重新部署」重建的是同一份 build；
+   * 本进程的会话还挂在旧 build 上，于是表现为「重新部署不生效、要切一次输入法」。
+   * 这里在每次获得焦点时比对部署戳，变了就重建本进程的引擎。
+   */
+  private reloadIfRebuilt(): void {
+    const now: string = this.deployedStamp();
+    if (this.lastDeployedStamp.length === 0) {
+      this.lastDeployedStamp = now;
+      return;
+    }
+    if (now === this.lastDeployedStamp) {
+      return;
+    }
+    hilog.info(DOMAIN, TAG, 'build changed %{public}s -> %{public}s, reload engine',
+      this.lastDeployedStamp, now);
+    this.lastDeployedStamp = now;
+    panelStorage.setOrCreate(KEY_STATUS, '输入法重新加载中…');
+    RimeEngine.retry(this.context);
+  }
   /** 引擎调用边界：异常时降级为透传，并触发带退避的重建（M4-T4.3） */
   private safeKey(sym: number): boolean {
     try {

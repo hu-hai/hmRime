@@ -23,12 +23,28 @@ export interface ImportReport {
   schemas: SchemaEntry[];
   /** 缺依赖：形如 "xxx.schema.yaml 缺 luna_pinyin.dict.yaml" */
   missing: string[];
+  /** 本次写进 rime-user/lua 的脚本（相对 lua/ 的路径） */
+  lua: string[];
   /** 给用户看的一句话结论 */
   message: string;
 }
 
 export function sharedDir(context: common.Context): string {
   return `${context.filesDir}/rime-shared`;
+}
+
+/**
+ * 用户 lua 目录：`<filesDir>/rime-user/lua`（= librime 的 userDataDir/lua）。
+ *
+ * 为什么是 user 目录而不是 rime-shared：librime-lua 初始化时把 package.path 拼成
+ *   <userDataDir>/lua/?.lua; <userDataDir>/lua/?/init.lua; <sharedDataDir>/lua/?.lua; ...
+ * （third_party/src/librime-lua-master/src/modules.cc:56-63）
+ * user 在前，所以用户导入的同名脚本会盖掉 rawfile 铺进 rime-shared/lua 的内置脚本，
+ * 内置脚本也不会被我们的导入逻辑污染（清数据/redeploy 不受影响）。
+ * 注意：这里的路径必须和 EngineData.prepareUserData() 的 `<filesDir>/rime-user` 保持一致。
+ */
+export function userLuaDir(context: common.Context): string {
+  return `${context.filesDir}/rime-user/lua`;
 }
 
 function readText(path: string): string {
@@ -152,12 +168,55 @@ function listRecursive(dir: string, out: string[], prefix: string): void {
 }
 
 /**
+ * 严格校验包内 lua 脚本的相对路径，返回可安全落盘的名字；不合法返回空串。
+ *
+ * zip 是外部输入，压缩包里的条目名不能直接拼进目标路径（zip-slip：`../`、绝对路径、盘符）。
+ * 只收：
+ *   - 相对路径（不以 / 开头、不带盘符、没有空段 / `.` / `..`、不含 NUL 与 `:`）
+ *   - 文件名以 .lua 结尾（大小写不敏感）
+ * 子目录保留原样：lua/sub/mod.lua 可以通过 require("sub.mod") 命中（Lua 会把模块名里的 . 换成目录分隔符）。
+ */
+function safeLuaRel(rel: string): string {
+  const p: string = rel.replace(/\\/g, '/');
+  if (p.length === 0 || p.length > 512) {
+    return '';
+  }
+  if (p.startsWith('/') || new RegExp('^[A-Za-z]:').test(p)) {
+    return '';
+  }
+  const segs: string[] = p.split('/');
+  for (const s of segs) {
+    if (s.length === 0 || s === '.' || s === '..') {
+      return '';
+    }
+    if (s.indexOf(':') >= 0 || s.indexOf('\u0000') >= 0) {
+      return '';
+    }
+  }
+  const last: string = segs[segs.length - 1];
+  if (!last.toLowerCase().endsWith('.lua')) {
+    return '';
+  }
+  return segs.join('/');
+}
+
+/** extractZip 的产物：落到 rime-shared 的文件 + 落到 rime-user/lua 的脚本 */
+interface ExtractResult {
+  files: string[];
+  lua: string[];
+}
+
+/**
  * 解压官方方案包。
  *
  * 官方/社区方案包通常是一层目录包着所有文件，这里把"唯一顶层目录"剥掉，
  * 否则 rime 在 rime-shared 根下找不到 *.schema.yaml。
+ *
+ * 包内的 `lua/*.lua` 不铺到 rime-shared，而是单独写进 rime-user/lua（用户目录优先，
+ * 见 userLuaDir 的注释）。已经存在的同名脚本会被覆盖成包内版本，但**不删**用户目录里
+ * 包内没有的脚本——用户自己放/别的方案带的脚本不能因为导入一次包就消失。
  */
-async function extractZip(context: common.Context, uri: string): Promise<string[]> {
+async function extractZip(context: common.Context, uri: string): Promise<ExtractResult> {
   const tmpZip = `${context.filesDir}/import.zip`;
   const tmpDir = `${context.filesDir}/import-unzip`;
   copyUri(uri, tmpZip);
@@ -179,9 +238,14 @@ async function extractZip(context: common.Context, uri: string): Promise<string[
   }
   const topList: string[] = Array.from(tops);
   const strip: string = (tops.size === 1 && !tops.has('')) ? `${topList[0]}/` : '';
+  // 极端情况：包顶层只有一个 lua/ 目录（纯脚本包）。剥掉顶层后所有条目都是脚本，
+  // 不能因为 strip 把 lua/ 前缀吃掉就把 .lua 铺到 rime-shared 根下。
+  const stripIsLua: boolean = strip.toLowerCase() === 'lua/';
 
   const target = sharedDir(context);
-  const written: string[] = [];
+  const luaTarget = userLuaDir(context);
+  const files: string[] = [];
+  const luaFiles: string[] = [];
   for (const r of rels) {
     if (!r.startsWith(strip)) {
       continue;
@@ -190,15 +254,35 @@ async function extractZip(context: common.Context, uri: string): Promise<string[
     if (rel.length === 0) {
       continue;
     }
+    // 包内 lua/ 目录：写到用户 lua 目录，不再进 rime-shared
+    if (stripIsLua || rel.toLowerCase().startsWith('lua/')) {
+      const childRel: string = stripIsLua ? rel : rel.substring('lua/'.length);
+      const luaRel: string = safeLuaRel(childRel);
+      if (luaRel.length === 0) {
+        hilog.warn(DOMAIN, TAG, 'skip unsafe lua entry: %{public}s', rel);
+        continue;
+      }
+      const luaDest = `${luaTarget}/${luaRel}`;
+      const luaParent = luaDest.substring(0, luaDest.lastIndexOf('/'));
+      if (!exists(luaParent)) {
+        fs.mkdirSync(luaParent, true);
+      }
+      copyUri(`${tmpDir}/${r}`, luaDest);
+      luaFiles.push(luaRel);
+      continue;
+    }
     const dest = `${target}/${rel}`;
     const parent = dest.substring(0, dest.lastIndexOf('/'));
     if (!exists(parent)) {
       fs.mkdirSync(parent, true);
     }
     copyUri(`${tmpDir}/${r}`, dest);
-    written.push(rel);
+    files.push(rel);
   }
-  return written;
+  if (luaFiles.length > 0) {
+    hilog.info(DOMAIN, TAG, 'imported %{public}d lua script(s) into user dir', luaFiles.length);
+  }
+  return { files: files, lua: luaFiles } as ExtractResult;
 }
 
 /** 校验方案依赖：dictionary 指向的码表、opencc 配置是否都在 */
@@ -361,7 +445,7 @@ export function requestRedeploy(context: common.Context): void {
  */
 export async function importSchemeFiles(context: common.Context, uris: string[]): Promise<ImportReport> {
   const report: ImportReport = {
-    ok: false, imported: [], schemas: [], missing: [], message: ''
+    ok: false, imported: [], schemas: [], missing: [], lua: [], message: ''
   } as ImportReport;
   if (uris.length === 0) {
     report.message = '没有选择文件';
@@ -371,17 +455,26 @@ export async function importSchemeFiles(context: common.Context, uris: string[])
   if (!exists(dir)) {
     fs.mkdirSync(dir, true);
   }
-  let extractedOk: number = 0;
+  // 真正落进 rime-shared 的相对名（zip 解出来的每个文件都记下来，后面据此判断方案/要不要部署）
+  const written: string[] = [];
   for (const uri of uris) {
     const name: string = uri.substring(uri.lastIndexOf('/') + 1);
     try {
       if (name.toLowerCase().endsWith('.zip')) {
-        const written: string[] = await extractZip(context, uri);
-        report.imported.push(`${name}（解压 ${written.length} 个文件）`);
-        extractedOk++;
+        const res: ExtractResult = await extractZip(context, uri);
+        report.imported.push(`${name}（解压 ${res.files.length + res.lua.length} 个文件）`);
+        for (const f of res.files) {
+          written.push(f);
+        }
+        for (const l of res.lua) {
+          if (report.lua.indexOf(l) < 0) {
+            report.lua.push(l);
+          }
+        }
       } else {
         copyUri(uri, `${dir}/${name}`);
         report.imported.push(name);
+        written.push(name);
       }
     } catch (e) {
       hilog.error(DOMAIN, TAG, 'import %{public}s failed: %{public}s', name, (e as Error).message);
@@ -390,9 +483,14 @@ export async function importSchemeFiles(context: common.Context, uris: string[])
   }
 
   // 只有本次涉及的方案才校验：用户导入 dict 时也要能看到"还缺哪个"
+  // 只认 rime-shared 根目录下的 *.schema.yaml —— librime 不会去子目录里找方案，
+  // 所以 zip 里嵌套的 xxx.schema.yaml 也不算进 schema_list。
   const ids: string[] = [];
-  for (const n of report.imported) {
-    const base: string = n.endsWith('.schema.yaml') ? n.substring(0, n.length - '.schema.yaml'.length) : '';
+  for (const n of written) {
+    if (n.indexOf('/') >= 0 || !n.endsWith('.schema.yaml')) {
+      continue;
+    }
+    const base: string = n.substring(0, n.length - '.schema.yaml'.length);
     if (base.length > 0 && ids.indexOf(base) < 0) {
       ids.push(base);
     }
@@ -408,16 +506,41 @@ export async function importSchemeFiles(context: common.Context, uris: string[])
     report.message = '没有文件导入成功';
     return report;
   }
-  requestRedeploy(context);
+  /*
+   * 导入后要不要重新部署？
+   *
+   * 判断依据是「这个文件参不参与 build/ 的编译」：
+   *  - lua/*.lua 不参与。方案里的 `lua_translator@*name` / `lua_filter@*name` 只是组件名，
+   *    librime-lua 在组件实例化时按 package.path 去 require（modules.cc:56-66），
+   *    而 package.path 在 lua 初始化时就已经同时包含 <userDataDir>/lua 与 <sharedDataDir>/lua，
+   *    指向的是目录而不是具体文件，所以新写的脚本下次 require 就能被找到，不需要重建码表。
+   *  - .schema.yaml / .dict.yaml / .custom.yaml / opencc/* 要参与编译：部署才会把
+   *    「方案 + patch」合并编译进 rime-user/build/*.schema.yaml 和 table/prism，
+   *    不部署的话方案列表变了、候选还是旧的 —— 必须部署。
+   *
+   * 因此：本次只要往 rime-shared 写了任何文件（written 非空）就 requestRedeploy；
+   * 纯 lua 包不部署，省掉一次两分钟的重建。
+   * 已知限制（不在本次范围）：同名 lua 模块若已被当前扩展进程 require 过，会被
+   * package.loaded 缓存，重新部署也不会重新加载脚本，需要重启扩展进程才换成新版本。
+   */
+  const needDeploy: boolean = written.length > 0;
+  if (needDeploy) {
+    requestRedeploy(context);
+  }
   report.ok = report.missing.length === 0;
   const names: string[] = report.schemas.map((s: SchemaEntry) => s.label);
+  const luaNote: string = report.lua.length > 0 ? `，lua 脚本 ${report.lua.length} 个` : '';
   if (report.missing.length > 0) {
-    report.message = `已导入 ${report.imported.length} 个文件，但有 ${report.missing.length} 处依赖缺失，部署会失败；补齐后再点「重新部署」。`;
+    report.message = `已导入 ${report.imported.length} 个文件${luaNote}，但有 ${report.missing.length} 处依赖缺失，` +
+      '部署会失败；补齐后再点「重新部署」。';
+  } else if (!needDeploy) {
+    report.message = `已导入 lua 脚本 ${report.lua.length} 个（不重建码表，无需部署）。` +
+      '若脚本与已加载的模块同名，重启输入法后生效。';
   } else {
-    report.message = `已导入 ${report.imported.length} 个文件，已触发部署。当前方案：${names.join('、')}；` +
+    report.message = `已导入 ${report.imported.length} 个文件${luaNote}，已触发部署。当前方案：${names.join('、')}；` +
       '在设置页「输入方案」里选择后即可使用。';
   }
-  if (extractedOk === 0 && ids.length === 0) {
+  if (needDeploy && ids.length === 0) {
     report.message = report.message + '（本次没有 .schema.yaml，只更新了码表/配置）';
   }
   return report;

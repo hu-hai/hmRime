@@ -76,7 +76,7 @@ function rimeFiles(context: common.Context): string[] {
 }
 
 /** 数据版本；方案数据更新后 +1 可触发重新铺盘 */
-const DATA_VERSION = '35';
+const DATA_VERSION = '36';
 
 
 /** 递归删除目录/文件（fileIo 的 rmdirSync 只删空目录，旧实现删不掉，导致旧数据一直残留） */

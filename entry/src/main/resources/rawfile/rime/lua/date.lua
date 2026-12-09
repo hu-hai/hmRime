@@ -17,8 +17,6 @@ translator 的输出是若干候选项。
 --]]
 
 local function translator(input, seg)
-   -- 探针：无论输入什么，都先吐一个候选，用来确认 lua translator 真的被调用了
-   yield(Candidate("lua", seg.start, seg._end, "LUA[" .. input .. "]", "probe"))
    -- 如果输入串为 `date` 则翻译
    if (input == "date") then
       --[[ 用 `yield` 产生一个候选项
