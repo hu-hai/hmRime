@@ -858,9 +858,10 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
         s.candidateLimit, String(ok));
       RimeEngine.applyPageSize(this.context, s.candidateLimit).then(() => {
         RimeEngine.publish();
-        if (this.client !== undefined) {
-          this.showPanel();
-        }
+        // 部署/重置完成不等于「用户正在输入」：这里如果直接 showPanel，
+        // 就会弹出一个只有占位文字（鸿蒙 Rime · 就绪）的空面板。
+        // 交回统一可见性判断：有组合/候选才显示。
+        this.updatePanelVisibility();
       });
       // 部署是异步的：等它真正写完再对一次账，否则会读到上一轮的编译产物
       setTimeout(() => {
