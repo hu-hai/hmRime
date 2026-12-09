@@ -1,0 +1,65 @@
+# 子代理协作约定（ownership / 锁 / 交接口径）
+
+> 目的：并行推进时不互相踩。开工前先读本文件，确认自己只能改哪些路径。
+
+## 1. 目录所有权（写权限）
+
+| 代理 | 可写路径 | 不可写 |
+| --- | --- | --- |
+| **engine-data** | `entry/src/main/cpp/**`、`entry/src/main/ets/common/{RimeEngine,EngineData,Settings,Phrases,SchemeImport,Skin}.ets`、`entry/src/main/resources/rawfile/rime/**`、`tools/*.ps1`、`third_party/**` | `inputmethod/pages/**`、`pages/**`、`entryability/**`、`docs/**`（除自己的报告） |
+| **ui** | `entry/src/main/ets/inputmethod/pages/**`、`entry/src/main/ets/pages/**`、`entry/src/main/ets/common/Panel*.ets`、`entry/src/main/resources/base/profile/pages.json` | `cpp/**`、`common/RimeEngine.ets`、`rawfile/rime/**` |
+| **device** | 不写源码；只写 `docs/device-queue.md`、`.tmp/**` | 全部源码 |
+| **reviewer（临时 fork）** | 只读 | 全部 |
+
+交叉需求走“请求”而不是改别人文件：需要对方改，就在自己的报告里写清「文件:行 + 期望行为」，由 lead 派给 owner。
+
+## 2. 全局单点（只有 owner 能改）
+
+- `entry/src/main/resources/rawfile/rime/MANIFEST.json` 的 `dataVersion`
+- `entry/src/main/ets/common/EngineData.ets` 的 `DATA_VERSION`
+
+**规则：两者必须同时推进，只有 engine-data 能改。** ui 若要“改完要重新部署”，向 engine-data 提需求。
+
+## 3. 构建锁（同一时刻只跑一个构建）
+
+`entry/build` 是共享目录，并发构建会互相覆盖产物。所有构建统一走：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build-serialized.ps1
+```
+
+它用 `.tmp/build.lock` 做互斥（拿不到锁就等，最多等 15 分钟），内部再调 `scripts\build-hap.ps1`。
+**不要直接调 `build-hap.ps1`**，除非你确认没有别人在构建。
+
+## 4. 设备队列（device 独占）
+
+- 只有 `device` 代理可以执行 `hdc`。
+- 需要装包/抓日志/操作设备，写到 `docs/device-queue.md` 的「待办」区，格式：
+
+```
+- [ ] 请求方: engine-data | 要什么: 装新包并确认 lua 导入生效 | 产物: entry/build/.../entry-default-signed.hap | 期望日志: HmRime/Ext 里出现 lua import
+```
+
+- `device` 按顺序执行，把结论写回「结果」区，并附日志片段（`Get-Content -Encoding UTF8`）。
+
+## 5. 设备事实（当前）
+
+- 目标：`172.28.117.52:37579`
+- hdc：`D:\Program Files\Huawei\DevEco Studio\sdk\default\openharmony\toolchains\hdc.exe`
+- 包名：`org.hmrime.ime`；扩展进程：`org.hmrime.ime:inputMethod`
+- 启用：`hdc -t <dev> shell ime -e org.hmrime.ime -f`
+- 安装：`hdc -t <dev> install -r <hap>`
+- 设备侧抓日志：`hdc shell 'nohup sh -c "hilog | grep HmRime > /data/local/tmp/hm.log" &'`，取回用 `hdc file recv`，用完 `pkill -f "grep HmRime"`。
+- 读日志必须 `Get-Content -Encoding UTF8`（默认 GBK 会乱码）。
+- 扩展的 `filesDir` 与 app 共享（`/data/storage/el2/base/haps/entry/files` 映射），hdc 只能从 `/data/app/el2/100/base/org.hmrime.ime/...` 读。
+
+## 6. 交接口径（每人回报格式）
+
+```
+结论: <一句话>
+改动: <文件:行 列表，或「无」>
+验证: <跑了什么命令、看到什么>
+风险/待办: <交给谁>
+```
+
+不要贴长篇日志，只贴关键行（≤10 行）。
