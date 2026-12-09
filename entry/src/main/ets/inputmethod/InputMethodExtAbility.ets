@@ -209,6 +209,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     ime.on('inputStop', () => {
       hilog.info(DOMAIN, TAG, 'inputStop');
       RimeEngine.clear();
+      RimeEngine.clearPanelStorage();
       this.preeditLen = 0;
       this.client = undefined;
       this.forceHidePanel();
@@ -1012,6 +1013,8 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   /** 不看内部标志，无条件把候选窗隐藏 */
   private forceHidePanel(): void {
     this.panelVisible = false;
+    // 先清内容再藏窗口：平台若在这个间隙把窗口亮起来，看到的是空态（透明）
+    RimeEngine.clearPanelStorage();
     const panel = this.panel;
     if (panel === undefined) {
       return;

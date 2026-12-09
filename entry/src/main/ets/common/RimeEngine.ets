@@ -1446,6 +1446,25 @@ class RimeEngineImpl {
     }
   }
 
+  /**
+   * 把面板 storage 清空（组合态结束/会话结束时调）。
+   *
+   * 平台会在切窗口、重新聚焦输入框时把已存在的候选窗再"亮"一次；
+   * 如果 storage 里还留着上一次的拼音/候选，就会闪出一块旧内容。
+   * 空内容 + 面板空态透明，才能保证亮起来也看不见东西。
+   */
+  clearPanelStorage(): void {
+    panelStorage.setOrCreate<string>(KEY_PREEDIT, '');
+    panelStorage.setOrCreate<string>(KEY_CANDIDATES, '[]');
+    panelStorage.setOrCreate<string>(KEY_COMMENTS, '[]');
+    panelStorage.setOrCreate<string>(KEY_STATUS, '');
+    panelStorage.setOrCreate<string>(KEY_ERROR, '');
+    panelStorage.setOrCreate<number>(KEY_HIGHLIGHTED, 0);
+    panelStorage.setOrCreate<number>(KEY_CURSOR, 0);
+    panelStorage.setOrCreate<number>(KEY_PAGE, 0);
+    panelStorage.setOrCreate<boolean>(KEY_LAST_PAGE, true);
+  }
+
   publish(): void {
     const ctx: RimeContext = this.context();
     if (this.firstCandidateAt === 0 && (ctx.preedit.length > 0 || ctx.candidates.length > 0)) {
