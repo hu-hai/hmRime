@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 输入法扩展：把物理键盘事件转给 librime，并把结果写回宿主编辑框。
  *
  * 按键约定（真机 API 24 实测）：
@@ -20,7 +20,7 @@ import { readRequest, writeResult, exportDir, UserDictRequest, UserDictResult } 
 import { userDictExportTo, userDictImportFrom, userDictBackupNow, pushStatus } from '../common/RimeEngine';
 import { loadSettings, persistSettings, subscribeSettings, settingsVersion, RimeSettings, requestSettings, publishSnapshot, subscribeSettingsRequest } from '../common/Settings';
 import {
-  RimeEngine, initPanelState, panelStorage,
+  RimeEngine, initPanelState, panelStorage, KEY_STATUS,
   XK_BACKSPACE, XK_RETURN, XK_ESCAPE, XK_LEFT, XK_UP, XK_RIGHT, XK_DOWN, XK_PRIOR, XK_NEXT
 } from '../common/RimeEngine';
 
@@ -170,6 +170,9 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
         this.refreshEditorAscii(textClient);
         hilog.info(DOMAIN, TAG, 'inputStart private=%{public}s asciiField=%{public}s',
           String(this.privateMode), String(this.asciiField));
+        // 设置必须在建会话前读：候选数/注释/皮肤都在 init 时被用掉，
+        // 先 init 后读会先按默认值（9 条）渲染一帧。
+        loadSettings(this.context);
         RimeEngine.reconcilePageSize(this.context, prepareUserData(this.context));
         if (STATUS_BAR_PANEL_ENABLED) {
           // 状态栏面板只能在会话内显示（脱离会话 show() 报 12800003），所以在 inputStart 创建
@@ -196,6 +199,8 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
         // 等第一次按键产生 preedit/候选时由 updatePanelVisibility() 拉起。
         // 用 force 版本：切窗时 panelVisible 标志可能是失真的（上一会话未收到 inputStop）。
         this.forceHidePanel();
+        // 切窗/重新聚焦时，上一会话留下的「部署完成」「部署中」会挂在空候选框里，先清空。
+        panelStorage.setOrCreate(KEY_STATUS, '');
       });
 
     ime.on('inputStop', () => {
@@ -992,10 +997,15 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   private updatePanelVisibility(): void {
     const ctx = RimeEngine.context();
     const composing: boolean = ctx.preedit.length > 0 || ctx.candidates.length > 0;
-    if (composing && !this.panelVisible) {
+    if (!composing) {
+      // 空面板（只剩状态文字）在切窗后很像「输入法卡住」，一律收起。
+      if (this.panelVisible) {
+        this.hidePanel();
+      }
+      return;
+    }
+    if (!this.panelVisible) {
       this.showPanel();
-    } else if (!composing && this.panelVisible) {
-      this.hidePanel();
     }
   }
 

@@ -430,6 +430,10 @@ class RimeEngineImpl {
       return false;
     }
     panelStorage.setOrCreate(KEY_STATUS, '部署完成');
+    // 状态文字只做一次性提示，8 秒后自动消失，避免残留在空候选框里。
+    setTimeout(() => {
+      panelStorage.setOrCreate(KEY_STATUS, '');
+    }, 8000);
     try {
       const file = fs.openSync(userDir + '/.deployed',
         fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
