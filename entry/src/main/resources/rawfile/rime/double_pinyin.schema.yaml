@@ -145,7 +145,8 @@ recognizer:
 
 # 自定义短语：词典在工作目录的 custom_phrase.txt（设置页可编辑）
 custom_phrase:
-  dictionary: custom_phrase
+  # 官方写法：dictionary 留空，短语全部来自 user_dict（工作目录的 custom_phrase.txt）
+  dictionary: ""
   user_dict: custom_phrase
   db_class: stabledb
   enable_completion: false
