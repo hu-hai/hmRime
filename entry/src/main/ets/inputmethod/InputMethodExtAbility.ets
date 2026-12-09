@@ -18,7 +18,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { prepareUserData } from '../common/EngineData';
 import { readRequest, writeResult, exportDir, UserDictRequest, UserDictResult } from '../common/UserDict';
 import { userDictExportTo, userDictImportFrom, userDictBackupNow, pushStatus } from '../common/RimeEngine';
-import { loadSettings, persistSettings, subscribeSettings, settingsVersion, RimeSettings } from '../common/Settings';
+import { loadSettings, persistSettings, subscribeSettings, settingsVersion, RimeSettings, requestSettings } from '../common/Settings';
 import {
   RimeEngine, initPanelState, panelStorage,
   XK_BACKSPACE, XK_RETURN, XK_ESCAPE, XK_LEFT, XK_UP, XK_RIGHT, XK_DOWN, XK_PRIOR, XK_NEXT
@@ -770,6 +770,9 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     }
     // 不再轮询：跨进程各有一份沙箱文件，轮询会把设置窗口刚推送的值覆盖回旧值
     loadSettings(this.context);
+    // 本进程的沙箱里可能还没有设置文件（首次加载/重装），主动向应用进程要一份，
+    // 拿到后走 subscribeSettings 的既有路径落盘并打到引擎上。
+    requestSettings();
   }
 
   private stopSettingsPolling(): void {

@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 用户设置（候选数 / 字号 / 深浅色 / 注释）。
  *
  * 存储：settings.json，放在应用共享的 filesDir 下。
@@ -21,6 +21,8 @@ const TAG = 'HmRime/Settings';
 const FILE_NAME = 'hmrime.custom.yaml';
 
 export const SETTINGS_EVENT = 'org.hmrime.settings.changed';
+// 扩展进程首次启动时自己的沙箱里没有设置文件，这份靠「问应用进程要」补上
+export const SETTINGS_REQUEST = 'org.hmrime.settings.request';
 
 export const DARK_AUTO = 'auto';
 export const DARK_LIGHT = 'light';
@@ -408,5 +410,41 @@ export function subscribeSettings(onApply: (next: RimeSettings) => void): void {
       });
   } catch (e) {
     hilog.error(DOMAIN, TAG, 'subscribe threw: %{public}s', String(e));
+  }
+}
+
+/** 扩展侧：向应用进程要一份当前设置（应用侧用 subscribeSettingsRequest 应答） */
+export function requestSettings(): void {
+  try {
+    const data: commonEventManager.CommonEventPublishData = { parameters: { 'hmrimeAsk': '1' } };
+    commonEventManager.publish(SETTINGS_REQUEST, data, (err: Error) => {
+      if (err) {
+        hilog.warn(DOMAIN, TAG, 'request settings failed: %{public}s', JSON.stringify(err));
+      }
+    });
+  } catch (e) {
+    hilog.warn(DOMAIN, TAG, 'request settings threw: %{public}s', String(e));
+  }
+}
+
+/** 应用侧：收到扩展的请求就回一份当前设置 */
+export function subscribeSettingsRequest(onRequest: () => void): void {
+  try {
+    commonEventManager.createSubscriber({ events: [SETTINGS_REQUEST] },
+      (err: Error, subscriber: commonEventManager.CommonEventSubscriber) => {
+        if (err) {
+          hilog.error(DOMAIN, TAG, 'createSubscriber(request) failed: %{public}s', JSON.stringify(err));
+          return;
+        }
+        commonEventManager.subscribe(subscriber, (e: Error) => {
+          if (e) {
+            return;
+          }
+          hilog.info(DOMAIN, TAG, 'settings requested by extension');
+          onRequest();
+        });
+      });
+  } catch (e) {
+    hilog.error(DOMAIN, TAG, 'subscribeSettingsRequest threw: %{public}s', String(e));
   }
 }

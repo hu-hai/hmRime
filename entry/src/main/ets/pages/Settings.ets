@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 独立设置窗口（普通 UIAbility 窗口，不依附输入框/宿主应用）。
  *
  * 注意：这里刻意不使用「带参数的 @Builder」来渲染可交互控件。
@@ -9,7 +9,8 @@
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
-  loadSettings, saveSettings, resetSettings, RimeSettings, LAYOUT_HORIZONTAL, LAYOUT_VERTICAL } from '../common/Settings';
+  loadSettings, saveSettings, resetSettings, currentSettings, publishSettings, subscribeSettingsRequest,
+  RimeSettings, LAYOUT_HORIZONTAL, LAYOUT_VERTICAL } from '../common/Settings';
 import { RimeEngine, SCHEMAS, ENABLED_SCHEMAS, SchemaInfo } from '../common/RimeEngine';
 import { allSkins, Skin, loadSkinId, saveSkinId, loadCustomSkins } from '../common/Skin';
 import { loadPhrases, savePhrases, countPhrases } from '../common/Phrases';
@@ -48,6 +49,9 @@ struct Settings {
   @State userDictHint: string = '';
 
   aboutToAppear(): void {
+    subscribeSettingsRequest(() => {
+      publishSettings(currentSettings());
+    });
     this.reload();
   }
 
