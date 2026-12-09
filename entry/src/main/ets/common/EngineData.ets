@@ -76,7 +76,7 @@ function rimeFiles(context: common.Context): string[] {
 }
 
 /** 数据版本；方案数据更新后 +1 可触发重新铺盘 */
-const DATA_VERSION = '27';
+const DATA_VERSION = '28';
 
 function ensureDir(path: string): void {
   try {
@@ -99,10 +99,9 @@ function ensureDir(path: string): void {
  * （表现就是"只有拼音没有候选"）。带官方 rime-cli 编好的索引，首次使用只做一次文件拷贝。
  */
 export const PREBUILD_FILES: string[] = [
-  'luna_pinyin.table.bin',
-  'luna_pinyin.prism.bin',
-  'luna_pinyin.reverse.bin',
-  'double_pinyin.prism.bin',
+  // 2026-12-09：luna/double_pinyin 的表撤掉预编译。旧 .bin 是「词典在场、essay 词表不在场」
+  // 时编出来的，预设词表没进表 → 打什么都是单字（"词库覆盖弱"的真因）。
+  // 由首次部署在设备上重建（建表时 essay.txt 已在 shared 目录），只保留笔画这种冷门表的预编译。
   'stroke.table.bin',
   'stroke.prism.bin',
   'stroke.reverse.bin'
