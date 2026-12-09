@@ -14,15 +14,15 @@
     },
     {
       "name": "subtype_pinyin_label",
-      "value": "全拼"
+      "value": "朙月拼音"
     },
     {
       "name": "subtype_double_pinyin_label",
-      "value": "自然码"
+      "value": "自然碼雙拼"
     },
     {
       "name": "subtype_fuzhu_label",
-      "value": "自然码·辅码"
+      "value": "自然碼雙拼·輔碼"
     },
     {
       "name": "ext_label",

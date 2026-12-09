@@ -1,4 +1,4 @@
-# 串行构建：拿 .tmp/build.lock 后调用 build-hap.ps1
+﻿# 串行构建：拿 .tmp/build.lock 后调用 build-hap.ps1
 # 目的：多个子代理并行工作时，entry/build 是共享目录，必须互斥构建。
 # 用法: powershell -ExecutionPolicy Bypass -File scripts\build-serialized.ps1 [-Task assembleHap] [-TimeoutSec 900]
 param(
