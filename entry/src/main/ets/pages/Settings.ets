@@ -185,7 +185,13 @@ struct Settings {
     this.refreshSchemas();
   }
 
-  /** 从 rime-shared 扫方案；扫不到（首次启动还没铺数据）就回落到内置清单 */
+  /**
+   * 方案列表文案的唯一真相源：
+   * - 内置方案（luna_pinyin / double_pinyin / double_pinyin_fuzhu）一律用 RimeEngine.SCHEMAS 的 label，
+   *   与输入法 subtype 列表（string.json 的三个 label）、候选窗「切换方案」提示同一套文案；
+   * - 用户导入的外部方案没有 SCHEMAS 条目，仍用其 *.schema.yaml 里的 name。
+   * 改方案名只改 RimeEngine.SCHEMAS + string.json 两处，别在这里另起一套。
+   */
   private refreshSchemas(): void {
     const found: SchemaEntry[] = scanSchemas(this.ctx);
     if (found.length === 0) {
@@ -193,7 +199,14 @@ struct Settings {
         .map((sc: SchemaInfo) => ({ id: sc.id, label: sc.label } as SchemaEntry));
       return;
     }
-    this.schemas = found;
+    this.schemas = found.map((e: SchemaEntry) => {
+      for (let i = 0; i < SCHEMAS.length; i++) {
+        if (SCHEMAS[i].id === e.id) {
+          return { id: e.id, label: SCHEMAS[i].label } as SchemaEntry;
+        }
+      }
+      return e;
+    });
   }
 
   /** 选择并导入外部方案（官方 .zip 包、单个 yaml、码表文件均可） */

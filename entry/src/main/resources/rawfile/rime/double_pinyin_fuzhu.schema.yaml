@@ -1,19 +1,19 @@
 # Rime schema
 # encoding: utf-8
 #
-# 自然碼雙拼 + 輔助碼（音形）
+# 自然码双拼 + 辅助码（音形）
 # 机制：词库编码形如「双拼码;辅码」，speller/algebra 用 derive 派生
 # 「双拼码」「双拼码;首码」「双拼码;全码」三种有效拼写，指向同一码表条目。
 
 schema:
   schema_id: double_pinyin_fuzhu
-  name: 自然碼雙拼·輔碼
+  name: 自然码双拼·辅码
   version: "0.1"
   author:
     - hMRime
   description: |
-    自然碼雙拼 + 自然碼部首輔助碼。
-    輸入 ni 出字；再輸入 ;r 用輔助碼收窄候選。
+    自然码双拼 + 自然码部首辅助码。
+    输入 ni 出字；再输入 ;r 用辅助码收窄候选。
   dependencies:
     - stroke
 

@@ -3,17 +3,17 @@
 
 schema:
   schema_id: luna_pinyin
-  name: 朙月拼音
+  name: 明月拼音
   version: '0.31'
   author:
     - 佛振 <chen.sst@gmail.com>
   description: |
-    Rime 預設的拼音輸入方案。
-    參考以下作品而創作：
+    Rime 默认的拼音输入方案。
+    参考以下作品而创作：
       * CC-CEDICT
       * Android open source project
       * Chewing - 新酷音
-      * opencc - 開放中文轉換
+      * opencc - 开放中文转换
   dependencies:
     - stroke
 
@@ -30,11 +30,11 @@ switches:
       - zh_hant_hk
       - zh_hant_tw
     states:
-      - 傳統漢字
+      - 传统汉字
       - 简化字
       - 香港字形
-      - 臺灣字形
-    abbrev: [ 漢, 简, 港, 臺 ]
+      - 台湾字形
+    abbrev: [ 繁, 简, 港, 台 ]
   - name: ascii_punct
     states: [ 。，, ．， ]
 
@@ -134,7 +134,7 @@ zh_hant_tw:
   excluded_types: [ reverse_lookup ]
 
 __patch:
-  # 使用八股文語言模型
+  # 使用八股文语言模型
   - grammar:/hant?
-  # 用家自選配置
+  # 用户自选配置
   - luna_pinyin.custom:/patch?

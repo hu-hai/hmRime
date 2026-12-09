@@ -63,9 +63,9 @@ export const ENABLED_SCHEMAS: string[] = ['luna_pinyin', 'double_pinyin', 'doubl
  *   4) ENABLED_SCHEMAS 与本数组同步，再 --bump DATA_VERSION（新 schema 不重建词库，但要重新部署）。
  */
 export const SCHEMAS: SchemaInfo[] = [
-  { id: 'luna_pinyin', label: '全拼' },
-  { id: 'double_pinyin', label: '自然码' },
-  { id: 'double_pinyin_fuzhu', label: '自然码·辅码' }
+  { id: 'luna_pinyin', label: '明月拼音' },
+  { id: 'double_pinyin', label: '自然码双拼' },
+  { id: 'double_pinyin_fuzhu', label: '自然码双拼·辅码' }
 ];
 
 export const KEY_PREEDIT = 'rimePreedit';

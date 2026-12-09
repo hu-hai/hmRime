@@ -74,17 +74,20 @@ const prebuild = prebuildNames.map((name) => {
   return { name, size: fs.statSync(full).size, sha256: sha256(full) };
 });
 
-// 内容指纹：名字+大小（yaml/opencc）+ 名字+大小+sha256（prebuild）。
-// 用「名字+字节数」而不是整个文件的哈希，是为了跟历史 dataVersion 算法保持可比，
-// 同时又能发现绝大多数改动（改 yaml 内容不改长度的情况由 verify-prebuild.py 的全量哈希兜底）。
+// 内容指纹：每个文件「名字 + sha256」（yaml/opencc 全量哈希，prebuild 另加 size）。
+// 为什么不是「名字+字节数」：改繁体→简体、改 page_size 这类等长编辑不会改变字节数，
+// 只按大小算指纹会漏掉，设备永远不重铺（本次「方案名全面简体化」就撞上了）。
 const parts = [];
 for (const rel of files) {
-  parts.push(`${rel}:${fs.statSync(path.join(rimeDir, rel)).size}`);
+  parts.push(`${rel}:${sha256(path.join(rimeDir, rel))}`);
 }
 const openccDir = path.join(rimeDir, 'opencc');
 if (fs.existsSync(openccDir)) {
   for (const name of fs.readdirSync(openccDir).sort()) {
-    parts.push(`opencc/${name}:${fs.statSync(path.join(openccDir, name)).size}`);
+    const full = path.join(openccDir, name);
+    if (fs.statSync(full).isFile()) {
+      parts.push(`opencc/${name}:${sha256(full)}`);
+    }
   }
 }
 for (const p of prebuild) {

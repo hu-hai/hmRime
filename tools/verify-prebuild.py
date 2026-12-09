@@ -93,17 +93,21 @@ class Checker:
 
     # ---- 2. dataHash ----
     def compute_data_hash(self, manifest):
+        # 与 tools/gen-manifest.js 保持同一算法：每个文件「相对路径:sha256」，
+        # prebuild 额外带 size。只按字节数算会漏掉等长编辑（如繁体→简体改名）。
         parts = []
         for rel in manifest.get("files", []):
             full = os.path.join(self.rime, rel.replace("/", os.sep))
             if not os.path.exists(full):
                 self.fail(f"清单里的文件不存在: {rel}")
                 continue
-            parts.append(f"{rel}:{os.path.getsize(full)}")
+            parts.append(f"{rel}:{sha256_file(full)}")
         opencc = os.path.join(self.rime, "opencc")
         if os.path.isdir(opencc):
             for name in sorted(os.listdir(opencc)):
-                parts.append(f"opencc/{name}:{os.path.getsize(os.path.join(opencc, name))}")
+                full = os.path.join(opencc, name)
+                if os.path.isfile(full):
+                    parts.append(f"opencc/{name}:{sha256_file(full)}")
         for p in manifest.get("prebuild", []):
             parts.append(f"prebuild/{p.get('name')}:{p.get('size')}:{p.get('sha256')}")
         parts.sort()
