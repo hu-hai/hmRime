@@ -12,7 +12,8 @@ import {
   loadSettings, saveSettings, resetSettings, currentSettings, publishSettings, subscribeSettingsRequest, subscribeSnapshot, adoptSettings, requestSettings,
   RimeSettings, LAYOUT_HORIZONTAL, LAYOUT_VERTICAL } from '../common/Settings';
 import { RimeEngine, SCHEMAS, ENABLED_SCHEMAS, SchemaInfo } from '../common/RimeEngine';
-import { allSkins, Skin, loadSkinId, saveSkinId, loadCustomSkins } from '../common/Skin';
+import { allSkins, Skin, loadSkinId, saveSkinId, loadCustomSkins, skinById, parseSkinText,
+  missingSkinFields, saveCustomSkin, copyAsCustom, updateCustomSkin, normalizeColor } from '../common/Skin';
 import { loadPhrases, savePhrases, countPhrases } from '../common/Phrases';
 import { exportUserDict } from '../common/Backup';
 import { UserDictRequest, UserDictResult, writeRequest, readResult, saveImportText } from '../common/UserDict';
@@ -20,6 +21,7 @@ import { scanSchemas, pickSchemeFiles, importSchemeFiles, ImportReport, SchemaEn
   friendlyImportError } from '../common/SchemeImport';
 import { util } from '@kit.ArkTS';
 import fs from '@ohos.file.fs';
+import { picker } from '@kit.CoreFileKit';
 import libhmrime from 'libhmrime.so';
 // 首启隐私弹窗：同意状态只在 filesDir 里记一个版本号，不碰引擎/用户数据
 import {
@@ -50,6 +52,12 @@ struct Settings {
   @State punct: boolean = true;
   @State skinId: string = 'light';
   @State skins: Skin[] = allSkins();
+  /** 皮肤导入/复制/编辑的提示与编辑框 */
+  @State skinHint: string = '';
+  @State editBack: string = '';
+  @State editText: string = '';
+  @State editAccent: string = '';
+  @State editHilite: string = '';
   /** 候选排布：horizontal 横排 / vertical 竖排 */
   @State layout: string = LAYOUT_HORIZONTAL;
   @State schemaId: string = 'luna_pinyin';
@@ -183,6 +191,7 @@ struct Settings {
     this.skinId = s.skin;
     this.layout = s.layout;
     this.refreshSchemas();
+    this.fillEditor();
   }
 
   /**
@@ -332,6 +341,148 @@ struct Settings {
       simplified: this.simplified,
       punct: this.punct,
     };
+  }
+
+  // ------------------------------------------------------------ 皮肤：导入 / 复制 / 编辑
+
+  private reloadSkins(): void {
+    loadCustomSkins(this.ctx);
+    this.skins = allSkins();
+  }
+
+  private fillEditor(): void {
+    const s: Skin = skinById(this.skinId);
+    this.editBack = s.back;
+    this.editText = s.text;
+    this.editAccent = s.accent;
+    this.editHilite = s.hilite;
+  }
+
+  private isCustomSkin(): boolean {
+    return skinById(this.skinId).custom;
+  }
+
+  /** 选中皮肤后顺便把编辑框填好（内置皮肤只读，复制后再改） */
+  private selectSkin(id: string): void {
+    this.skinId = id;
+    this.apply(this.curSkin(id), '皮肤 ' + skinById(id).label);
+    this.fillEditor();
+  }
+
+  /** 导入皮肤文件（.yaml/.json，字段同 weasel preset_color_schemes，可一次含多个方案） */
+  private async importSkin(): Promise<void> {
+    let uris: string[] = [];
+    try {
+      const view = new picker.DocumentViewPicker(this.ctx);
+      const options = new picker.DocumentSelectOptions();
+      options.maxSelectNumber = 5;
+      options.fileSuffixFilters = ['yaml', 'yml', 'json'];
+      uris = await view.select(options);
+    } catch (e) {
+      this.skinHint = '打开文件选择器失败：' + (e as Error).message;
+      return;
+    }
+    if (uris === undefined || uris === null || uris.length === 0) {
+      this.skinHint = '已取消';
+      return;
+    }
+    let imported: number = 0;
+    let firstId: string = '';
+    let lastError: string = '';
+    for (const uri of uris) {
+      let text: string = '';
+      try {
+        const file = fs.openSync(uri, fs.OpenMode.READ_ONLY);
+        try {
+          const stat = fs.statSync(file.fd);
+          const buf = new ArrayBuffer(stat.size);
+          const read: number = fs.readSync(file.fd, buf);
+          text = util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(buf, 0, read));
+        } finally {
+          fs.closeSync(file.fd);
+        }
+      } catch (e) {
+        lastError = '文件读不出来（' + (e as Error).message + '）';
+        continue;
+      }
+      const missing: string = missingSkinFields(text);
+      if (missing.length > 0) {
+        lastError = `缺少必填字段：${missing}`;
+        continue;
+      }
+      const parsed = parseSkinText(text);
+      if (parsed.skins.length === 0) {
+        lastError = parsed.error;
+        continue;
+      }
+      for (const s of parsed.skins) {
+        const id: string = saveCustomSkin(this.ctx, s);
+        if (id.length > 0) {
+          imported++;
+          if (firstId.length === 0) {
+            firstId = id;
+          }
+        }
+      }
+    }
+    this.reloadSkins();
+    if (imported > 0) {
+      this.skinHint = `已导入 ${imported} 套皮肤（存到 files/rime-user/skin/）`;
+      if (firstId.length > 0) {
+        this.selectSkin(firstId);
+      }
+    } else {
+      this.skinHint = '导入失败：' + (lastError.length > 0 ? lastError : '没有找到配色方案');
+    }
+    hilog.info(DOMAIN, TAG, 'import skin done=%{public}d err=%{public}s', imported, lastError);
+  }
+
+  /** 复制当前皮肤为自定义（内置皮肤只读，要改色先复制） */
+  private copyCurrentSkin(): void {
+    const id: string = copyAsCustom(this.ctx, this.skinId);
+    this.reloadSkins();
+    if (id.length === 0) {
+      this.skinHint = '复制失败（写文件没成功）';
+      return;
+    }
+    this.skinHint = `已复制为 ${skinById(id).label}`;
+    this.selectSkin(id);
+  }
+
+  /** 保存编辑框里的 4 个颜色到当前自定义皮肤 */
+  private saveSkinEdit(): void {
+    const s: Skin = skinById(this.skinId);
+    if (!s.custom) {
+      this.skinHint = '内置皮肤只读，先点「复制为自定义」';
+      return;
+    }
+    const missing: string[] = [];
+    if (normalizeColor(this.editBack).length === 0) {
+      missing.push('背景色');
+    }
+    if (normalizeColor(this.editText).length === 0) {
+      missing.push('文字色');
+    }
+    if (normalizeColor(this.editAccent).length === 0) {
+      missing.push('高亮色');
+    }
+    if (normalizeColor(this.editHilite).length === 0) {
+      missing.push('高亮底色');
+    }
+    if (missing.length > 0) {
+      this.skinHint = `颜色格式不对（要 #RRGGBB）：${missing.join('、')}`;
+      return;
+    }
+    const next: Skin | null = updateCustomSkin(this.ctx, this.skinId, this.editBack, this.editText,
+      this.editAccent, this.editHilite);
+    if (next === null) {
+      this.skinHint = '保存失败（文件写入失败）';
+      return;
+    }
+    this.reloadSkins();
+    this.apply(this.curSkin(next.id), '皮肤 ' + next.label);
+    this.fillEditor();
+    this.skinHint = '已保存：' + next.label;
   }
 
   private cur(simplified: boolean, punct: boolean): RimeSettings {
@@ -636,7 +787,7 @@ struct Settings {
                     })
                     .onClick(() => {
                       this.skinId = sk.id;
-                      this.apply(this.curSkin(sk.id), '皮肤 ' + sk.label);
+                      this.selectSkin(sk.id);
                       this.hint = '皮肤 ' + sk.label;
                     })
                   }
@@ -648,13 +799,43 @@ struct Settings {
               .width('100%')
               .height(160)
 
-              Text('自定义：编辑应用沙箱 files/style.custom.yaml 可加自己的 preset_color_schemes（weasel 字段兼容）。')
+              Text('内置皮肤：浅色 / 棕褐 / 深色 / 墨黑 + 小狼毫 Apathy / Aqua / Lost Temple。导入的皮肤存到 files/rime-user/skin/。')
                 .fontSize(12).fontColor('#9AA0A6').width('100%').margin({ top: 12 })
               Row({ space: 12 }) {
-                Button('导入外观（预留）').fontSize(13).backgroundColor('#E8EAED')
-                  .fontColor('#5F6368').enabled(false)
-                  .onClick(() => { this.hint = '预留入口：后续支持导入皮肤定义'; })
+                Button('导入皮肤').fontSize(13).onClick(() => { this.importSkin(); })
+                Button('复制为自定义').fontSize(13).backgroundColor('#E8EAED')
+                  .fontColor('#5F6368').onClick(() => { this.copyCurrentSkin(); })
               }.width('100%').margin({ top: 8 })
+              if (this.isCustomSkin()) {
+                Column({ space: 8 }) {
+                  Text('改色（#RRGGBB，保存后立即生效）').fontSize(12).fontColor('#5F6368').width('100%')
+                  Row({ space: 8 }) {
+                    Text('背景').fontSize(13).width(56)
+                    TextInput({ text: this.editBack, placeholder: '#RRGGBB' }).layoutWeight(1)
+                      .onChange((v: string) => { this.editBack = v; })
+                  }.width('100%')
+                  Row({ space: 8 }) {
+                    Text('文字').fontSize(13).width(56)
+                    TextInput({ text: this.editText, placeholder: '#RRGGBB' }).layoutWeight(1)
+                      .onChange((v: string) => { this.editText = v; })
+                  }.width('100%')
+                  Row({ space: 8 }) {
+                    Text('高亮字').fontSize(13).width(56)
+                    TextInput({ text: this.editAccent, placeholder: '#RRGGBB' }).layoutWeight(1)
+                      .onChange((v: string) => { this.editAccent = v; })
+                  }.width('100%')
+                  Row({ space: 8 }) {
+                    Text('高亮底').fontSize(13).width(56)
+                    TextInput({ text: this.editHilite, placeholder: '#RRGGBB' }).layoutWeight(1)
+                      .onChange((v: string) => { this.editHilite = v; })
+                  }.width('100%')
+                  Button('保存颜色').fontSize(13).onClick(() => { this.saveSkinEdit(); })
+                }
+                .width('100%').alignItems(HorizontalAlign.Start).margin({ top: 10 })
+              }
+              if (this.skinHint.length > 0) {
+                Text(this.skinHint).fontSize(12).fontColor('#B26A00').width('100%').margin({ top: 6 })
+              }
             }
             .width('100%')
             .padding({ left: 4, right: 4, bottom: 24 })

@@ -65,6 +65,14 @@ engine:
     - simplifier@zh_hant_tw
     - uniquifier
 
+# 拼写容错（模糊音）：zh↔z、ch↔c、sh↔s、n↔l、in↔ing、an↔ang。
+# 本方案默认不带这些规则；设置页「模糊音」开关会让应用在部署前生成
+# <方案>.custom.yaml，把规则插到 speller/algebra 最前面，例如：
+#   "speller/algebra/@before 00": "fuzz/^zh/z/"
+#   "speller/algebra/@before 01": "fuzz/^z/zh/"
+# （完整 12 条见 entry/src/main/ets/common/SchemeImport.ets 的 FUZZY_RULES）
+# 手写时注意：`@before N` 是「插入一项」而不是整体替换；整段覆盖 algebra
+# 会把方案自带的拼写规则（derive/xlit 等）一起丢掉。
 speller:
   alphabet: zyxwvutsrqponmlkjihgfedcba
   delimiter: " '"

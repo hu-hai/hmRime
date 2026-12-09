@@ -10,6 +10,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { prepareRimeData, prepareUserData, prepareCustomData, packagedDataVersion, seedPrebuild } from './EngineData';
+import { syncFuzzyPatches } from './SchemeImport';
 import { currentSettings, loadSettings, saveSettings, RimeSettings } from './Settings';
 import {
   initEngine, deployEngine, processKey, getContext, getCommit,
@@ -186,6 +187,25 @@ class RimeEngineImpl {
     this.commitSink = sink;
   }
 
+  /** 符号面板：绕过引擎，直接把一段文本交给宿主 */
+  commitExternal(text: string): boolean {
+    if (text.length === 0) {
+      return false;
+    }
+    if (this.commitSink === undefined) {
+      hilog.warn(DOMAIN, TAG, 'commitExternal: no commit sink yet');
+      return false;
+    }
+    try {
+      this.commitSink(text);
+      hilog.info(DOMAIN, TAG, 'commitExternal len=%{public}d', text.length);
+      return true;
+    } catch (e) {
+      hilog.error(DOMAIN, TAG, 'commitExternal failed: %{public}s', (e as Error).message);
+      return false;
+    }
+  }
+
   isReady(): boolean {
     return this.ready;
   }
@@ -312,6 +332,13 @@ class RimeEngineImpl {
       const userDir = prepareUserData(context);
       // 定制入口：<filesDir>/custom/*.yaml 覆盖到 rime-shared，指纹变化会触发重新部署
       this.customStamp = prepareCustomData(context);
+      // 模糊音 patch：<方案>.custom.yaml 里的 speller/algebra 补丁必须在部署前就位，
+      // 否则本次部署编译出的 prism 里没有模糊变体（切换开关后靠 runRedeploy 再补一次）
+      try {
+        syncFuzzyPatches(context);
+      } catch (e) {
+        hilog.warn(DOMAIN, TAG, 'sync fuzzy patches failed: %{public}s', (e as Error).message);
+      }
       this.appCtx = context;
       mark = this.stage('prepare-data', mark, started);
       // 上次会话没正常结束（崩溃/被杀）：librime 的 build 缓存可能半成品，先清掉重来
@@ -1428,7 +1455,10 @@ class RimeEngineImpl {
     try {
       const want: RimeSettings = loadSettings(context);
       this.writePageSizePatch(want.candidateLimit);
-      hilog.info(DOMAIN, TAG, 'redeploy sync page_size=%{public}d from settings file', want.candidateLimit);
+      // 模糊音同样属于「部署期配置」：开关变了就要把 patch 同步进沙箱再部署
+      syncFuzzyPatches(context);
+      hilog.info(DOMAIN, TAG, 'redeploy sync page_size=%{public}d fuzzy=%{public}s',
+        want.candidateLimit, String(want.fuzzy));
     } catch (e) {
       hilog.warn(DOMAIN, TAG, 'redeploy sync settings failed: %{public}s', (e as Error).message);
     }
@@ -1657,6 +1687,16 @@ export const RimeEngine: RimeEngineImpl = new RimeEngineImpl();
 /** 把一行状态文字直接推到候选窗（引擎未就绪这类问题要让人看见） */
 export function pushStatus(text: string): void {
   panelStorage.setOrCreate(KEY_STATUS, text);
+}
+
+/**
+ * 直接把一段文本交给宿主（不经过引擎）。
+ *
+ * 符号面板用：点一下符号就上屏，不产生组合态、不进候选。
+ * 走扩展在 inputStart 注册的 commit sink（与候选点击上屏同一条通道）。
+ */
+export function commitTextDirect(text: string): boolean {
+  return RimeEngine.commitExternal(text);
 }
 
 // ---------------------------------------------------------------- 用户词典互导

@@ -582,6 +582,205 @@ export function restoreImportedSchemas(context: common.Context): number {
   return ids.length;
 }
 
+/** 模糊音注入块的起止标记：开关只增删两行之间的内容，用户自己写的 patch 原样保留 */
+const FUZZY_BEGIN = '  # >>> hmrime fuzzy (auto) >>>';
+const FUZZY_END = '  # <<< hmrime fuzzy (auto) <<<';
+
+/**
+ * 模糊音规则（双向）。
+ *
+ * 为什么是「字符串公式」而不是 map 条目：librime 的 Projection::Load 逐项调
+ * settings->GetValueAt(i) 并 Cfg::AsString()，map 形式会让整份 algebra 加载失败
+ * （third_party/src/librime-1.18.0/src/rime/algo/algebra.cc:54-85）。
+ * 公式由 Calculus::Parse 按「首个非字母字符」切分（algo/calculus.cc:32-46），
+ * `fuzz` 注册于 calculus.cc:23，Fuzzing::Parse 见 :214 起。
+ *
+ * 为什么双向：词典里的码是规范拼写（zhong / zao），用户会按近似音反着打
+ * （打 zong 找 zhong、打 zhao 找 zao），只有单向就容易"开了像没开"。
+ * 代价是反向规则会造出 zao→zhao 这类过生成变体；命中时 Fuzzing 给拼写标
+ * kFuzzySpelling 并扣 credibility（kFuzzySpellingPenalty = -log2 ≈ -0.693），
+ * 所以模糊候选自然排在精确命中之后。
+ *
+ * 为什么 zh/z 带 `^` 锚点：不锚定会把音节内部出现的字母也替换掉（噪音过大）。
+ */
+const FUZZY_RULES: string[] = [
+  'fuzz/^zh/z/',
+  'fuzz/^z/zh/',
+  'fuzz/^ch/c/',
+  'fuzz/^c/ch/',
+  'fuzz/^sh/s/',
+  'fuzz/^s/sh/',
+  'fuzz/^n/l/',
+  'fuzz/^l/n/',
+  'fuzz/ing$/in/',
+  'fuzz/in$/ing/',
+  'fuzz/ang$/an/',
+  'fuzz/an$/ang/'
+];
+
+/**
+ * 模糊音注入块（含起止标记）。
+ *
+ * 写法要点（见 third_party/src/librime-1.18.0/src/rime/config_data.cc:108-153）：
+ *  - 用 `speller/algebra/@before N` 往列表头**插入**，不能整体替换 `speller/algebra`
+ *    ——双拼方案的 algebra 里有 derive/abbrev 规则，替换掉就没有双拼编码了。
+ *  - 必须插在 scheme 自带规则**之前**：模糊音要在「全拼拼写」上先生成变体，
+ *    再交给双拼的 derive 规则编码，否则变体是双拼码、匹配不上。
+ *  - 序号补零到两位：patch 的 key 按字典序应用（ConfigMap 有序），
+ *    "@before 10" 若排在 "@before 2" 前面，插入顺序就乱了。
+ */
+function fuzzyBlockLines(): string[] {
+  const out: string[] = [FUZZY_BEGIN];
+  for (let i = 0; i < FUZZY_RULES.length; i++) {
+    const idx: string = (i < 10 ? '0' : '') + i;
+    out.push(`  "speller/algebra/@before ${idx}": "${FUZZY_RULES[i]}"`);
+  }
+  out.push(FUZZY_END);
+  return out;
+}
+
+/** 从 custom.yaml 文本里摘掉注入块（可能没有），其余内容一字不动 */
+function stripFuzzyBlock(text: string): string {
+  const out: string[] = [];
+  let skip = false;
+  for (const line of text.split('\n')) {
+    const t: string = line.trim();
+    if (t === FUZZY_BEGIN.trim()) {
+      skip = true;
+      continue;
+    }
+    if (t === FUZZY_END.trim()) {
+      skip = false;
+      continue;
+    }
+    if (!skip) {
+      out.push(line);
+    }
+  }
+  return out.join('\n');
+}
+
+/**
+ * 把注入块插到 `patch:` 那一行后面（没有 patch: 就自己补一个）。
+ *
+ * 为什么是「注入现有文件」而不是另写一份：随包已经有 luna_pinyin.custom.yaml /
+ * double_pinyin.custom.yaml（挂 lua_translator 的 date/time），而一份方案只能有一个
+ * `<方案>.custom.yaml`——另写会把随包那份覆盖掉（日期/时间就没了），
+ * 所以只能把模糊音追加进同一份的 patch 里，并用起止标记保证可以精确撤回。
+ */
+function injectFuzzyBlock(text: string): string {
+  const lines: string[] = stripFuzzyBlock(text).split('\n');
+  const block: string[] = fuzzyBlockLines();
+  const out: string[] = [];
+  let inserted: boolean = false;
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].trim().length > 0 || i < lines.length - 1) {
+      out.push(lines[i]);
+    }
+    if (!inserted && lines[i].trim() === 'patch:') {
+      for (const b of block) {
+        out.push(b);
+      }
+      inserted = true;
+    }
+  }
+  if (!inserted) {
+    out.push('patch:');
+    for (const b of block) {
+      out.push(b);
+    }
+  }
+  return out.join('\n').replace(/\n+$/, '') + '\n';
+}
+
+/**
+ * 按当前设置（Settings.fuzzy）注入 / 撤回模糊音 patch。
+ *
+ * 返回本次真正改动过的文件数。调用点：部署前（RimeEngine.doInit / runRedeploy）与
+ * 设置页切换开关后（applyFuzzySetting）。rime-shared 被重铺后会还原成随包版本
+ * （注入块消失），所以每次部署前都要重算一遍，不能只依赖"写一次"。
+ *
+ * 容器是 `<rime-shared>/<方案 id>.custom.yaml`：librime 读方案补丁走 ResourceResolver
+ * 的「用户目录优先」，所以用户自己在 rime-user 里写的同名 custom 会遮蔽这一份——
+ * 那种情况下模糊音不生效，这里记一条日志便于排查，不去改用户的文件。
+ */
+export function syncFuzzyPatches(context: common.Context): number {
+  const enabled: boolean = loadSettings(context).fuzzy === true;
+  const dir: string = sharedDir(context);
+  const ids: string[] = deployedSchemaIds(context);
+  let touched = 0;
+  for (const id of ids) {
+    // 只有方案本体在场才写：schema_list 里可能有已删除方案的残留 id
+    if (!exists(`${dir}/${id}.schema.yaml`)) {
+      continue;
+    }
+    const file: string = `${dir}/${id}.custom.yaml`;
+    let text: string = '';
+    try {
+      if (exists(file)) {
+        text = readText(file);
+      }
+    } catch (e) {
+      text = '';
+    }
+    const injected: boolean = text.indexOf(FUZZY_BEGIN) >= 0;
+    if (enabled && !injected) {
+      try {
+        writeText(file, injectFuzzyBlock(text));
+        touched++;
+      } catch (e) {
+        hilog.error(DOMAIN, TAG, 'fuzzy patch %{public}s failed: %{public}s', id,
+          friendlyImportError(e as Error));
+        continue;
+      }
+    } else if (!enabled && injected) {
+      const next: string = stripFuzzyBlock(text);
+      const keys: string[] = next.split('\n')
+        .filter((l: string) => l.trim().length > 0 && !l.trim().startsWith('#'));
+      try {
+        // 整份文件原本就是空 patch 壳（只有我们注入过）：删掉，别留空壳
+        if (keys.length === 0 || (keys.length === 1 && keys[0].trim() === 'patch:')) {
+          fs.unlinkSync(file);
+        } else {
+          writeText(file, next.replace(/\n{3,}/g, '\n\n'));
+        }
+        touched++;
+      } catch (e) {
+        hilog.warn(DOMAIN, TAG, 'fuzzy remove %{public}s failed: %{public}s', id,
+          friendlyImportError(e as Error));
+      }
+      continue;
+    }
+    if (enabled && exists(`${userDir(context)}/${id}.custom.yaml`)) {
+      hilog.warn(DOMAIN, TAG, 'fuzzy shadowed by user custom: %{public}s', id);
+    }
+  }
+  hilog.info(DOMAIN, TAG, 'fuzzy=%{public}s schemas=%{public}d touched=%{public}d',
+    String(enabled), ids.length, touched);
+  return touched;
+}
+
+/**
+ * 设置页「模糊音」开关的统一入口：落设置 → 请求扩展进程重新部署。
+ *
+ * 为什么这里**不**直接调 syncFuzzyPatches：这个函数会被设置页（UIAbility 进程）调用，
+ * 而 rime-shared 是扩展进程的 filesDir 沙箱（Settings.ets 里记过：两个进程的 filesDir
+ * 不是同一个物理目录）。patch 必须写进扩展进程看到的那份 rime-shared，所以实际注入
+ * 放在扩展进程的部署路径里做（RimeEngine.doInit / runRedeploy 调 syncFuzzyPatches）。
+ *
+ * 为什么必须重新部署：`speller/algebra` 是部署期编译进 prism 的（规则决定码表里有哪些
+ * 拼写），运行期改不了；所以切换开关后要重跑一次部署才会生效（几秒，词典不重建，
+ * 只重编方案配置与 prism）。
+ */
+export function applyFuzzySetting(context: common.Context, on: boolean): boolean {
+  const s: RimeSettings = loadSettings(context);
+  s.fuzzy = on === true;
+  const saved: boolean = saveSettings(context, s);
+  requestRedeploy(context);
+  hilog.info(DOMAIN, TAG, 'fuzzy setting -> %{public}s saved=%{public}s', String(on), String(saved));
+  return saved;
+}
+
 /** 把常见异常翻译成用户能看懂的短句 */
 export function friendlyImportError(e: Error): string {
   const m: string = (e ?? new Error('')).message ?? '';

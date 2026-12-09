@@ -10,6 +10,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
+import { restoreImportedSchemas } from './SchemeImport';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/EngineData';
@@ -459,6 +460,17 @@ export function prepareRimeData(context: common.Context): string {
     // 现在改成"记下来继续跑"：librime 缺方案会自己报 missing input schema，比静默失败好查。
     hilog.error(DOMAIN, TAG, 'seed incomplete, missing %{public}d: %{public}s',
       missing.length, missing.join(','));
+  }
+
+  // 重铺把 default.custom.yaml 还原成随包版本，schema_list 里只剩内置方案；
+  // 用户导入到 rime-user 的方案 yaml 还在，但不重新登记就会从菜单消失、也不参与部署。
+  try {
+    const restored: number = restoreImportedSchemas(context);
+    if (restored > 0) {
+      hilog.info(DOMAIN, TAG, 'restored %{public}d imported schema(s) after rebuild', restored);
+    }
+  } catch (e) {
+    hilog.warn(DOMAIN, TAG, 'restore imported schemas failed: %{public}s', (e as BusinessError).message);
   }
 
   const file = fs.openSync(stamp, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);

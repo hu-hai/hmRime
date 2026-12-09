@@ -47,6 +47,10 @@ engine:
     - simplifier
     - uniquifier
 
+# 拼写容错（模糊音）：zh↔z、ch↔c、sh↔s、n↔l、in↔ing、an↔ang。
+# 设置页「模糊音」开关会生成 <方案>.custom.yaml，把 fuzz 规则插到 algebra 最前面。
+# 顺序很重要：模糊要在「全拼拼写」上先生成变体，再交给下面的 derive 规则编成双拼码；
+# 插到 derive 之后就变成对双拼码做替换，基本不会命中。
 speller:
   alphabet: zyxwvutsrqponmlkjihgfedcba
   delimiter: " '"

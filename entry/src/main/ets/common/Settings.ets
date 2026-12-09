@@ -52,6 +52,20 @@ export interface RimeSettings {
    * 可以靠这个开关停掉，不用每次去清空学习记录。
    */
   learn: boolean;
+  /**
+   * 模糊音 / 拼写容错（zh↔z、ch↔c、sh↔s、n↔l、in↔ing、an↔ang）。
+   *
+   * 默认关：开启后每个启用方案会多出若干「发音近似」的拼写变体，命中时按 librime
+   * 的 kFuzzySpellingPenalty（-log2 ≈ -0.693）扣可信度，所以模糊音的候选会略靠后。
+   *
+   * 实现方式不是改方案 yaml，而是在部署前由 SchemeImport.syncFuzzyPatches() 往
+   * rime-shared/<方案>.custom.yaml 写 `speller/algebra/@before 0` 补丁（见那里的注释）。
+   * 这是一个「部署期配置」，切换后必须重新部署才生效。
+   *
+   * 标成可选（?:）是为了不改各调用方构造 RimeSettings 字面量的地方：旧调用方不带这个
+   * 字段时，writeSettings 会沿用缓存里的现值，不会把它悄悄重置成 false。
+   */
+  fuzzy?: boolean;
   /** 输入方案 id（取 RimeEngine.SCHEMAS 里的 id：luna_pinyin / double_pinyin / double_pinyin_fuzhu） */
   schema: string;
   /** 外观皮肤 id（light / dark / sepia / ink） */
@@ -79,6 +93,7 @@ export const DEFAULT_SETTINGS: RimeSettings = {
   simplified: true,
   punct: true,
   learn: true,
+  fuzzy: false,
   schema: 'luna_pinyin',
   skin: 'light',
   layout: LAYOUT_HORIZONTAL,
@@ -94,6 +109,7 @@ let cache: RimeSettings = {
   simplified: DEFAULT_SETTINGS.simplified,
   punct: DEFAULT_SETTINGS.punct,
   learn: DEFAULT_SETTINGS.learn,
+  fuzzy: DEFAULT_SETTINGS.fuzzy,
   schema: DEFAULT_SETTINGS.schema,
   skin: DEFAULT_SETTINGS.skin,
   layout: DEFAULT_SETTINGS.layout,
@@ -178,6 +194,7 @@ function fileStamp(path: string): number {
  *     hmrime/simplified: true
  *     hmrime/punct: true
  *     hmrime/ascii: false
+ *     hmrime/fuzzy: false
  *     hmrime/schema: luna_pinyin
  *     hmrime/deploy_seq: 0
  */
@@ -191,6 +208,7 @@ function parse(text: string): RimeSettings {
     simplified: DEFAULT_SETTINGS.simplified,
     punct: DEFAULT_SETTINGS.punct,
     learn: DEFAULT_SETTINGS.learn,
+    fuzzy: DEFAULT_SETTINGS.fuzzy,
     schema: DEFAULT_SETTINGS.schema,
     skin: DEFAULT_SETTINGS.skin,
     layout: DEFAULT_SETTINGS.layout
@@ -229,6 +247,8 @@ function parse(text: string): RimeSettings {
       out.showComment = value === 'true';
     } else if (key === 'hmrime/learn') {
       out.learn = value === 'true';
+    } else if (key === 'hmrime/fuzzy') {
+      out.fuzzy = value === 'true';
     } else if (key === 'hmrime/schema') {
       if (value.length > 0) {
         out.schema = value;
@@ -327,6 +347,8 @@ function writeSettings(context: common.Context, next: RimeSettings, broadcast: b
     simplified: next.simplified,
     punct: next.punct,
     learn: next.learn,
+    // 旧调用方（设置页/引擎内部）构造字面量时可能不带 fuzzy：沿用现值而不是重置
+    fuzzy: next.fuzzy === undefined ? (cache.fuzzy === true) : next.fuzzy === true,
     schema: next.schema,
     skin: next.skin,
     layout: next.layout === LAYOUT_VERTICAL ? LAYOUT_VERTICAL : LAYOUT_HORIZONTAL,
@@ -382,6 +404,7 @@ function serializeYaml(s: RimeSettings): string {
     '  hmrime/ascii: ' + String(s.ascii),
     '  hmrime/comment: ' + String(s.showComment),
     '  hmrime/learn: ' + String(s.learn),
+    '  hmrime/fuzzy: ' + String(s.fuzzy),
     '  hmrime/schema: ' + s.schema,
     '  hmrime/deploy_seq: ' + (s.deploySeq ?? 0),
     '  hmrime/reset_seq: ' + (s.resetSeq ?? 0),

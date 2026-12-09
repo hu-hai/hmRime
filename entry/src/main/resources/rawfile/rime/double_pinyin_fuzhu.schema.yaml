@@ -56,6 +56,8 @@ engine:
     - simplifier
     - uniquifier
 
+# 拼写容错（模糊音）：本方案同样只做「全拼层」的 fuzz，插在 algebra 最前面
+# （derive 规则之前），由设置页「模糊音」开关生成 <方案>.custom.yaml 注入。
 speller:
   alphabet: "zyxwvutsrqponmlkjihgfedcba;"
   delimiter: " '"
