@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 输入法扩展：把物理键盘事件转给 librime，并把结果写回宿主编辑框。
  *
  * 按键约定（真机 API 24 实测）：
@@ -17,7 +17,7 @@ import { Want } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { prepareUserData } from '../common/EngineData';
 import { readRequest, writeResult, exportDir, UserDictRequest, UserDictResult } from '../common/UserDict';
-import { userDictExportTo, userDictImportFrom, userDictBackupNow } from '../common/RimeEngine';
+import { userDictExportTo, userDictImportFrom, userDictBackupNow, pushStatus } from '../common/RimeEngine';
 import { loadSettings, persistSettings, subscribeSettings, settingsVersion, RimeSettings } from '../common/Settings';
 import {
   RimeEngine, initPanelState, panelStorage,

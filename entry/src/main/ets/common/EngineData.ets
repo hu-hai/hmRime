@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Rime 数据准备：把 rawfile 里的方案数据铺到应用沙箱，供 librime 直接读文件路径。
  *
  * librime 只认真实文件路径（RimeTraits.shared_data_dir / user_data_dir），
@@ -227,6 +227,13 @@ export function seedPrebuild(context: common.Context, userDir: string, version: 
   return copied;
 }
 
+let seedErrors: string[] = [];
+
+/** 最近一次铺盘的缺文件列表（空=干净）；给扩展侧显示到面板/日志用 */
+export function lastSeedErrors(): string[] {
+  return seedErrors;
+}
+
 export function prepareRimeData(context: common.Context): string {
   const sharedDir = `${context.filesDir}/rime-shared`;
   const stamp = `${sharedDir}/.data-version`;
@@ -271,7 +278,6 @@ export function prepareRimeData(context: common.Context): string {
       hilog.info(DOMAIN, TAG, 'copied %{public}s (%{public}d bytes)', name, content.byteLength);
     } catch (e) {
       hilog.error(DOMAIN, TAG, 'copy %{public}s failed: %{public}s', name, (e as BusinessError).message);
-      throw new Error(`copy ${name} failed: ${(e as BusinessError).message}`);
     }
   }
 
@@ -292,8 +298,12 @@ export function prepareRimeData(context: common.Context): string {
   } catch (e) {
     hilog.warn(DOMAIN, TAG, 'list shared failed');
   }
+  seedErrors = missing;
   if (missing.length > 0) {
-    throw new Error(`seed incomplete, missing: ${missing.join(',')}`);
+    // 老版本这里是抛错，结果一次拷贝失败就把引擎彻底挡在门外（表现为打字没有任何候选）。
+    // 现在改成"记下来继续跑"：librime 缺方案会自己报 missing input schema，比静默失败好查。
+    hilog.error(DOMAIN, TAG, 'seed incomplete, missing %{public}d: %{public}s',
+      missing.length, missing.join(','));
   }
 
   const file = fs.openSync(stamp, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
@@ -304,7 +314,7 @@ export function prepareRimeData(context: common.Context): string {
   const userBuild = `${context.filesDir}/rime-user/build`;
   try {
     if (fs.accessSync(userBuild)) {
-      fs.rmdirSync(userBuild);
+      removeTree(userBuild);
       hilog.info(DOMAIN, TAG, 'invalidated build dir %{public}s', userBuild);
     }
   } catch (e) {

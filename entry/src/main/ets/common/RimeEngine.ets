@@ -1,4 +1,4 @@
-/**
+﻿/**
  * librime 会话封装（进程内单例）。
  *
  * 设计要点：
@@ -1476,6 +1476,11 @@ class RimeEngineImpl {
 }
 
 export const RimeEngine: RimeEngineImpl = new RimeEngineImpl();
+
+/** 把一行状态文字直接推到候选窗（引擎未就绪这类问题要让人看见） */
+export function pushStatus(text: string): void {
+  panelStorage.setOrCreate(KEY_STATUS, text);
+}
 
 // ---------------------------------------------------------------- 用户词典互导
 //
