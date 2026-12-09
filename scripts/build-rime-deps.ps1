@@ -183,6 +183,44 @@ Step 'glog' {
     Copy-Item (Join-Path $build 'glog\export.h') $inc -Force
     Publish (FindArtifact $build 'glog')
 }
+# ---------------------------------------------------------------- 4c. lua 5.4（librime-lua 插件依赖）
+Step 'lua' {
+    $luaSrc = Join-Path $Src 'lua-5.4.7'
+    if (-not (Test-Path $luaSrc)) {
+        $tar = Join-Path (Join-Path $Root '.tmp') 'lua-5.4.7.tar.gz'
+        curl.exe -L --retry 3 -o $tar 'https://www.lua.org/ftp/lua-5.4.7.tar.gz'
+        & 'C:\Windows\System32\tar.exe' xzf $tar -C $Src
+    }
+    $build = Configure 'lua' (Join-Path $Root 'third_party\cmake\lua') @()
+    BuildAndLog 'lua' $build @('lua')
+    $art = Join-Path $build 'liblua.a'
+    if (-not (Test-Path $art)) { throw 'liblua.a not found' }
+    Copy-Item $art -Destination (Join-Path $Prefix 'lib') -Force
+    # 头文件发布到 include/lua（插件里 #include <lua.h>）
+    $luaInc = Join-Path $Prefix 'include\lua'
+    New-Item -ItemType Directory -Force -Path $luaInc | Out-Null
+    Get-ChildItem (Join-Path $luaSrc 'src') -File -Include '*.h', '*.hpp' |
+        ForEach-Object { Copy-Item $_.FullName -Destination $luaInc -Force }
+    Write-Host 'published liblua.a'
+}
+
+# ---------------------------------------------------------------- 4d. librime-lua 插件源码
+Step 'lua-plugin' {
+    $pluginSrc = Join-Path $Src 'librime-lua-master'
+    if (-not (Test-Path $pluginSrc)) {
+        $tar = Join-Path (Join-Path $Root '.tmp') 'librime-lua.tar.gz'
+        curl.exe -L --retry 3 -o $tar 'https://codeload.github.com/hchunhui/librime-lua/tar.gz/refs/heads/master'
+        & 'C:\Windows\System32\tar.exe' xzf $tar -C $Src
+    }
+    $dst = Join-Path $Src 'librime-1.18.0\plugins\lua'
+    if (Test-Path $dst) { Remove-Item $dst -Recurse -Force }
+    New-Item -ItemType Directory -Force -Path $dst | Out-Null
+    Copy-Item (Join-Path $pluginSrc 'src\*') -Destination $dst -Recurse -Force
+    # 用我们自己的 CMakeLists（链接外部 liblua.a，而不是再编一套 lua）
+    Copy-Item (Join-Path $Root 'third_party\cmake\lua-plugin\CMakeLists.txt') -Destination $dst -Force
+    Write-Host ('prepared plugin at {0}' -f $dst)
+}
+
 # ---------------------------------------------------------------- 5. librime
 Step 'librime' {
     $build = Configure 'librime' (Join-Path $Src 'librime-1.18.0') @(
@@ -209,6 +247,8 @@ Step 'librime' {
         "-DMarisa_LIBRARY=$(Join-Path $Prefix 'lib\libmarisa.a')",
         "-DOpencc_INCLUDE_PATH=$(Join-Path $Prefix 'include')",
         "-DOpencc_LIBRARY=$(Join-Path $Prefix 'lib\libopencc.a')",
+        "-DLUA_INCLUDE_DIR=$(Join-Path $Prefix 'include\lua')",
+        "-DLUA_LIBRARY=$(Join-Path $Prefix 'lib\liblua.a')",
         "-DCMAKE_CXX_FLAGS=-Wno-error=unused-command-line-argument -isystem $(Join-Path $Prefix 'include')"
     )
     BuildAndLog 'librime' $build @('librime.a')

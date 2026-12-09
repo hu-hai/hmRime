@@ -53,6 +53,14 @@ foreach ($f in $Files) {
   $copied += $f
 }
 
+# lua 脚本：随包分发的 librime-lua 示例（rawfile/rime/lua/ 下已 vendored）
+$luaDir = Join-Path $Target 'lua'
+if (Test-Path $luaDir) {
+  foreach ($lf in (Get-ChildItem $luaDir -Filter '*.lua')) {
+    $copied += 'lua/' + $lf.Name
+  }
+}
+
 # opencc 数据（官方 prelude 不含，沿用仓库内已有的一套）
 $opencc = Join-Path $Target 'opencc'
 if (-not (Test-Path $opencc)) { Write-Warning '缺少 opencc 目录，简化字过滤会失效' }
@@ -60,7 +68,7 @@ if (-not (Test-Path $opencc)) { Write-Warning '缺少 opencc 目录，简化字�
 # 生成清单，替代手写白名单；同时算出数据指纹（dataVersion）：
 # 应用侧拿它做「要不要重新部署」的判断，改了数据而忘记改常量这类漏部署就不会再发生。
 $pairs = @()
-foreach ($f in $copied) { $pairs += "$f:$((Get-Item (Join-Path $Target $f)).Length)" }
+foreach ($f in $copied) { $pairs += "${f}:$((Get-Item (Join-Path $Target $f)).Length)" }
 $openccDir = Join-Path $Target 'opencc'
 if (Test-Path $openccDir) {
   foreach ($f in (Get-ChildItem $openccDir -File | Sort-Object Name)) { $pairs += "opencc/$($f.Name):$($f.Length)" }

@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 输入法扩展：把物理键盘事件转给 librime，并把结果写回宿主编辑框。
  *
  * 按键约定（真机 API 24 实测）：
@@ -895,12 +895,17 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       }
       // 不看 panelVisible：平台有时会在我们不知情时把已有窗口重新亮起来，
       // 只有「窗口对象存在 + 上下文为空」这个组合才说明该收。
-      if (this.panel !== undefined) {
+      // 但要节流：原本每 150ms 无脑 hide + 打日志，日志把 hilog 环形缓冲刷满，
+      // 真正的初始化/按键日志被冲掉，排查时抓不到现场。
+      if (this.panel !== undefined && Date.now() - this.lastPanelHideAt > 1000) {
+        this.lastPanelHideAt = Date.now();
         hilog.info(DOMAIN, TAG, 'watchdog: empty panel, force hide');
         this.forceHidePanel();
       }
     }, 150);
   }
+
+  private lastPanelHideAt: number = 0;
 
   private startMemorySampling(): void {
     if (this.memTimer >= 0) {

@@ -16,8 +16,7 @@ import {
   selectCandidate, clearComposition, lastError, getOption, setOption, rimeVersion, selectSchema, schemaId,
   userDictExport,
   userDictImport,
-  userDictBackup,
-} from 'libhmrime.so';
+  userDictBackup, hasComponent } from 'libhmrime.so';
 import type { RimeContext, EngineOptions } from 'libhmrime.so';
 
 const DOMAIN = 0x0A21;
@@ -283,6 +282,13 @@ class RimeEngineImpl {
         this.errorText = '引擎初始化失败：' + lastError();
         this.initializing = undefined;
         return false;
+      }
+      // lua 插件是否编进引擎（registry 只在 RimeSetup 之后才有组件）
+      try {
+        hilog.info(DOMAIN, TAG, 'lua plugin: translator=%{public}s filter=%{public}s',
+          String(hasComponent('lua_translator')), String(hasComponent('lua_filter')));
+      } catch (e) {
+        hilog.warn(DOMAIN, TAG, 'probe lua failed');
       }
       const deployed: boolean = await this.deployIfChanged(userDir);
       hilog.info(DOMAIN, TAG, 'deployEngine=%{public}s %{public}dms err=%{public}s',

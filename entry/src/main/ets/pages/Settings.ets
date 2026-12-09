@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 独立设置窗口（普通 UIAbility 窗口，不依附输入框/宿主应用）。
  *
  * 注意：这里刻意不使用「带参数的 @Builder」来渲染可交互控件。
@@ -19,6 +19,7 @@ import { UserDictRequest, UserDictResult, writeRequest, readResult, saveImportTe
 import { scanSchemas, pickSchemeFiles, importSchemeFiles, ImportReport, SchemaEntry, removeSchema,
   friendlyImportError } from '../common/SchemeImport';
 import { util } from '@kit.ArkTS';
+import libhmrime from 'libhmrime.so';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/SettingsPage';
@@ -60,6 +61,8 @@ struct Settings {
   /** 「关于」页的许可文本（rawfile/legal 下随包分发） */
   @State legalText: string = '';
   @State aboutHint: string = '';
+  /** 引擎组件自检结果（lua 插件是否注册），只用于诊断，不改任何行为 */
+  @State luaProbe: string = '检测中…';
 
   aboutToAppear(): void {
     subscribeSettingsRequest(() => {
@@ -74,6 +77,12 @@ struct Settings {
     });
     requestSettings();
     this.reload();
+    // 诊断用：setup() 注册模块后查 lua_translator / lua_filter 是否在 registry 里
+    try {
+      this.luaProbe = libhmrime.probeLua();
+    } catch (e) {
+      this.luaProbe = '检测失败';
+    }
   }
 
   private reload(): void {
@@ -356,6 +365,9 @@ struct Settings {
       .margin({ top: 6, bottom: 4 })
       .alignItems(VerticalAlign.Center)
 
+      // 诊断行：lua 插件是否注册进引擎（只读，不影响任何行为）
+      Text(`lua插件: ${this.luaProbe}`).fontSize(11).fontColor('#9AA0A6').width('100%')
+
       Tabs({ barPosition: BarPosition.Start }) {
         TabContent() {
           Scroll() {
@@ -627,6 +639,11 @@ struct Settings {
               Row() {
                 Text('版本').fontSize(14).width(88)
                 Text(APP_VERSION).fontSize(14).fontColor('#3C4043')
+              }.width('100%').height(34)
+
+              Row() {
+                Text('Lua 组件').fontSize(14).width(88)
+                Text(this.luaProbe).fontSize(13).fontColor('#3C4043').layoutWeight(1)
               }.width('100%').height(34)
 
               Text('许可与第三方声明').fontSize(13).fontColor('#5F6368').width('100%')

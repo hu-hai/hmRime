@@ -20,6 +20,8 @@
 // 这样导出的文本与桌面版 `rime_dict_manager -e` 完全同格式，可跨平台互导。
 #include <rime/deployer.h>
 #include <rime/registry.h>
+#include <rime/setup.h>
+#include <rime/module.h>
 #include <rime/service.h>
 #include <rime/dict/level_db.h>
 #include <rime/dict/user_db.h>
@@ -642,8 +644,56 @@ napi_value UserDictBackup(napi_env env, napi_callback_info info) {
   return MakeBool(env, mgr.Backup(ArgString(env, args[0])));
 }
 
+// 探测 librime 里注册的组件是否存在（验证 lua 插件是否编进引擎）
+static napi_value HasComponent(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value args[1] = {nullptr};
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+  size_t len = 0;
+  napi_get_value_string_utf8(env, args[0], nullptr, 0, &len);
+  std::string name(len, '\0');
+  napi_get_value_string_utf8(env, args[0], name.data(), len + 1, &len);
+  bool found = rime::Registry::instance().Find(name) != nullptr;
+  napi_value out = nullptr;
+  napi_get_boolean(env, found, &out);
+  return out;
+}
+
+// lua 插件自检：librime 的模块注册发生在 setup() 里（不是 initialize()），
+// 所以只调 setup 就能把 lua_translator / lua_filter 注册进 registry，
+// 不需要起引擎、不需要部署，毫秒级返回。
+// 返回 "translator=1 filter=1 engine=0|1"，便于日志一行看清。
+static napi_value ProbeLua(napi_env env, napi_callback_info info) {
+  (void)info;
+  RimeApi* api = rime_get_api();
+  if (api == nullptr) {
+    return MakeString(env, "no-api");
+  }
+  bool already = g_ready;
+  if (!already) {
+    // setup 只做日志/路径准备，模块注册发生在 LoadModules 里（RimeInitialize 内部调的也是它）。
+    // 这里直接 LoadModules 而不调 initialize：不需要起 service、不碰沙箱里的数据。
+    RIME_STRUCT(RimeTraits, traits);
+    FillTraits(&traits);
+    traits.shared_data_dir = g_shared_dir.empty() ? "/data/storage/el2/base/files/rime-shared" : g_shared_dir.c_str();
+    traits.user_data_dir = g_user_dir.empty() ? "/data/storage/el2/base/files/rime-user" : g_user_dir.c_str();
+    api->setup(&traits);
+    rime::LoadModules(rime::kDefaultModules);
+  }
+  const bool translator = rime::Registry::instance().Find("lua_translator") != nullptr;
+  const bool filter = rime::Registry::instance().Find("lua_filter") != nullptr;
+  std::string out = "translator=";
+  out += translator ? "1" : "0";
+  out += " filter=";
+  out += filter ? "1" : "0";
+  out += " engine=";
+  out += already ? "1" : "0";
+  return MakeString(env, out.c_str());
+}
+
+
 napi_value Init(napi_env env, napi_value exports) {
-  napi_property_descriptor desc[] = {
+napi_property_descriptor desc[] = {
     {"nativePing", nullptr, NativePing, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"openccProbe", nullptr, OpenccProbe, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"rimeVersion", nullptr, RimeVersion, nullptr, nullptr, nullptr, napi_default, nullptr},
@@ -659,6 +709,8 @@ napi_value Init(napi_env env, napi_value exports) {
     {"selectCandidate", nullptr, SelectCandidate, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"clearComposition", nullptr, ClearComposition, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"lastError", nullptr, LastError, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"hasComponent", nullptr, HasComponent, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"probeLua", nullptr, ProbeLua, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"userDictExport", nullptr, UserDictExport, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"userDictImport", nullptr, UserDictImport, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"userDictList", nullptr, UserDictList, nullptr, nullptr, nullptr, napi_default, nullptr},

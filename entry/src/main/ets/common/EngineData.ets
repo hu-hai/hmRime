@@ -367,5 +367,29 @@ export function prepareCustomData(context: common.Context): string {
       hilog.error(DOMAIN, TAG, 'custom %{public}s failed: %{public}s', name, (e as BusinessError).message);
     }
   }
+  // lua 脚本：custom/lua/*.lua -> rime-shared/lua/*.lua（方案里 lua_filter@*name 要用）
+  const luaSrc = `${customDir}/lua`;
+  const luaDst = `${sharedDir}/lua`;
+  try {
+    if (fs.accessSync(luaSrc)) {
+      ensureDir(luaDst);
+      for (const name of fs.listFileSync(luaSrc)) {
+        if (!name.endsWith('.lua')) {
+          continue;
+        }
+        try {
+          const st = fs.statSync(`${luaSrc}/${name}`);
+          fs.copyFileSync(`${luaSrc}/${name}`, `${luaDst}/${name}`);
+          parts.push(`lua/${name}:${st.size}:${st.mtime}`);
+          hilog.info(DOMAIN, TAG, 'custom lua %{public}s', name);
+        } catch (e) {
+          hilog.error(DOMAIN, TAG, 'custom lua %{public}s failed: %{public}s', name,
+            (e as BusinessError).message);
+        }
+      }
+    }
+  } catch (e) {
+    // 没有 custom/lua 目录是正常情况
+  }
   return parts.join(',');
 }

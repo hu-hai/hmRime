@@ -1,4 +1,4 @@
-﻿/**
+/**
  * hmRime native 模块（librime 静态链接）的 ArkTS 类型声明。
  * 与 entry/src/main/cpp/napi_init.cpp 的注册表保持一致。
  */
@@ -63,3 +63,12 @@ export const userDictList: () => string[];
 /** 官方 -b：把用户词典快照成 <dict>.userdb.txt 备份 */
 export const userDictBackup: (dict: string) => boolean;
 export const schemaId: () => string;
+
+/** librime 是否注册了该组件（如 lua_translator / lua_filter） */
+export const hasComponent: (name: string) => boolean;
+
+/**
+ * lua 插件自检：只调 librime setup() 注册模块（不部署、不起会话），
+ * 返回形如 "translator=1 filter=1 engine=0"。
+ */
+export const probeLua: () => string;

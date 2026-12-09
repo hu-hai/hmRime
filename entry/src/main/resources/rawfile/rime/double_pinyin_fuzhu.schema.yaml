@@ -49,6 +49,9 @@ engine:
     - reverse_lookup_translator
     - script_translator
     - table_translator@custom_phrase
+    # lua 示例插件：输入 date / time 出日期时间候选（lua/date.lua, lua/time.lua 随包分发）
+    - lua_translator@date
+    - lua_translator@time
   filters:
     - simplifier
     - uniquifier

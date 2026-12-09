@@ -28,9 +28,11 @@ target_compile_options(hmrime PRIVATE
 # 否则 include <glog/logging.h> 直接 #error。
 target_compile_definitions(hmrime PRIVATE GLOG_USE_GLOG_EXPORT)
 
-# 静态库顺序敏感：librime 依赖 glog / opencc / marisa / leveldb / yaml-cpp
+# 静态库顺序敏感：librime 依赖 glog / opencc / marisa / leveldb / yaml-cpp；
+# lua 插件（librime-lua）依赖 liblua.a，必须排在 librime.a 之后
 target_link_libraries(hmrime PRIVATE
   ${PREBUILT_ROOT}/lib/librime.a
+  ${PREBUILT_ROOT}/lib/liblua.a
   ${PREBUILT_ROOT}/lib/libglog.a
   ${PREBUILT_ROOT}/lib/libopencc.a
   ${PREBUILT_ROOT}/lib/libmarisa.a
