@@ -1,4 +1,4 @@
-﻿# 串行构建：拿 .tmp/build.lock 后调用 build-hap.ps1
+# 串行构建：拿 .tmp/build.lock 后调用 build-hap.ps1
 # 目的：多个子代理并行工作时，entry/build 是共享目录，必须互斥构建。
 # 用法: powershell -ExecutionPolicy Bypass -File scripts\build-serialized.ps1 [-Task assembleHap] [-TimeoutSec 900]
 param(
@@ -26,6 +26,17 @@ while ($true) {
         break
     } catch {
         $waited = $true
+        # 陈旧锁自愈：锁里记录的 pid 已不存在（构建进程被中断/杀掉）→ 删掉重抢
+        if (Test-Path $lock) {
+            $holder = 0
+            $first = (Get-Content $lock -ErrorAction SilentlyContinue | Select-Object -First 1)
+            if ($first -match '^(\d+)') { $holder = [int]$Matches[1] }
+            if ($holder -gt 0 -and -not (Get-Process -Id $holder -ErrorAction SilentlyContinue)) {
+                Write-Host "[build-serialized] 陈旧锁（pid $holder 已退出），删除后重试"
+                Remove-Item $lock -ErrorAction SilentlyContinue
+                continue
+            }
+        }
         if ($sw.Elapsed.TotalSeconds -gt $TimeoutSec) {
             Write-Host "[build-serialized] 等锁超时（$TimeoutSec s），仍被占用："
             if (Test-Path $lock) { Get-Content $lock }

@@ -30,7 +30,7 @@
       {
         "name": "InputMethodExtAbility",
         "srcEntry": "./ets/inputmethod/InputMethodExtAbility.ets",
-        "icon": "$media:app_icon",
+        "icon": "$media:ic_ime_symbol",
         "label": "$string:ext_label",
         "description": "$string:ext_desc",
         "type": "inputMethod",
