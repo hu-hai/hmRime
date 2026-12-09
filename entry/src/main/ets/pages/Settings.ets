@@ -23,8 +23,10 @@ import fs from '@ohos.file.fs';
 import libhmrime from 'libhmrime.so';
 // 首启隐私弹窗：同意状态只在 filesDir 里记一个版本号，不碰引擎/用户数据
 import {
-  PrivacyGate, privacyAcknowledged, savePrivacyAck, openExternalUrl, PRIVACY_URL, USER_AGREEMENT_URL
+  PrivacyGate, privacyAcknowledged, savePrivacyAck, openExternalUrl
 } from './PrivacyGate';
+// 合规链接统一在 common/Links.ets 里维护（华为要求：不得指向 GitHub/博客/云笔记）
+import { PRIVACY_URL, TERMS_URL } from '../common/Links';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/SettingsPage';
@@ -726,8 +728,7 @@ struct Settings {
 
               Row() {
                 Text('联系方式').fontSize(14).width(88)
-                Text('TODO@example.com').fontSize(13).fontColor('#3C4043').layoutWeight(1)
-                  .copyOption(CopyOptions.LocalDevice)
+                Text('请填写联系邮箱').fontSize(13).fontColor('#3C4043').layoutWeight(1)
               }.width('100%').height(34)
 
               Text('法律条款').fontSize(13).fontColor('#5F6368').width('100%').margin({ top: 8, bottom: 6 })
@@ -737,7 +738,7 @@ struct Settings {
                   .onClick(() => { this.openUrl(PRIVACY_URL); })
                 Text('《用户协议》').fontSize(14).fontColor('#C25A00')
                   .decoration({ type: TextDecorationType.Underline })
-                  .onClick(() => { this.openUrl(USER_AGREEMENT_URL); })
+                  .onClick(() => { this.openUrl(TERMS_URL); })
               }.width('100%')
 
               Row() {

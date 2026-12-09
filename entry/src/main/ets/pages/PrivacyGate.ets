@@ -10,19 +10,21 @@
  *
  * 组件本身是普通 @Component（不是 @Entry），由 pages/Settings.ets 在首屏承载，
  * 这样 EntryAbility 仍然只 loadContent('pages/Settings')，不必改 entryability。
+ *
+ * 政策/协议 URL 统一来自 common/Links.ets：华为《隐私政策链接规范 FAQ》禁止
+ * 链接指向博客、微博、GitHub、云笔记等第三方内容平台。
  */
 import { common, Want } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import fs from '@ohos.file.fs';
+import { PRIVACY_URL, TERMS_URL } from '../common/Links';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/Privacy';
 
 /** 改这个日期即视为政策更新，已同意的用户会再次看到弹窗 */
 export const POLICY_VERSION: string = '2026-12-10';
-export const PRIVACY_URL: string = 'https://hu-hai.github.io/hmRime/privacy-policy.html';
-export const USER_AGREEMENT_URL: string = 'https://hu-hai.github.io/hmRime/user-agreement.html';
 const ACK_FILE: string = 'privacy-ack.json';
 
 /** privacy-ack.json 的结构；只记版本和时间，不记任何设备/用户信息 */
@@ -58,8 +60,7 @@ export function privacyAcknowledged(ctx: common.Context): boolean {
 export function savePrivacyAck(ctx: common.Context): boolean {
   const ack: PrivacyAck = { policyVersion: POLICY_VERSION, at: new Date().toISOString() };
   try {
-    const file = fs.openSync(ackFilePath(ctx),
-      fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+    const file = fs.openSync(ackFilePath(ctx), fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
     fs.writeSync(file.fd, JSON.stringify(ack));
     fs.closeSync(file);
     hilog.info(DOMAIN, TAG, 'privacy ack saved version=%{public}s', POLICY_VERSION);
@@ -97,45 +98,58 @@ export struct PrivacyGate {
     Column() {
       Column() {
         Text('用户协议与隐私政策')
-          .fontSize(22).fontWeight(FontWeight.Bold).width('100%').margin({ bottom: 14 })
+          .fontSize(22)
+          .fontWeight(FontWeight.Bold)
+          .width('100%')
+          .margin({ bottom: 14 })
 
         Text('橙子Rime输入法完全在本机运行，不收集、不上传你的输入内容。')
-          .fontSize(15).fontColor('#3C4043').width('100%').lineHeight(24)
+          .fontSize(15)
+          .fontColor('#3C4043')
+          .width('100%')
+          .lineHeight(24)
           .margin({ bottom: 16 })
 
         Text('同意前，我们不会启动输入引擎，也不会读写任何用户数据。')
-          .fontSize(13).fontColor('#5F6368').width('100%').lineHeight(20)
+          .fontSize(13)
+          .fontColor('#5F6368')
+          .width('100%')
+          .lineHeight(20)
           .margin({ bottom: 18 })
 
         Row({ space: 6 }) {
-          Text('请阅读')
-            .fontSize(14).fontColor('#5F6368')
-          Text('《隐私政策》')
-            .fontSize(14).fontColor('#C25A00').decoration({ type: TextDecorationType.Underline })
+          Text('请阅读').fontSize(14).fontColor('#5F6368')
+          Text('《隐私政策》').fontSize(14).fontColor('#C25A00')
+            .decoration({ type: TextDecorationType.Underline })
             .onClick(() => { this.open(PRIVACY_URL); })
-          Text('与')
-            .fontSize(14).fontColor('#5F6368')
-          Text('《用户协议》')
-            .fontSize(14).fontColor('#C25A00').decoration({ type: TextDecorationType.Underline })
-            .onClick(() => { this.open(USER_AGREEMENT_URL); })
-        }
-        .width('100%')
-        .margin({ bottom: 26 })
+          Text('与').fontSize(14).fontColor('#5F6368')
+          Text('《用户协议》').fontSize(14).fontColor('#C25A00')
+            .decoration({ type: TextDecorationType.Underline })
+            .onClick(() => { this.open(TERMS_URL); })
+        }.width('100%').margin({ bottom: 26 })
 
         Row({ space: 12 }) {
           Button('不同意')
-            .fontSize(15).height(40).layoutWeight(1)
-            .backgroundColor('#E8EAED').fontColor('#3C4043')
+            .fontSize(15)
+            .height(40)
+            .layoutWeight(1)
+            .backgroundColor('#E8EAED')
+            .fontColor('#3C4043')
             .onClick(() => { this.onReject(); })
           Button('同意并继续')
-            .fontSize(15).height(40).layoutWeight(1)
-            .backgroundColor('#FF7A00').fontColor(Color.White)
+            .fontSize(15)
+            .height(40)
+            .layoutWeight(1)
+            .backgroundColor('#FF7A00')
+            .fontColor(Color.White)
             .onClick(() => { this.onAgree(); })
-        }
-        .width('100%')
+        }.width('100%')
 
         Text('点击「同意并继续」即表示你已阅读并同意上述政策。')
-          .fontSize(11).fontColor('#9AA0A6').width('100%').margin({ top: 12 })
+          .fontSize(11)
+          .fontColor('#9AA0A6')
+          .width('100%')
+          .margin({ top: 12 })
       }
       .width('100%')
       .constraintSize({ maxWidth: 560 })
