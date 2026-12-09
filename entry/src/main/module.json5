@@ -13,9 +13,9 @@
         "name": "EntryAbility",
         "srcEntry": "./ets/entryability/EntryAbility.ets",
         "description": "$string:EntryAbility_desc",
-        "icon": "$media:app_icon",
+        "icon": "$media:app_icon_opaque",
         "label": "$string:EntryAbility_label",
-        "startWindowIcon": "$media:app_icon",
+        "startWindowIcon": "$media:app_icon_opaque",
         "startWindowBackground": "$color:start_window_background",
         "exported": true,
         "skills": [
@@ -30,6 +30,7 @@
       {
         "name": "InputMethodExtAbility",
         "srcEntry": "./ets/inputmethod/InputMethodExtAbility.ets",
+        "icon": "$media:app_icon_opaque",
         "label": "$string:ext_label",
         "description": "$string:ext_desc",
         "type": "inputMethod",

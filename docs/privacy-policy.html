@@ -18,7 +18,7 @@ code{background:#f4f4f4;padding:1px 5px;border-radius:4px;font-size:13px}a{color
 <h2>二、哪些数据会保存在你的设备上</h2>
 <table>
 <tr><th>数据</th><th>存放位置</th><th>用途</th><th>是否可删除</th></tr>
-<tr><td>输入设置（候选数、字号、方案、皮肤、明暗等）</td><td>应用沙箱内 <code>files/settings-v2.json</code></td><td>记住你的偏好</td><td>设置页可重置；卸载即删除</td></tr>
+<tr><td>输入设置（候选数、字号、方案、皮肤、明暗等）</td><td>应用沙箱内的设置与方案文件（<code>settings-v2.json</code>、<code>*.custom.yaml</code>、<code>locale.yaml</code> 等）</td><td>记住你的偏好</td><td>设置页可重置；卸载即删除</td></tr>
 <tr><td>用户词（你选过的字词及词频）</td><td>应用沙箱内 <code>rime-user/</code> 下的用户词典</td><td>让常用词排得更靠前</td><td>设置页可清空/导出</td></tr>
 <tr><td>自定义短语</td><td><code>rime-user/custom_phrase.txt</code></td><td>你自定义的快捷输入</td><td>设置页可编辑/清空</td></tr>
 <tr><td>方案包与词库</td><td>应用沙箱内 <code>rime-shared/</code>、<code>rime-user/</code></td><td>供输入法引擎读取</td><td>卸载即删除</td></tr>

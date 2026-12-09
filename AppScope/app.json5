@@ -3,8 +3,8 @@
     "bundleName": "org.hmrime.ime",
     "vendor": "hmrime",
     "versionCode": 1000000,
-    "versionName": "0.1.0",
-    "icon": "$media:app_icon",
+    "versionName": "1.0.0",
+    "icon": "$media:app_icon_opaque",
     "label": "$string:app_name"
   }
 }

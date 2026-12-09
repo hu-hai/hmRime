@@ -6,7 +6,7 @@
  * Builder 里的高亮/数字不会重建（表现就是「点了没反应，重开才变」）。
  * 所以所有依赖状态的控件都直接写在 build() 里，让依赖绑定生效。
  */
-import { common } from '@kit.AbilityKit';
+import { common, bundleManager } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   loadSettings, saveSettings, resetSettings, currentSettings, publishSettings, subscribeSettingsRequest, subscribeSnapshot, adoptSettings, requestSettings,
@@ -19,18 +19,28 @@ import { UserDictRequest, UserDictResult, writeRequest, readResult, saveImportTe
 import { scanSchemas, pickSchemeFiles, importSchemeFiles, ImportReport, SchemaEntry, removeSchema,
   friendlyImportError } from '../common/SchemeImport';
 import { util } from '@kit.ArkTS';
+import fs from '@ohos.file.fs';
 import libhmrime from 'libhmrime.so';
+// 首启隐私弹窗：同意状态只在 filesDir 里记一个版本号，不碰引擎/用户数据
+import {
+  PrivacyGate, privacyAcknowledged, savePrivacyAck, openExternalUrl, PRIVACY_URL, USER_AGREEMENT_URL
+} from './PrivacyGate';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/SettingsPage';
 const DARK_AUTO = 'auto';
-const APP_VERSION = '0.1.0 (内测)';
+/** 版本号展示的兜底值：正常从 bundleManager 读，读不到时用它 */
+const APP_VERSION_FALLBACK = '1.0.0';
 /** 内置方案不允许在设置页删除 */
 const BUILTIN_SCHEMAS: string[] = ['luna_pinyin', 'double_pinyin', 'double_pinyin_fuzhu'];
 
 @Entry
 @Component
 struct Settings {
+  /** 首启隐私弹窗：false 时整页只显示弹窗，且不初始化任何设置/引擎相关逻辑 */
+  @State privacyAcked: boolean = true;
+  /** 版本号（bundleManager 读的是真实 versionName，不再写死） */
+  @State appVersion: string = APP_VERSION_FALLBACK;
   @State candidateLimit: number = 9;
   @State fontSize: number = 17;
   @State darkMode: string = DARK_AUTO;
@@ -65,10 +75,36 @@ struct Settings {
   @State luaProbe: string = '检测中…';
 
   aboutToAppear(): void {
+    this.appVersion = this.readVersionName();
+    if (!privacyAcknowledged(this.ctx)) {
+      // 首启（或政策版本更新）：只显示隐私弹窗。同意前不 subscribeSettingsRequest、
+      // 不 requestSettings、不 probeLua —— 即不碰设置文件、不读用户数据、不自检引擎。
+      this.privacyAcked = false;
+      hilog.info(DOMAIN, TAG, 'privacy gate shown (not acknowledged)');
+      return;
+    }
+    this.privacyAcked = true;
+    this.startup();
+  }
+
+  /** 版本号用 bundleManager 读真实 versionName（AppScope/app.json5） */
+  private readVersionName(): string {
+    try {
+      const info: bundleManager.BundleInfo =
+        bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
+      return info.versionName.length > 0 ? info.versionName : APP_VERSION_FALLBACK;
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'read version failed: %{public}s', (e as Error).message);
+      return APP_VERSION_FALLBACK;
+    }
+  }
+
+  /** 同意隐私政策后才执行的原 aboutToAppear 逻辑 */
+  private startup(): void {
     subscribeSettingsRequest(() => {
       publishSettings(currentSettings());
       this.loadLegal();
-  });
+    });
     // 扩展进程才是设置的真正持有者：打开页面先要一份快照，
     // 否则本页显示的是自己沙箱里的旧文件（真机症状：这里显示 5 个候选 / 麻薯，实际打字却是默认值）
     subscribeSnapshot((next: RimeSettings) => {
@@ -77,12 +113,51 @@ struct Settings {
     });
     requestSettings();
     this.reload();
-    // 诊断用：setup() 注册模块后查 lua_translator / lua_filter 是否在 registry 里
+    // 诊断用：setup() 注册模块后查 lua_translator / lua_filter 是否在 registry 里。
+    // 这是"同意隐私政策之后"才做的事（原在 EntryAbility.onCreate，属同意前动引擎）。
     try {
       this.luaProbe = libhmrime.probeLua();
+      this.writeLuaProbe();
     } catch (e) {
       this.luaProbe = '检测失败';
     }
+  }
+
+  /**
+   * lua 自检结果落一份到 filesDir：设备上 hilog 常被过滤，文件是唯一可读证据。
+   * 只在 startup() 里调用，即用户同意隐私政策之后才写。
+   */
+  private writeLuaProbe(): void {
+    try {
+      const path: string = `${this.ctx.filesDir}/lua-probe.txt`;
+      const file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+      fs.writeSync(file.fd, this.luaProbe);
+      fs.closeSync(file);
+      hilog.info(DOMAIN, TAG, 'lua probe: %{public}s', this.luaProbe);
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'lua probe write failed');
+    }
+  }
+
+  /** 同意：落盘后立即跑本来该在 aboutToAppear 里做的事，不用重启应用 */
+  private acceptPrivacy(): void {
+    savePrivacyAck(this.ctx);
+    this.privacyAcked = true;
+    this.startup();
+  }
+
+  /** 不同意：按应用市场要求直接退出，不进设置页 */
+  private rejectPrivacy(): void {
+    hilog.info(DOMAIN, TAG, 'privacy rejected');
+    try {
+      (getContext(this) as common.UIAbilityContext).terminateSelf();
+    } catch (e) {
+      hilog.error(DOMAIN, TAG, 'terminateSelf failed: %{public}s', (e as Error).message);
+    }
+  }
+
+  private openUrl(url: string): void {
+    openExternalUrl(getContext(this) as common.UIAbilityContext, url);
   }
 
   private reload(): void {
@@ -356,6 +431,8 @@ struct Settings {
 
   build() {
     Column() {
+      if (this.privacyAcked) {
+        Column() {
       Row() {
         Text('鸿蒙 Rime 设置').fontSize(20).fontWeight(FontWeight.Bold).layoutWeight(1)
         Text(this.hint).fontSize(12).fontColor('#5F6368').maxLines(1)
@@ -633,13 +710,35 @@ struct Settings {
         TabContent() {
           Scroll() {
             Column() {
-              Text('鸿蒙 Rime').fontSize(17).fontWeight(FontWeight.Bold).width('100%')
-              Text('基于 librime 的鸿蒙 PC 输入法（侧载内测版）').fontSize(12).fontColor('#5F6368')
-                .width('100%').margin({ bottom: 12 })
+              Text('橙子Rime输入法').fontSize(17).fontWeight(FontWeight.Bold).width('100%')
+              Text('基于 librime 的鸿蒙 PC 输入法（个人开发者作品，非 Rime 官方产品）')
+                .fontSize(12).fontColor('#5F6368').width('100%').margin({ bottom: 12 })
+
               Row() {
                 Text('版本').fontSize(14).width(88)
-                Text(APP_VERSION).fontSize(14).fontColor('#3C4043')
+                Text(this.appVersion).fontSize(14).fontColor('#3C4043')
               }.width('100%').height(34)
+
+              Row() {
+                Text('开源许可').fontSize(14).width(88)
+                Text('详见应用内 NOTICE 文件与下方第三方声明').fontSize(13).fontColor('#3C4043').layoutWeight(1)
+              }.width('100%').height(34)
+
+              Row() {
+                Text('联系方式').fontSize(14).width(88)
+                Text('TODO@example.com').fontSize(13).fontColor('#3C4043').layoutWeight(1)
+                  .copyOption(CopyOptions.LocalDevice)
+              }.width('100%').height(34)
+
+              Text('法律条款').fontSize(13).fontColor('#5F6368').width('100%').margin({ top: 8, bottom: 6 })
+              Row({ space: 16 }) {
+                Text('《隐私政策》').fontSize(14).fontColor('#C25A00')
+                  .decoration({ type: TextDecorationType.Underline })
+                  .onClick(() => { this.openUrl(PRIVACY_URL); })
+                Text('《用户协议》').fontSize(14).fontColor('#C25A00')
+                  .decoration({ type: TextDecorationType.Underline })
+                  .onClick(() => { this.openUrl(USER_AGREEMENT_URL); })
+              }.width('100%')
 
               Row() {
                 Text('Lua 组件').fontSize(14).width(88)
@@ -670,9 +769,19 @@ struct Settings {
       }
       .layoutWeight(1)
       .barMode(BarMode.Fixed)
+        }
+        .width('100%')
+        .height('100%')
+        .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+      } else {
+        // 首启/政策更新：整页只显示弹窗，背景里没有任何设置控件可点
+        PrivacyGate({
+          onAgree: () => { this.acceptPrivacy(); },
+          onReject: () => { this.rejectPrivacy(); }
+        })
+      }
     }
     .width('100%')
     .height('100%')
-    .padding({ left: 16, right: 16, top: 8, bottom: 8 })
   }
 }
