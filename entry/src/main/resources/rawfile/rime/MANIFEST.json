@@ -1,20 +1,23 @@
 {
-    "dataVersion":  "d5ff347babd1",
-    "files":  [
-                  "default.yaml",
-                  "default.custom.yaml",
-                  "key_bindings.yaml",
-                  "symbols.yaml",
-                  "punctuation.yaml",
-                  "pinyin.yaml",
-                  "essay.txt",
-                  "luna_pinyin.schema.yaml",
-                  "luna_pinyin.dict.yaml",
-                  "double_pinyin.schema.yaml",
-                  "stroke.schema.yaml",
-                  "stroke.dict.yaml",
-                  "lua/date.lua",
-                  "lua/time.lua"
-              ],
-    "generated":  "2026-12-09T14:43:04"
+    "dataVersion": "lua5-20261209e",
+    "files": [
+        "default.yaml",
+        "default.custom.yaml",
+        "key_bindings.yaml",
+        "symbols.yaml",
+        "punctuation.yaml",
+        "pinyin.yaml",
+        "essay.txt",
+        "luna_pinyin.schema.yaml",
+        "luna_pinyin.dict.yaml",
+        "double_pinyin.schema.yaml",
+        "stroke.schema.yaml",
+        "stroke.dict.yaml",
+        "lua/date.lua",
+        "lua/time.lua",
+        "double_pinyin_fuzhu.schema.yaml",
+        "double_pinyin.custom.yaml",
+        "luna_pinyin.custom.yaml"
+    ],
+    "generated": "2026-12-09T15:17:07"
 }

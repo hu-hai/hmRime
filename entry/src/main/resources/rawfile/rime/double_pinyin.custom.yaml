@@ -1,0 +1,4 @@
+patch:
+  engine/translators/+:
+    - lua_translator@*date
+    - lua_translator@*time

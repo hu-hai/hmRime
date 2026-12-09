@@ -53,6 +53,12 @@ foreach ($f in $Files) {
   $copied += $f
 }
 
+# 方案补丁（custom patch）：官方 schema 会被本脚本覆盖，lua 挂载一律写在 *.custom.yaml 里
+foreach ($extra in @('double_pinyin.custom.yaml', 'luna_pinyin.custom.yaml')) {
+  $p = Join-Path $Target $extra
+  if (Test-Path $p) { $copied += $extra } else { Write-Warning "缺少 $extra，lua 翻译器不会生效" }
+}
+
 # lua 脚本：随包分发的 librime-lua 示例（rawfile/rime/lua/ 下已 vendored）
 $luaDir = Join-Path $Target 'lua'
 if (Test-Path $luaDir) {

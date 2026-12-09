@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Rime 数据准备：把 rawfile 里的方案数据铺到应用沙箱，供 librime 直接读文件路径。
  *
  * librime 只认真实文件路径（RimeTraits.shared_data_dir / user_data_dir），
@@ -76,7 +76,7 @@ function rimeFiles(context: common.Context): string[] {
 }
 
 /** 数据版本；方案数据更新后 +1 可触发重新铺盘 */
-const DATA_VERSION = '30';
+const DATA_VERSION = '35';
 
 
 /** 递归删除目录/文件（fileIo 的 rmdirSync 只删空目录，旧实现删不掉，导致旧数据一直残留） */

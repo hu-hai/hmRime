@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 候选窗面板。
  *
  * 布局： [中/英] [简/繁] [，/.]  拼音|  ｜ 1 候选  2 候选 …   ‹ 2 ›
@@ -328,7 +328,7 @@ struct CandidatePanel {
     if (this.preedit.length > 0) {
       row1 += GAP + this.measureVp(this.preeditWithCaret(), this.fontSize) + 6;
     } else {
-      row1 += GAP + this.measureVp(this.status.length > 0 ? this.status : '鸿蒙 Rime · 就绪', 11) + 6;
+      row1 += GAP + this.measureVp(this.status, 11) + 6;
     }
     if (this.page > 0 || !this.lastPage) {
       // 翻页块：‹(ARROW_W) + 2 + 页码 + 2 + ›(ARROW_W)
@@ -774,7 +774,7 @@ struct CandidatePanel {
             .layoutWeight(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
         } else {
-          Text(this.status.length > 0 ? this.status : '鸿蒙 Rime · 就绪')
+          Text(this.status)
             .fontSize(11)
             .fontColor(this.hintColor())
             .maxLines(1)

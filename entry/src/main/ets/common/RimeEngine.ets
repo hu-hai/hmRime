@@ -1,4 +1,4 @@
-﻿/**
+/**
  * librime 会话封装（进程内单例）。
  *
  * 设计要点：
@@ -248,6 +248,31 @@ class RimeEngineImpl {
       const sharedDir = prepareRimeData(context);
       this.sharedDir = sharedDir;
       const userDirForLog: string = prepareUserData(context);
+      // 诊断：数据版本 / 戳 / lua 目录 / build 内容，四个值能区分"没铺数据"和"没部署"
+      try {
+        const ver: string = packagedDataVersion(context);
+        let stamp: string = 'missing';
+        try {
+          stamp = fs.readTextSync(`${sharedDir}/.data-version`);
+        } catch (e) {
+          stamp = 'missing';
+        }
+        let lua: string = 'no';
+        try {
+          lua = String(fs.accessSync(`${sharedDir}/lua`));
+        } catch (e) {
+          lua = 'no';
+        }
+        let buildCount: number = -1;
+        try {
+          buildCount = fs.listFileSync(`${userDirForLog}/build`).length;
+        } catch (e) {
+          buildCount = -1;
+        }
+        this.diag(`init ver=${ver} stamp=${stamp} lua=${lua} build=${buildCount} shared=${sharedDir}`);
+      } catch (e) {
+        this.diag('init diag failed');
+      }
     // 先铺随包的预编译索引：绝大多数情况下这一步就够了，不需要现场编译
     seedPrebuild(context, userDirForLog, packagedDataVersion(context));
       // librime 不会自己建 log 目录，目录不存在时日志静默丢弃
@@ -296,10 +321,58 @@ class RimeEngineImpl {
       // 每个进程启动时都把 page_size 对齐一次：设置事件可能只被另一份扩展进程收到，
       // 本进程的 build 就还停在旧值（真机现象：设置 4 仍返回 5 个候选）。
       await this.reconcilePageSize(context, userDir);
+      // 诊断（用 error 级 + 唯一数字，避免 hilog 丢弃/去重）：shared 里方案是否带 lua、lua 目录内容
+      try {
+        const uniq: string = String(Date.now());
+        const schemaText: string = fs.readTextSync(`${sharedDir}/double_pinyin.schema.yaml`);
+        const luaCount: number = schemaText.split('lua_translator').length - 1;
+        const dateCount: number = schemaText.split('date.lua').length - 1;
+        let luaFiles: string = 'N/A';
+        try {
+          luaFiles = fs.listFileSync(`${sharedDir}/lua`).join(',');
+        } catch (e) {
+          luaFiles = 'no-lua-dir';
+        }
+        let builtLua: string = 'n/a';
+        try {
+          const built: string = fs.readTextSync(`${userDir}/build/double_pinyin.schema.yaml`);
+          builtLua = String(built.split('lua_translator').length - 1);
+        } catch (e) {
+          builtLua = 'no-build-schema';
+        }
+        hilog.error(DOMAIN, TAG, 'PROBE2 u=%{public}s luaComp=%{public}s trans=%{public}d date=%{public}d builtLua=%{public}s files=%{public}s',
+          uniq, String(hasComponent('lua_translator')), luaCount, dateCount, builtLua, luaFiles);
+        // PROBE3: 编译产物里的 translators 段 + 本次 rime 日志里 lua 相关行
+        try {
+          const built2: string = fs.readTextSync(`${userDir}/build/double_pinyin.schema.yaml`);
+          const idx: number = built2.indexOf('translators:');
+          const seg: string = idx >= 0 ? built2.substring(idx, idx + 320) : 'no-translators-seg';
+          hilog.error(DOMAIN, TAG, 'PROBE3 translators=%{public}s', seg.replace(/\n/g, '\\n'));
+        } catch (e) {
+          hilog.error(DOMAIN, TAG, 'PROBE3 schema fail %{public}s', (e as Error).message);
+        }
+        try {
+          const logDir: string = `${userDir}/log`;
+          const names: string[] = fs.listFileSync(logDir);
+          const info: string[] = names.filter((n: string) => n.indexOf('INFO') >= 0).sort();
+          if (info.length > 0) {
+            const text: string = fs.readTextSync(`${logDir}/${info[info.length - 1]}`);
+            const hits: string[] = text.split('\n').filter((ln: string) =>
+              ln.toLowerCase().indexOf('lua') >= 0).slice(-6);
+            hilog.error(DOMAIN, TAG, 'PROBE3 rimeLogLua=%{public}s', hits.join(' || ').substring(0, 900));
+          }
+        } catch (e) {
+          hilog.error(DOMAIN, TAG, 'PROBE3 log fail %{public}s', (e as Error).message);
+        }
+      } catch (e) {
+        hilog.error(DOMAIN, TAG, 'PROBE2 u=%{public}s readFail=%{public}s',
+          String(Date.now()), (e as Error).message);
+      }
       this.ready = true;
       this.errorText = '';
       // 恢复上次的输入状态（相当于 Rime 里「配置改完重新部署后按配置生效」）
       this.applySavedModes();
+      this.pushPanelKeys(loadSettings(context));
       hilog.info(DOMAIN, TAG, 'ready %{public}dms, zh_hans=%{public}s',
         Date.now() - started, String(getOption('zh_hans')));
       // 自检：立刻送一个 'n'，看引擎是否真的接了会话
@@ -353,6 +426,35 @@ class RimeEngineImpl {
    * 产物是否齐全由 `.deployed` 里的 `:ok` 后缀表达——部署成功（librime 报 0 failure）
    * 才写这个后缀，所以「有表但方案没编译完」的半成品不会被误判成已部署。
    */
+  /**
+   * 诊断用的落盘日志：hilog 的环形缓冲经常被刷屏冲掉，关键一次的初始化信息抓不到。
+   * 只保留最近 64KB，滚动覆盖，不影响功能。
+   */
+  private diag(msg: string): void {
+    try {
+      const ctx = this.appContext;
+      if (ctx === undefined) {
+        return;
+      }
+      const p: string = `${ctx.filesDir}/diag.log`;
+      let prev: string = '';
+      try {
+        if (fs.statSync(p).size < 65536) {
+          prev = fs.readTextSync(p);
+        }
+      } catch (e) {
+        prev = '';
+      }
+      // 同时打到 hilog：沙箱目录可能因进程不同而不可见，日志是唯一跨进程可见的通道
+      hilog.info(DOMAIN, TAG, 'diag %{public}s', msg);
+      const f = fs.openSync(p, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+      fs.writeSync(f.fd, prev + new Date().toISOString() + ' ' + msg + '\n');
+      fs.closeSync(f);
+    } catch (e) {
+      // 诊断失败不影响主流程
+    }
+  }
+
   private fingerprint(userDir: string): string {
     const head: string = `${rimeVersion()}:d${this.dataVersion}`;
     let names: string[] = [];
@@ -454,6 +556,7 @@ class RimeEngineImpl {
   private async deployIfChanged(userDir: string): Promise<boolean> {
     const stampPath: string = userDir + '/.deployed';
     const fp: string = this.fingerprint(userDir);
+    this.diag(`deploy check fp=${fp.slice(0, 48)} userDir=${userDir}`);
     let last: string = '';
     try {
       last = fs.readTextSync(stampPath);
@@ -466,6 +569,7 @@ class RimeEngineImpl {
       // 此时戳却是新的 —— 典型症状是 schemaId() 退化成 ".default"、按键全透传。
       if (this.compiledSchemasPresent(userDir)) {
         hilog.info(DOMAIN, TAG, 'deploy skipped (fingerprint unchanged)');
+        this.diag('deploy skipped (fingerprint unchanged)');
         panelStorage.setOrCreate(KEY_STATUS, '');
         return true;
       }
@@ -1252,17 +1356,22 @@ class RimeEngineImpl {
           s.schema, this.currentSchema());
       }
     }
-    panelStorage.setOrCreate<number>(KEY_LIMIT, s.candidateLimit);
-    panelStorage.setOrCreate<number>(KEY_FONT, s.fontSize);
-    panelStorage.setOrCreate<string>(KEY_DARK, s.darkMode);
-    panelStorage.setOrCreate<string>(KEY_SKIN, s.skin);
-    panelStorage.setOrCreate<string>(KEY_LAYOUT, s.layout);
+    this.pushPanelKeys(s);
     this.publish();
     // 回读引擎自己的 option，区分「没送到引擎」和「送了但引擎不认」
     hilog.info(DOMAIN, TAG, 'live settings applied want zh_hans=%{public}s ascii_punct=%{public}s limit=%{public}d | engine zh_hans=%{public}s ascii_punct=%{public}s',
       String(s.simplified), String(!s.punct), s.candidateLimit,
       String(getOption('zh_hans')), String(getOption('ascii_punct')));
     return true;
+  }
+  /** 把「界面相关的设置」推进面板 storage：重建后必须重推一次，
+   *  否则皮肤/候选数会停在进程启动前的默认值（真机表现为重建完皮肤不对、切一次输入法才对）。 */
+  private pushPanelKeys(s: RimeSettings): void {
+    panelStorage.setOrCreate<number>(KEY_LIMIT, s.candidateLimit);
+    panelStorage.setOrCreate<number>(KEY_FONT, s.fontSize);
+    panelStorage.setOrCreate<string>(KEY_DARK, s.darkMode);
+    panelStorage.setOrCreate<string>(KEY_SKIN, s.skin);
+    panelStorage.setOrCreate<string>(KEY_LAYOUT, s.layout);
   }
   /** 手动重新部署：删 build 后走 librime 的完整部署流程（设置页/定制改完之后用） */
   async redeploy(context: common.Context): Promise<boolean> {
@@ -1487,7 +1596,8 @@ class RimeEngineImpl {
       const cm: string | undefined = ctx.candidates[i].comment;
       comments.push(cm === undefined ? '' : cm);
     }
-    hilog.debug(DOMAIN, TAG, 'publish preedit="%{public}s" cands=%{public}d', ctx.preedit, texts.length);
+    hilog.debug(DOMAIN, TAG, 'publish preedit="%{public}s" cands=%{public}d all=%{public}s',
+      ctx.preedit, texts.length, texts.join('|'));
     panelStorage.setOrCreate<string>(KEY_PREEDIT, ctx.preedit);
     panelStorage.setOrCreate<string>(KEY_CANDIDATES, JSON.stringify(texts));
     panelStorage.setOrCreate<string>(KEY_COMMENTS, JSON.stringify(comments));

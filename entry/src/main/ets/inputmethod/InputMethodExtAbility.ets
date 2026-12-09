@@ -165,6 +165,8 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
         this.controller = kbController;
         this.client = textClient;
         this.preeditLen = 0;
+        // 诊断：扩展进程的 filesDir 到底是什么（app 与扩展可能不是同一个沙箱）
+        hilog.info(DOMAIN, TAG, 'ext filesDir=%{public}s', this.context.filesDir);
         // 切窗口/换输入框时上一个会话可能没有 inputStop（实测切窗不触发），
         // 引擎里会残留上一段 preedit，面板就会"自己又冒出来"。
         // 这里主动清会话，保证新焦点是干净状态。
@@ -337,6 +339,13 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
    * 两条通道（keyEvent / keyDown）可能同时送来同一个键：
    * 同一 keysym 在 20ms 内只处理一次，避免重复上字。
    */
+  /** 未就绪时的候选窗提示：首次部署/重新部署/崩溃恢复都走这一条 */
+  private readyHint(): string {
+    if (!RimeEngine.isReady()) {
+      return '输入法准备中…';
+    }
+    return '';
+  }
   private processSymbol(sym: number): boolean {
     // 隐私模式（密码框）：不经过引擎，按键原样交给应用，既不组字也不学习
     if (this.privateMode) {
@@ -350,7 +359,22 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       this.otherKeyDuringShift = true;
     }
     if (!RimeEngine.isReady()) {
-      return false;
+      // 未就绪时**必须吞掉按键**：返回 false 会让字符直接上屏（重新部署后
+      // 表现为「在别的应用里打出来的全是英文、还没有候选框」）。同时把
+      // 初始化踢起来，并让候选窗给出可见提示。
+      panelStorage.setOrCreate(KEY_STATUS, this.readyHint());
+      RimeEngine.ensureReady(this.context)
+        .then((ok: boolean) => {
+          hilog.info(DOMAIN, TAG, 'lazy ready ok=%{public}s', String(ok));
+          if (ok) {
+            panelStorage.setOrCreate(KEY_STATUS, '');
+            publishSnapshot(loadSettings(this.context));
+          }
+        })
+        .catch((e: Error) => {
+          hilog.warn(DOMAIN, TAG, 'lazy ready failed: %{public}s', e.message);
+        });
+      return true;
     }
     const now = Date.now();
     const last: number = this.recentKeys.get(sym) ?? 0;
@@ -893,6 +917,11 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       if (ctx.preedit.length > 0 || ctx.candidates.length > 0) {
         return;
       }
+      // 部署过程中也不收：状态文字就是用户唯一能看到进度的界面
+      const status: string = String(panelStorage.get(KEY_STATUS) ?? '');
+      if (status.startsWith('部署')) {
+        return;
+      }
       // 不看 panelVisible：平台有时会在我们不知情时把已有窗口重新亮起来，
       // 只有「窗口对象存在 + 上下文为空」这个组合才说明该收。
       // 但要节流：原本每 150ms 无脑 hide + 打日志，日志把 hilog 环形缓冲刷满，
@@ -1074,7 +1103,11 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   /** 组合中/有候选才显示面板；其余时候收起来，避免挡住编辑内容 */
   private updatePanelVisibility(): void {
     const ctx = RimeEngine.context();
-    const composing: boolean = ctx.preedit.length > 0 || ctx.candidates.length > 0;
+    // 部署中是「有内容」的特例：此时没有组合串也没有候选，
+    // 但用户必须在面板里看到「部署中 N/M」，否则会以为输入法卡死。
+    const status: string = String(panelStorage.get(KEY_STATUS) ?? '');
+    const busy: boolean = status.startsWith('部署');
+    const composing: boolean = ctx.preedit.length > 0 || ctx.candidates.length > 0 || busy;
     if (!composing) {
       // 空面板（只剩状态文字）在切窗后很像「输入法卡住」，一律收起。
       if (this.panelVisible) {
