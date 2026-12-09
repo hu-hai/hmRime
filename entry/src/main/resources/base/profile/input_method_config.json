@@ -1,9 +1,23 @@
 {
   "subtypes": [
     {
-      "icon": "$media:ic_ime_symbol",
+      "icon": "$media:ic_subtype_quan",
       "id": "rime_pinyin",
       "label": "$string:subtype_pinyin_label",
+      "locale": "zh-CN",
+      "mode": "lower"
+    },
+    {
+      "icon": "$media:ic_subtype_shuang",
+      "id": "rime_double_pinyin",
+      "label": "$string:subtype_double_pinyin_label",
+      "locale": "zh-CN",
+      "mode": "lower"
+    },
+    {
+      "icon": "$media:ic_subtype_fu",
+      "id": "rime_fuzhu",
+      "label": "$string:subtype_fuzhu_label",
       "locale": "zh-CN",
       "mode": "lower"
     }

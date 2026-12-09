@@ -6,7 +6,7 @@
  *   `keyDown` / `keyUp` 的 KeyEvent 只有 { keyCode, keyAction }，只做兜底日志。
  * - 返回 true 表示输入法消费，宿主不会再收到这个键。
  */
-import { inputMethodEngine } from '@kit.IMEKit';
+import { inputMethod, inputMethodEngine, InputMethodSubtype } from '@kit.IMEKit';
 import { InputMethodExtensionAbility } from '@kit.IMEKit';
 import type { KeyEvent as InputKeyEvent } from '@ohos.multimodalInput.keyEvent';
 import { Action } from '@ohos.multimodalInput.keyEvent';
@@ -70,6 +70,8 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   /** 空面板看门狗：面板可见但引擎上下文为空时强制收起 */
   private panelWatchdog: number = -1;
   private panelVisible: boolean = false;
+  /** 上次观察到的 subtype id：只在它“变化”时切方案，冷启动仍以设置文件里的方案为准 */
+  private lastSubtypeId: string = '';
   /** 光标位置（px，来自 cursorContextChange） */
   private caretX: number = 0;
   private caretY: number = 0;
@@ -204,6 +206,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
             }
             this.lastDeployedStamp = this.deployedStamp();
             RimeEngine.publish();
+            this.syncSubtypeSchema();
           })
           .catch((err: Error) => {
             hilog.error(DOMAIN, TAG, 'ensureReady failed: %{public}s', err.message);
@@ -1251,6 +1254,58 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       });
     } catch (e) {
       hilog.error(DOMAIN, TAG, 'placePanel failed');
+    }
+  }
+
+  /**
+   * subtype 列表（系统「输入法列表」那几项）→ Rime 方案映射。
+   * SDK 没有 onSetSubtype/onSetSubtypeAsync 回调（openharmony 与 hms 都没有），
+   * 只能在 inputStart 里读 getCurrentInputMethodSubtype() 对比。
+   * 冷启动不覆盖设置文件里的方案：首次只记基线，之后切换才生效。
+   */
+  private schemaOfSubtype(id: string): string {
+    if (id === 'rime_double_pinyin') {
+      return 'double_pinyin';
+    }
+    if (id === 'rime_fuzhu') {
+      return 'double_pinyin_fuzhu';
+    }
+    if (id === 'rime_pinyin') {
+      return 'luna_pinyin';
+    }
+    return '';
+  }
+
+  private syncSubtypeSchema(): void {
+    try {
+      const st: InputMethodSubtype | undefined = inputMethod.getCurrentInputMethodSubtype();
+      if (st === undefined || st.id === undefined) {
+        return;
+      }
+      const id: string = st.id;
+      if (id === this.lastSubtypeId) {
+        return;
+      }
+      if (this.lastSubtypeId.length === 0) {
+        this.lastSubtypeId = id;
+        hilog.info(DOMAIN, TAG, 'subtype baseline %{public}s (settings wins)', id);
+        return;
+      }
+      const schema: string = this.schemaOfSubtype(id);
+      if (schema.length === 0) {
+        this.lastSubtypeId = id;
+        return;
+      }
+      if (!RimeEngine.isReady()) {
+        return; // 引擎未就绪：不记基线，下次 inputStart 重试
+      }
+      const ok: boolean = RimeEngine.applySchema(schema, this.context);
+      if (ok) {
+        this.lastSubtypeId = id;
+      }
+      hilog.info(DOMAIN, TAG, 'subtype %{public}s -> schema %{public}s ok=%{public}s', id, schema, String(ok));
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'syncSubtypeSchema failed');
     }
   }
 
