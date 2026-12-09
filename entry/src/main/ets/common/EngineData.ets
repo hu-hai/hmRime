@@ -407,11 +407,41 @@ export function prepareRimeData(context: common.Context): string {
     return sharedDir;
   }
 
-  // 版本变化时整目录重建：否则上一版遗留的方案文件会留在沙箱里，
-  // 被 librime 当成"要部署的方案"计入进度，甚至干扰部署。
+  // 版本变化时重建随包数据目录。**只删上次铺进去的那批文件**（记在 .data-files 清单里），
+  // 不整目录 removeTree：用户用 hdc 直接推进 rime-shared 的自定义文件、或者老版本导入物
+  // 还留在这里时，整目录删除会连人带数据一起清掉（导入物现在落 rime-user，但历史遗留的
+  // 老导入仍在 shared 里，用户还看得见它们）。
+  //
+  // 没有任何清单（本版第一次铺盘/老版本升级上来）：此时无法分辨"随包文件"和"用户文件"，
+  // 退回整目录重建一次做迁移，之后每次都是按清单精确清理，不再碰清单外的文件。
+  const listPath = `${sharedDir}/.data-files`;
+  let previous: string[] = [];
   try {
-    removeTree(sharedDir);
-    hilog.info(DOMAIN, TAG, 'rebuilt shared dir for data version %{public}s', version);
+    if (fs.accessSync(listPath)) {
+      previous = fs.readTextSync(listPath).split('\n').filter((s: string) => s.trim().length > 0);
+    }
+  } catch (e) {
+    previous = [];
+  }
+  try {
+    if (previous.length === 0) {
+      removeTree(sharedDir);
+      hilog.info(DOMAIN, TAG, 'rebuilt shared dir for data version %{public}s (migration, no file list)',
+        version);
+    } else {
+      let removed = 0;
+      for (const name of previous) {
+        try {
+          if (fs.accessSync(`${sharedDir}/${name}`)) {
+            fs.unlinkSync(`${sharedDir}/${name}`);
+            removed++;
+          }
+        } catch (e) {
+          // 单文件删不掉不影响重铺：下一步会覆盖同名文件
+        }
+      }
+      hilog.info(DOMAIN, TAG, 'stale files removed=%{public}d for data version %{public}s', removed, version);
+    }
   } catch (e) {
     hilog.warn(DOMAIN, TAG, 'clean shared dir failed: %{public}s', (e as BusinessError).message);
   }
@@ -471,6 +501,16 @@ export function prepareRimeData(context: common.Context): string {
     }
   } catch (e) {
     hilog.warn(DOMAIN, TAG, 'restore imported schemas failed: %{public}s', (e as BusinessError).message);
+  }
+
+  // 记下这一版铺进去的文件清单：下次重铺只删这份清单里的文件（见上面的重建逻辑），
+  // 清单外的用户文件（hdc 推的自定义、老版本导入遗留）一律保留。
+  try {
+    const lf = fs.openSync(listPath, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+    fs.writeSync(lf.fd, rimeFiles(context).join('\n'));
+    fs.closeSync(lf);
+  } catch (e) {
+    hilog.warn(DOMAIN, TAG, 'write data file list failed: %{public}s', (e as BusinessError).message);
   }
 
   const file = fs.openSync(stamp, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);

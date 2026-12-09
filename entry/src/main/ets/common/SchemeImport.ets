@@ -497,10 +497,38 @@ function validateSchemas(context: common.Context, ids: string[]): string[] {
   return missing;
 }
 
-/** 把方案写进 default.custom.yaml 的 schema_list（已存在的跳过） */
+/** 方案 id 允许进 schema_list 的字符集：去掉引号/花括号/空白等 YAML 特殊字符，防止拼出坏条目 */
+function safeSchemaId(id: string): string {
+  return id.replace(/[^A-Za-z0-9_.\-]/g, '');
+}
+
+/** 读 default.custom.yaml 里已登记的方案 id（兼容 `- schema: x` 与 `- {schema: x}` 两种写法） */
+function listedSchemas(text: string): string[] {
+  const ids: string[] = [];
+  const re = /-\s*(?:\{\s*)?schema:\s*([^\s#,}]+)/g;
+  let m: RegExpExecArray | null = re.exec(text);
+  while (m !== null) {
+    const id: string = safeSchemaId(m[1].trim());
+    if (id.length > 0 && ids.indexOf(id) < 0) {
+      ids.push(id);
+    }
+    m = re.exec(text);
+  }
+  return ids;
+}
+
+/**
+ * 把方案写进 default.custom.yaml 的 schema_list（已存在的跳过）。
+ *
+ * 两个坑（都是真机上会丢菜单的）：
+ *  1. 随包的 default.custom.yaml 用 flow 风格 `- {schema: luna_pinyin}` 写列表，
+ *     旧正则只认 `- schema:`，于是"已有的内置方案"被当空气，重写后列表只剩新导入的那个
+ *     —— 内置方案从菜单消失。
+ *  2. 这个文件同时存放 patch 的其它键（menu/page_size 由 RimeEngine.writePageSizePatch 写）。
+ *     旧实现从 `patch:` 起整段重写，会把 page_size 抹掉。现在只替换 `schema_list:` 那一段。
+ */
 function registerSchemas(context: common.Context, ids: string[]): void {
-  const dir = sharedDir(context);
-  const path = `${dir}/default.custom.yaml`;
+  const path = `${sharedDir(context)}/default.custom.yaml`;
   let text: string = '';
   if (exists(path)) {
     try {
@@ -509,41 +537,67 @@ function registerSchemas(context: common.Context, ids: string[]): void {
       text = '';
     }
   }
-  const listed: string[] = [];
-  const re = /-\s*schema:\s*([^\s#]+)/g;
-  let m: RegExpExecArray | null = re.exec(text);
-  while (m !== null) {
-    listed.push(m[1]);
-    m = re.exec(text);
-  }
+  const listed: string[] = listedSchemas(text);
   const added: string[] = [];
-  for (const id of ids) {
-    if (listed.indexOf(id) < 0 && added.indexOf(id) < 0) {
+  for (const raw of ids) {
+    const id: string = safeSchemaId(raw);
+    if (id.length > 0 && listed.indexOf(id) < 0 && added.indexOf(id) < 0) {
       added.push(id);
     }
   }
   if (added.length === 0) {
     return;
   }
-  if (text.length === 0) {
-    text = 'patch:\n  schema_list:\n';
-  }
-  let body: string = text;
-  if (body.indexOf('schema_list:') < 0) {
-    body += 'patch:\n  schema_list:\n';
-  }
-  for (const id of listed.concat(added)) {
-    // 先清掉既有条目，统一重写，避免顺序/缩进混乱
-    body = body.replace(new RegExp(`\\n\\s*-\\s*schema:\\s*${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*`, 'g'), '\n');
-  }
   const all: string[] = listed.concat(added);
-  const lines: string[] = ['patch:', '  schema_list:'];
-  for (const id of all) {
-    lines.push(`    - schema: ${id}`);
+
+  const lines: string[] = text.split('\n');
+  const out: string[] = [];
+  let rewritten = false;
+  let i = 0;
+  while (i < lines.length) {
+    const line: string = lines[i];
+    const body: string = line.replace(/^[ \t]+/, '');
+    if (!rewritten && body === 'schema_list:') {
+      // 跳过旧列表项：4 空格缩进的、或以 `-` 开头的（缩进 ≥2）都算；遇到下一个键就停
+      i++;
+      while (i < lines.length) {
+        const next: string = lines[i];
+        const nextBody: string = next.replace(/^[ \t]+/, '');
+        const indent: number = next.length - nextBody.length;
+        if (nextBody.length === 0) {
+          i++;
+          continue;
+        }
+        if (indent >= 4 || (nextBody.startsWith('-') && indent >= 2)) {
+          i++;
+          continue;
+        }
+        break;
+      }
+      out.push('  schema_list:');
+      for (const id of all) {
+        out.push(`    - {schema: ${id}}`);
+      }
+      rewritten = true;
+      continue;
+    }
+    out.push(line);
+    i++;
   }
-  const head: number = body.indexOf('patch:');
-  const prefix: string = head > 0 ? body.substring(0, head) : '';
-  writeText(path, `${prefix}${lines.join('\n')}\n`);
+  if (!rewritten) {
+    if (text.indexOf('patch:') < 0) {
+      out.push('patch:');
+    }
+    out.push('  schema_list:');
+    for (const id of all) {
+      out.push(`    - {schema: ${id}}`);
+    }
+  }
+  let joined: string = out.join('\n').replace(/\n{3,}/g, '\n\n');
+  if (!joined.endsWith('\n')) {
+    joined = joined + '\n';
+  }
+  writeText(path, joined);
   hilog.info(DOMAIN, TAG, 'schema_list -> %{public}d 个（新增 %{public}d）', all.length, added.length);
 }
 
