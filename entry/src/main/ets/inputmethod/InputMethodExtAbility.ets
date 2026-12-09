@@ -14,7 +14,7 @@ import { display } from '@kit.ArkUI';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { hilog, hidebug } from '@kit.PerformanceAnalysisKit';
 import { Want } from '@kit.AbilityKit';
-import { BusinessError } from '@kit.BasicServicesKit';
+import { BusinessError, commonEventManager } from '@kit.BasicServicesKit';
 import { prepareUserData } from '../common/EngineData';
 import { readRequest, writeResult, exportDir, UserDictRequest, UserDictResult } from '../common/UserDict';
 import { userDictExportTo, userDictImportFrom, userDictBackupNow, pushStatus } from '../common/RimeEngine';
@@ -29,6 +29,9 @@ import {
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/Ext';
+
+/** 托盘快捷菜单下发的动作（{cmd:'ascii'|'openSettings'|'hide'}），见 pages/StatusBarView.ets */
+const COMMAND_EVENT = 'hmrime.command';
 
 const PANEL_WIDTH = 560;
 const PANEL_HEIGHT = 72;
@@ -112,6 +115,8 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   private lastResetSeq: number = -1;
   private lastClearSeq: number = -1;
   private maintenanceBusy: boolean = false;
+  /** 任务栏状态区（托盘）左键菜单下发的动作订阅；空实现表示订阅失败/未启用 */
+  private cmdSubscriber: commonEventManager.CommonEventSubscriber | undefined = undefined;
 
   onCreate(want: Want): void {
     hilog.info(DOMAIN, TAG, 'onCreate');
@@ -160,6 +165,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     RimeEngine.setRetrySink(() => {
       RimeEngine.retry(this.context);
     });
+    this.subscribeTrayCommands();
     this.startMemorySampling();
     this.startPanelWatchdog();
 
@@ -1254,8 +1260,79 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     }
   }
 
+  /**
+   * 任务栏状态区左键菜单（应用主进程的 pages/StatusBarView）用公共事件下发动作。
+   * 输入法扩展进程不允许拉起 UI / 弹窗，能做的只有「引擎内的切换」与「面板提示」。
+   * 基础安全模式下公共事件会被系统丢弃，订阅失败也只记日志，不影响输入。
+   */
+  private subscribeTrayCommands(): void {
+    try {
+      this.cmdSubscriber = commonEventManager.createSubscriberSync({ events: [COMMAND_EVENT] });
+      commonEventManager.subscribe(this.cmdSubscriber,
+        (err: BusinessError, data: commonEventManager.CommonEventData) => {
+          if (err) {
+            hilog.warn(DOMAIN, TAG, 'tray command event error: %{public}d', err.code);
+            return;
+          }
+          this.onTrayCommand(String(data.data ?? ''));
+        });
+      hilog.info(DOMAIN, TAG, 'tray commands subscribed');
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'subscribe tray commands failed: %{public}s', (e as Error).message);
+    }
+  }
+
+  private unsubscribeTrayCommands(): void {
+    if (this.cmdSubscriber === undefined) {
+      return;
+    }
+    try {
+      commonEventManager.unsubscribe(this.cmdSubscriber);
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'unsubscribe tray commands failed');
+    }
+    this.cmdSubscriber = undefined;
+  }
+
+  /**
+   * 托盘动作：ascii 真正切引擎并重推候选；openSettings 只能写面板提示；
+   * hide 由主进程执行（它才有 foreground window 可以 removeFromStatusBar），这里空实现。
+   */
+  private onTrayCommand(payload: string): void {
+    let cmd: string = '';
+    try {
+      const obj: Record<string, string> = JSON.parse(payload) as Record<string, string>;
+      cmd = obj['cmd'] ?? '';
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'bad tray payload ignored');
+      return;
+    }
+    if (cmd === 'ascii') {
+      if (!RimeEngine.isReady()) {
+        hilog.info(DOMAIN, TAG, 'tray ascii ignored: engine not ready');
+        return;
+      }
+      const ascii: boolean = RimeEngine.toggleAscii();
+      RimeEngine.publish();
+      hilog.info(DOMAIN, TAG, 'tray ascii -> %{public}s', String(ascii));
+      return;
+    }
+    if (cmd === 'openSettings') {
+      // 基础模式禁止输入法扩展拉起 UIAbility，只能借候选面板把话说明白
+      panelStorage.setOrCreate(KEY_STATUS, '请在应用图标里打开设置');
+      hilog.info(DOMAIN, TAG, 'tray openSettings: cannot start UI from IME ext');
+      return;
+    }
+    if (cmd === 'hide') {
+      hilog.info(DOMAIN, TAG, 'tray hide: handled by EntryAbility');
+      return;
+    }
+    hilog.info(DOMAIN, TAG, 'tray command ignored: %{public}s', cmd);
+  }
+
   onDestroy(): void {
     hilog.info(DOMAIN, TAG, 'onDestroy');
+    this.unsubscribeTrayCommands();
     if (this.memTimer >= 0) {
       clearInterval(this.memTimer);
       this.memTimer = -1;

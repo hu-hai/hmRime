@@ -41,6 +41,16 @@
             "resource": "$profile:input_method_config"
           }
         ]
+      },
+      {
+        // PC 任务栏状态区（托盘）视图扩展：左键点击图标时由系统拉起这个 Extension，
+        // 加载 pages/StatusBarView 作为快捷操作面板。仅 2in1 设备生效，无需任何权限。
+        "name": "StatusBarExtAbility",
+        "srcEntry": "./ets/statusbar/StatusBarExtAbility.ets",
+        "description": "$string:status_bar_desc",
+        "type": "statusBarView",
+        "exported": true,
+        "skills": []
       }
     ]
   }
