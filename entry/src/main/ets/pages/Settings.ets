@@ -16,11 +16,16 @@ import { allSkins, Skin, loadSkinId, saveSkinId, loadCustomSkins } from '../comm
 import { loadPhrases, savePhrases, countPhrases } from '../common/Phrases';
 import { exportUserDict } from '../common/Backup';
 import { UserDictRequest, UserDictResult, writeRequest, readResult, saveImportText } from '../common/UserDict';
-import { scanSchemas, pickSchemeFiles, importSchemeFiles, ImportReport, SchemaEntry } from '../common/SchemeImport';
+import { scanSchemas, pickSchemeFiles, importSchemeFiles, ImportReport, SchemaEntry, removeSchema,
+  friendlyImportError } from '../common/SchemeImport';
+import { util } from '@kit.ArkTS';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/SettingsPage';
 const DARK_AUTO = 'auto';
+const APP_VERSION = '0.1.0 (内测)';
+/** 内置方案不允许在设置页删除 */
+const BUILTIN_SCHEMAS: string[] = ['luna_pinyin', 'double_pinyin', 'double_pinyin_fuzhu'];
 
 @Entry
 @Component
@@ -52,11 +57,15 @@ struct Settings {
   @State schemas: SchemaEntry[] = [];
   /** 外部方案导入结果 */
   @State importHint: string = '';
+  /** 「关于」页的许可文本（rawfile/legal 下随包分发） */
+  @State legalText: string = '';
+  @State aboutHint: string = '';
 
   aboutToAppear(): void {
     subscribeSettingsRequest(() => {
       publishSettings(currentSettings());
-    });
+      this.loadLegal();
+  });
     // 扩展进程才是设置的真正持有者：打开页面先要一份快照，
     // 否则本页显示的是自己沙箱里的旧文件（真机症状：这里显示 5 个候选 / 麻薯，实际打字却是默认值）
     subscribeSnapshot((next: RimeSettings) => {
@@ -271,6 +280,56 @@ struct Settings {
     this.phrasesHint = `共 ${countPhrases(this.phrasesText)} 条`;
   }
 
+  /** 长按方案：确认后删除（内置方案不可删） */
+  private confirmRemoveSchema(sc: SchemaEntry): void {
+    if (BUILTIN_SCHEMAS.indexOf(sc.id) >= 0) {
+      this.hint = `${sc.label} 是内置方案，不能删除`;
+      return;
+    }
+    if (sc.id === this.schemaId) {
+      this.hint = '先切到别的方案，再删除它';
+      return;
+    }
+    AlertDialog.show({
+      title: '删除方案',
+      message: `删除「${sc.label}」？只删方案文件，码表保留（可能被别的方案共用）。`,
+      primaryButton: {
+        value: '取消',
+        action: () => {}
+      },
+      secondaryButton: {
+        value: '删除',
+        fontColor: '#D93025',
+        action: () => {
+          const ok: boolean = removeSchema(this.ctx, sc.id);
+          if (ok) {
+            this.refreshSchemas();
+            this.hint = `已删除 ${sc.label}`;
+          } else {
+            this.hint = `删除 ${sc.label} 失败（看日志）`;
+          }
+        }
+      }
+    });
+  }
+
+  /** 读随包许可文本（NOTICE/LICENSE 在 rawfile/legal 下） */
+  private loadLegal(): void {
+    if (this.legalText.length > 0) {
+      return;
+    }
+    const parts: string[] = [];
+    for (const name of ['legal/NOTICE.txt', 'legal/LICENSE.txt']) {
+      try {
+        const bytes: Uint8Array = this.ctx.resourceManager.getRawFileContentSync(name);
+        parts.push(util.TextDecoder.create('utf-8').decodeWithStream(bytes));
+      } catch (e) {
+        parts.push(`（读取 ${name} 失败：${friendlyImportError(e as Error)}）`);
+      }
+    }
+    this.legalText = parts.join('\n\n');
+  }
+
   /** 存短语 + 请扩展重新部署（不部署的话 librime 还是旧词典） */
   private savePhrasesNow(): void {
     if (!savePhrases(this.ctx, this.phrasesText)) {
@@ -381,6 +440,8 @@ struct Settings {
                         this.schemaId = sc.id;
                         this.apply(this.next(2, 0, sc.id), '方案 ' + sc.label);
                       })
+                      .gesture(LongPressGesture({ duration: 600 })
+                        .onAction(() => { this.confirmRemoveSchema(sc); }))
                   }, (sc: SchemaEntry) => sc.id)
               }.width('100%').margin({ bottom: 4 })
 
@@ -388,7 +449,7 @@ struct Settings {
                 Button('导入方案…').fontSize(13).height(30)
                   .backgroundColor('#E8EAED').fontColor('#3C4043')
                   .onClick(() => { this.importSchemes(); })
-                Text('选 .yaml/.txt 或官方 .zip 方案包').fontSize(11).fontColor('#70757A')
+                Text('选 .yaml/.txt 或官方 .zip 方案包；长按方案可删除').fontSize(11).fontColor('#70757A')
               }.width('100%').margin({ top: 8 })
               Text(this.importHint).fontSize(11).fontColor('#5F6368').width('100%')
 
@@ -556,6 +617,39 @@ struct Settings {
           }
           .scrollBar(BarState.Auto)
         }.tabBar('维护')
+
+        TabContent() {
+          Scroll() {
+            Column() {
+              Text('鸿蒙 Rime').fontSize(17).fontWeight(FontWeight.Bold).width('100%')
+              Text('基于 librime 的鸿蒙 PC 输入法（侧载内测版）').fontSize(12).fontColor('#5F6368')
+                .width('100%').margin({ bottom: 12 })
+              Row() {
+                Text('版本').fontSize(14).width(88)
+                Text(APP_VERSION).fontSize(14).fontColor('#3C4043')
+              }.width('100%').height(34)
+
+              Text('许可与第三方声明').fontSize(13).fontColor('#5F6368').width('100%')
+                .margin({ top: 12, bottom: 6 })
+              Text(this.legalText.length > 0 ? this.legalText : '正在读取…')
+                .fontSize(11).fontColor('#3C4043').width('100%')
+                .lineHeight(16)
+
+              Row({ space: 8 }) {
+                Button('重新读取').fontSize(13).backgroundColor('#E8EAED').fontColor('#3C4043')
+                  .onClick(() => { this.legalText = ''; this.loadLegal(); this.aboutHint = '已重新读取'; })
+                Text(this.aboutHint).fontSize(11).fontColor('#5F6368')
+              }.width('100%').margin({ top: 12 })
+              Text('本项目代码 BSD-3-Clause；引擎 librime BSD-3-Clause；随包方案/词库来自 rime 官方仓库，' +
+                '辅助码码表来自 rime-zrm（GPL-3.0，仅作数据文件分发）。')
+                .fontSize(11).fontColor('#9AA0A6').width('100%').margin({ top: 12 })
+            }
+            .width('100%')
+            .padding({ left: 4, right: 4, bottom: 24 })
+            .alignItems(HorizontalAlign.Start)
+          }
+          .scrollBar(BarState.Auto)
+        }.tabBar('关于')
       }
       .layoutWeight(1)
       .barMode(BarMode.Fixed)

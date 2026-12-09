@@ -286,6 +286,67 @@ function registerSchemas(context: common.Context, ids: string[]): void {
   hilog.info(DOMAIN, TAG, 'schema_list -> %{public}d 个（新增 %{public}d）', all.length, added.length);
 }
 
+/** 把常见异常翻译成用户能看懂的短句 */
+export function friendlyImportError(e: Error): string {
+  const m: string = (e ?? new Error('')).message ?? '';
+  const low: string = m.toLowerCase();
+  if (low.indexOf('password') >= 0 || low.indexOf('encrypt') >= 0) {
+    return '压缩包有密码/加密，暂不支持，请先解压';
+  }
+  if (low.indexOf('no such file') >= 0 || low.indexOf('enoent') >= 0) {
+    return '文件不存在或已被移动';
+  }
+  if (low.indexOf('permission') >= 0 || low.indexOf('denied') >= 0) {
+    return '没有读取权限，换个位置再试';
+  }
+  if (low.indexOf('unsupported') >= 0 || low.indexOf('format') >= 0) {
+    return '不是有效的 zip / yaml，可能是文档或图片';
+  }
+  if (low.indexOf('no space') >= 0 || low.indexOf('enospc') >= 0) {
+    return '存储空间不足';
+  }
+  return m.length > 0 ? m : '未知错误';
+}
+
+/**
+ * 删除一个外部方案：从 schema_list 摘掉并删除 schema 文件。
+ *
+ * 内置方案（RimeEngine.ENABLED_SCHEMAS）不允许删。码表（*.dict.yaml）不删——
+ * 可能被别的方案共用，删了会让那些方案部署失败。
+ */
+export function removeSchema(context: common.Context, id: string): boolean {
+  if (id.length === 0) {
+    return false;
+  }
+  const dir: string = sharedDir(context);
+  const file: string = `${dir}/${id}.schema.yaml`;
+  try {
+    if (exists(file)) {
+      fs.unlinkSync(file);
+    }
+  } catch (e) {
+    hilog.error(DOMAIN, TAG, 'remove %{public}s failed: %{public}s', id, friendlyImportError(e as Error));
+    return false;
+  }
+  dropFromSchemaList(context, id);
+  hilog.info(DOMAIN, TAG, 'schema removed: %{public}s', id);
+  return true;
+}
+
+/** 从 default.custom.yaml 的 patch/schema_list 里删掉一个 id（其余条目原样保留） */
+function dropFromSchemaList(context: common.Context, id: string): void {
+  const path: string = `${sharedDir(context)}/default.custom.yaml`;
+  if (!exists(path)) {
+    return;
+  }
+  const text: string = readText(path);
+  const pattern = new RegExp(`\\n\\s*-\\s*schema:\\s*${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*`, 'g');
+  const next: string = text.replace(pattern, '\n');
+  if (next !== text) {
+    writeText(path, next);
+  }
+}
+
 /** 导入完成后让扩展重跑一次部署（走 settings 的 deploy_seq，和「重新部署」同一条路） */
 export function requestRedeploy(context: common.Context): void {
   const s: RimeSettings = loadSettings(context);
@@ -324,7 +385,7 @@ export async function importSchemeFiles(context: common.Context, uris: string[])
       }
     } catch (e) {
       hilog.error(DOMAIN, TAG, 'import %{public}s failed: %{public}s', name, (e as Error).message);
-      report.missing.push(`${name} 拷贝失败：${(e as Error).message}`);
+      report.missing.push(`${name} 拷贝失败：${friendlyImportError(e as Error)}`);
     }
   }
 
