@@ -64,6 +64,8 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   private statusPanel: inputMethodEngine.Panel | undefined = undefined;
   private statusReady: boolean = false;
   private panelReady: boolean = false;
+  /** 空面板看门狗：面板可见但引擎上下文为空时强制收起 */
+  private panelWatchdog: number = -1;
   private panelVisible: boolean = false;
   /** 光标位置（px，来自 cursorContextChange） */
   private caretX: number = 0;
@@ -150,6 +152,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       RimeEngine.retry(this.context);
     });
     this.startMemorySampling();
+    this.startPanelWatchdog();
 
     // 诊断：把扩展进程真实看到的目录与文件状态写到 files 下（hilog 缓冲被清过时靠它取证）
     this.writeDiag();
@@ -872,6 +875,30 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     }
   }
 
+  /**
+   * 空面板看门狗。
+   *
+   * 面板的显示/隐藏在按键路径上有判断，但内容可能被别的路径清空
+   * （提交、设置刷新、部署收尾、跨窗口切会话），窗口就会挂着只剩占位文字。
+   * 这里用 400ms 轮询兜底：只要「窗口可见 + 上下文为空」就收起，
+   * 不依赖任何调用顺序。
+   */
+  private startPanelWatchdog(): void {
+    if (this.panelWatchdog >= 0) {
+      return;
+    }
+    this.panelWatchdog = setInterval(() => {
+      if (!this.panelVisible) {
+        return;
+      }
+      const ctx = RimeEngine.context();
+      if (ctx.preedit.length === 0 && ctx.candidates.length === 0) {
+        hilog.info(DOMAIN, TAG, 'watchdog: empty panel, force hide');
+        this.forceHidePanel();
+      }
+    }, 400);
+  }
+
   private startMemorySampling(): void {
     if (this.memTimer >= 0) {
       return;
@@ -1048,6 +1075,10 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     if (this.memTimer >= 0) {
       clearInterval(this.memTimer);
       this.memTimer = -1;
+    }
+    if (this.panelWatchdog >= 0) {
+      clearInterval(this.panelWatchdog);
+      this.panelWatchdog = -1;
     }
     this.stopSettingsPolling();
     RimeEngine.logLatency();
