@@ -255,6 +255,14 @@ export function loadSettings(context: common.Context): RimeSettings {
     try {
       text = fs.readTextSync(legacySettingsPath(context));
       hilog.info(DOMAIN, TAG, 'settings from legacy path');
+      // 迁移：主路径（应用级目录）还没有时，把旧位置这份搬到主路径去。
+      // 应用级目录是「整个应用」共享的，扩展进程也只认这一个位置。
+      try {
+        cache = parse(text);
+        saveSettings(context, cache);
+      } catch (e3) {
+        hilog.warn(DOMAIN, TAG, 'migrate settings failed');
+      }
     } catch (e2) {
       // 两份都没有：落一份默认值，避免每个进程反复 stat 不存在的路径（原生层会刷错误日志）
       hilog.info(DOMAIN, TAG, 'settings missing, write default: %{public}s', path);
