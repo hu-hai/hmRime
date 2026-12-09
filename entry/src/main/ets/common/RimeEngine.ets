@@ -238,8 +238,24 @@ class RimeEngineImpl {
       hilog.warn(DOMAIN, TAG, 'log[%{public}s] unreadable', tag);
     }
   }
+
+
+  /**
+   * 记一段初始化耗时：ms=相对上一段，total=相对 doInit 开始。
+   *
+   * 首启慢到底慢在哪（铺数据 / 部署 / 建会话）光看 `ready xxx ms` 分不出来，
+   * 这里按段打点，device 侧直接用 `stage=` 抓基线。
+   */
+  private stage(name: string, mark: number, started: number): number {
+    const now: number = Date.now();
+    hilog.info(DOMAIN, TAG, 'stage=%{public}s ms=%{public}d total=%{public}d',
+      name, now - mark, now - started);
+    return now;
+  }
+
   private async doInit(context: common.Context): Promise<boolean> {
     const started = Date.now();
+    let mark: number = started;
     this.appContext = context;
     this.sessionStart = started;
     this.firstCandidateAt = 0;
@@ -288,6 +304,7 @@ class RimeEngineImpl {
       // 定制入口：<filesDir>/custom/*.yaml 覆盖到 rime-shared，指纹变化会触发重新部署
       this.customStamp = prepareCustomData(context);
       this.appCtx = context;
+      mark = this.stage('prepare-data', mark, started);
       // 上次会话没正常结束（崩溃/被杀）：librime 的 build 缓存可能半成品，先清掉重来
       if (this.detectCrash(userDir)) {
         // 不删 build：删掉后 librime 的增量部署可能只补 yaml、不重建词典，
@@ -303,6 +320,7 @@ class RimeEngineImpl {
       const ok: boolean = initEngine(options);
       hilog.info(DOMAIN, TAG, 'initEngine=%{public}s %{public}dms err=%{public}s',
         String(ok), Date.now() - started, lastError());
+      mark = this.stage('init-engine', mark, started);
       if (!ok) {
         this.errorText = '引擎初始化失败：' + lastError();
         this.initializing = undefined;
@@ -318,6 +336,7 @@ class RimeEngineImpl {
       const deployed: boolean = await this.deployIfChanged(userDir);
       hilog.info(DOMAIN, TAG, 'deployEngine=%{public}s %{public}dms err=%{public}s',
         String(deployed), Date.now() - started, lastError());
+      mark = this.stage('deploy', mark, started);
       // 每个进程启动时都把 page_size 对齐一次：设置事件可能只被另一份扩展进程收到，
       // 本进程的 build 就还停在旧值（真机现象：设置 4 仍返回 5 个候选）。
       await this.reconcilePageSize(context, userDir);
@@ -375,6 +394,7 @@ class RimeEngineImpl {
       this.pushPanelKeys(loadSettings(context));
       hilog.info(DOMAIN, TAG, 'ready %{public}dms, zh_hans=%{public}s',
         Date.now() - started, String(getOption('zh_hans')));
+      mark = this.stage('ready', mark, started);
       // 自检：立刻送一个 'n'，看引擎是否真的接了会话
       const probeConsumed: boolean = processKey(0x6E, 0);
       hilog.info(DOMAIN, TAG, 'selftest n consumed=%{public}s ctx=%{public}s',
@@ -585,12 +605,21 @@ class RimeEngineImpl {
   }
 
   /**
-   * 判断随包的预编译索引是否已经够用。
+   * 判断随包的预编译索引是否已经够用（只用于日志/诊断，部署仍会跑）。
    *
-   * 每个方案必须有自己的一份 prism（韵母/音节索引），否则分不出音节；
-   * 词库表（table.bin）是按「词库名」生成的，双拼与全拼共用 luna_pinyin 词库时
-   * 只有一个 luna_pinyin.table.bin——所以这里按方案文件里的 dictionary 去找表，
-   * 而不是按方案名，避免再次出现"永远等不到 double_pinyin.table.bin"的死等。
+   * 判据按「谁生成、谁共享」分成两类，不硬编码文件名：
+   *   1. prism 按方案：每个启用方案要有 `<schema_id>.prism.bin`。
+   *      依据 double_pinyin.schema.yaml 的 `prism: double_pinyin`、luna 方案的
+   *      `prism: luna_pinyin`——prism 是「音节树 + 拼写映射」，每个方案一份。
+   *   2. table/reverse 按词典：方案文件里 `dictionary:` 指向的每个词库（含
+   *      `reverse_lookup.dictionary:` 的反查词库，如 stroke）要有
+   *      `<dict>.table.bin`、`<dict>.prism.bin`、`<dict>.reverse.bin`。
+   *      依据：双拼与全拼共用 luna_pinyin 词库时 librime 只建一份
+   *      luna_pinyin.table.bin，双拼自己没有 table——按方案名找表会永远等不到
+   *      `double_pinyin.table.bin`（曾卡死在 4/6）。
+   *
+   * reverse.bin 必须一起查：dict_compiler.cc 里 reverse db 缺失/checksum 不符会置
+   * rebuild_table=true，等于整张表重建（40~60s），所以它不能当可删产物。
    */
   /**
    * build 目录里是否已经编译出每个启用方案的 `<id>.schema.yaml`。

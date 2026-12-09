@@ -9,6 +9,7 @@ import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
+import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/EngineData';
@@ -23,30 +24,88 @@ const OPENCC_FILES: string[] = [
   'opencc/TSCharacters.ocd2'
 ];
 
-/** rawfile/rime/MANIFEST.json 的结构（由 tools/update-rime-data.ps1 生成） */
+/** rawfile/rime/MANIFEST.json 的结构（由 tools/gen-manifest.js 生成） */
+interface PrebuildEntry {
+  name: string;
+  size: number;
+  sha256: string;
+}
+
 interface RimeManifest {
   files: string[];
   dataVersion?: string;
+  /** 数据内容指纹；内容变了而 dataVersion 没变，tools/verify-prebuild.py 会在构建期拦下 */
+  dataHash?: string;
+  /** 生成这些索引的 librime 版本；引擎换版本后 .bin 格式可能不兼容，见 seedPrebuild 的戳 */
+  rimeVersion?: string;
+  prebuild?: PrebuildEntry[];
 }
 
-/**
- * 打包数据的版本号，由 tools/update-rime-data.ps1 写进 MANIFEST.json。
- * 用内容指纹而不是手改常量：只要 rawfile 里的方案数据变了，版本号必然变，
- * 「改了数据但忘记 +1」这类漏部署就不会再发生。
- */
-export function packagedDataVersion(context: common.Context): string {
+/** 读 MANIFEST.json；读不到返回 null（老包或首次启动），调用方各自回退 */
+function readManifest(context: common.Context): RimeManifest | null {
   try {
     const raw = context.resourceManager.getRawFileContentSync('rime/MANIFEST.json');
     const text = util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(raw.buffer));
-    const manifest = JSON.parse(text) as RimeManifest;
-    const v: string | undefined = manifest.dataVersion;
-    if (v !== undefined && v.length > 0) {
-      return v;
-    }
+    return JSON.parse(text) as RimeManifest;
   } catch (e) {
-    hilog.warn(DOMAIN, TAG, 'read dataVersion failed: %{public}s', (e as BusinessError).message);
+    hilog.warn(DOMAIN, TAG, 'read MANIFEST.json failed: %{public}s', (e as BusinessError).message);
+    return null;
+  }
+}
+
+/** 计算一段字节的 sha256（小写 hex），用于校验随包索引没被换/写坏 */
+function sha256Hex(data: Uint8Array): string {
+  const md: cryptoFramework.Md = cryptoFramework.createMd('SHA256');
+  md.updateSync({ data: data });
+  const digest: cryptoFramework.DataBlob = md.digestSync();
+  let out: string = '';
+  for (let i = 0; i < digest.data.length; i++) {
+    out += ('0' + digest.data[i].toString(16)).slice(-2);
+  }
+  return out;
+}
+
+/** 读文件全文（二进制）后算 sha256；读失败返回空串 */
+function fileSha256(path: string): string {
+  let fd: fs.File | null = null;
+  try {
+    const size: number = fs.statSync(path).size;
+    fd = fs.openSync(path, fs.OpenMode.READ_ONLY);
+    const buf: ArrayBuffer = new ArrayBuffer(size);
+    fs.readSync(fd.fd, buf);
+    return sha256Hex(new Uint8Array(buf));
+  } catch (e) {
+    hilog.warn(DOMAIN, TAG, 'sha256 %{public}s failed: %{public}s', path, (e as BusinessError).message);
+    return '';
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch (e) {
+        // 关不上就算了
+      }
+    }
+  }
+}
+
+/**
+ * 打包数据的版本号，由 tools/gen-manifest.js 写进 MANIFEST.json。
+ * 它只决定「沙箱数据目录要不要整目录重铺」，所以允许手写（dict-20261209g 这种可读串）。
+ * 数据内容本身有没有跟清单对上，靠 MANIFEST.dataHash + tools/verify-prebuild.py 在构建期保证。
+ */
+export function packagedDataVersion(context: common.Context): string {
+  const manifest: RimeManifest | null = readManifest(context);
+  const v: string | undefined = manifest?.dataVersion;
+  if (v !== undefined && v.length > 0) {
+    return v;
   }
   return DATA_VERSION;
+}
+
+/** 生成随包索引用的 librime 版本；老清单没有这个字段时返回空串 */
+export function packagedRimeVersion(context: common.Context): string {
+  const v: string | undefined = readManifest(context)?.rimeVersion;
+  return v !== undefined && v.length > 0 ? v : '';
 }
 
 /**
@@ -58,16 +117,12 @@ export function packagedDataVersion(context: common.Context): string {
  */
 function rimeFiles(context: common.Context): string[] {
   const files: string[] = [];
-  try {
-    const raw = context.resourceManager.getRawFileContentSync('rime/MANIFEST.json');
-    const text = util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(raw.buffer));
-    const manifest = JSON.parse(text) as RimeManifest;
-    for (const name of manifest.files) {
-      files.push(name);
-    }
-  } catch (e) {
-    hilog.error(DOMAIN, TAG, 'read MANIFEST.json failed: %{public}s', (e as BusinessError).message);
+  const manifest: RimeManifest | null = readManifest(context);
+  if (manifest === null) {
     throw new Error('rime MANIFEST.json missing: 先跑 tools/update-rime-data.ps1');
+  }
+  for (const name of manifest.files) {
+    files.push(name);
   }
   for (const name of OPENCC_FILES) {
     files.push(name);
@@ -151,10 +206,38 @@ export const PREBUILD_FILES: string[] = [
   'double_pinyin.prism.bin'
 ];
 
-/** 把随包的预编译索引铺进用户 build 目录；数据版本变了就整目录重铺 */
+/**
+ * 把随包的预编译索引铺进用户 build 目录。
+ *
+ * 触发条件（任一变化就重铺）：
+ *   - MANIFEST.dataVersion（数据内容变了）
+ *   - MANIFEST.rimeVersion（引擎换版本：.table.bin 的 format 字段不兼容时 Table::Load 会失败，
+ *     librime 转而现场建表，40~300s；所以必须跟着引擎版本重铺，不能只看数据版本）
+ *
+ * 第二个参数 version 由调用方传数据版本；戳里再拼上 rimeVersion，两者任一变化都会重铺。
+ *
+ * 硬化点（2026-12 首启慢问题的根因防护）：
+ *   1. 戳不匹配时不再 `rmdirSync(buildDir)`（对非空目录是空操作，之前等于没重置），
+ *      改成按文件删自己的 7 个 bin + 戳，build 里其它产物交给 librime 的 checksum 自行判断；
+ *   2. 每个文件与 MANIFEST.prebuild 的 size/sha256 对一遍，对不上就一个字节都不写
+ *      （记 `prebuild rejected` 并删掉盘上那份），让 librime 自己重建，
+ *      绝不把「清单说 A、盘上是 B」的表喂给引擎。
+ *
+ * 返回实际写入的文件数（0 表示盘上内容已与清单一致，只做了校验/跳过）。
+ */
 export function seedPrebuild(context: common.Context, userDir: string, version: string): number {
   const buildDir = `${userDir}/build`;
   const stamp = `${buildDir}/.prebuild`;
+  const manifest: RimeManifest | null = readManifest(context);
+  const expected: Map<string, PrebuildEntry> = new Map<string, PrebuildEntry>();
+  if (manifest !== null && manifest.prebuild !== undefined) {
+    for (const entry of manifest.prebuild) {
+      expected.set(entry.name, entry);
+    }
+  }
+  const rimeVersion: string = packagedRimeVersion(context);
+  // 戳 = 数据版本 + 引擎版本：引擎升级后旧表的 format 可能读不了，必须重铺一次
+  const stampValue: string = `${version}:rime=${rimeVersion}`;
   let current = '';
   try {
     if (fs.accessSync(stamp)) {
@@ -163,14 +246,29 @@ export function seedPrebuild(context: common.Context, userDir: string, version: 
   } catch (e) {
     current = '';
   }
-  if (current !== version) {
-    try {
-      fs.rmdirSync(buildDir);
-      hilog.info(DOMAIN, TAG, 'reset build dir for prebuild %{public}s', version);
-    } catch (e) {
-      hilog.warn(DOMAIN, TAG, 'reset build dir failed: %{public}s', (e as BusinessError).message);
+  const stampMatches: boolean = current === stampValue;
+  if (!stampMatches) {
+    // 按文件删：fileIo 的 rmdirSync 只删空目录，对非空 build 目录是空操作，
+    // 结果旧索引原地不动、戳却被当成新的 —— 正是「改了词库权重没生效」的形态之一。
+    for (const name of PREBUILD_FILES) {
+      try {
+        if (fs.accessSync(`${buildDir}/${name}`)) {
+          fs.unlinkSync(`${buildDir}/${name}`);
+        }
+      } catch (e) {
+        hilog.warn(DOMAIN, TAG, 'drop stale prebuild %{public}s failed', name);
+      }
     }
-    // 索引刚被重铺，build 里的配置产物已经没了，必须让下一轮重新部署：
+    try {
+      if (fs.accessSync(stamp)) {
+        fs.unlinkSync(stamp);
+      }
+    } catch (e) {
+      // 没有戳就不用删
+    }
+    hilog.info(DOMAIN, TAG, 'prebuild stamp changed, reseeding (%{public}s -> %{public}s)',
+      current, stampValue);
+    // 索引刚被重铺，build 里的配置产物也可能失效，必须让下一轮重新部署：
     // 否则会命中旧的 .deployed 戳而跳过部署，会话拿不到方案（schemaId 退化成 .default）。
     try {
       if (fs.accessSync(`${userDir}/.deployed`)) {
@@ -200,18 +298,44 @@ export function seedPrebuild(context: common.Context, userDir: string, version: 
       // 没有戳就不用删
     }
   }
+  const started: number = Date.now();
   let copied = 0;
+  let kept = 0;
+  let rejected = 0;
   for (const name of PREBUILD_FILES) {
     const target = `${buildDir}/${name}`;
+    let present = false;
     try {
-      if (current === version && fs.statSync(target).size > 1024) {
-        continue;
-      }
+      present = fs.statSync(target).size > 1024;
     } catch (e) {
-      // 不存在，继续拷
+      present = false;
+    }
+    // 戳匹配且文件在：不读也不校验（每次启动都哈希 22MB 会白白拖慢首帧）
+    if (stampMatches && present) {
+      continue;
+    }
+    const want: PrebuildEntry | undefined = expected.get(name);
+    // 已经是对的就不重写：覆盖安装后旧索引往往仍然有效，能省掉 22MB 拷贝
+    if (present && want !== undefined && fileSha256(target) === want.sha256) {
+      kept++;
+      continue;
     }
     try {
       const content = context.resourceManager.getRawFileContentSync(`rime/prebuild/${name}`);
+      if (want !== undefined && sha256Hex(content) !== want.sha256) {
+        rejected++;
+        hilog.error(DOMAIN, TAG,
+          'prebuild rejected %{public}s: packaged content mismatch (manifest %{public}s, actual %{public}s)',
+          name, want.sha256, sha256Hex(content));
+        try {
+          if (fs.accessSync(target)) {
+            fs.unlinkSync(target);
+          }
+        } catch (e) {
+          // 删不掉就留着，librime 的 checksum 校验会把它判为不符并重建
+        }
+        continue;
+      }
       const file = fs.openSync(target, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
       fs.writeSync(file.fd, content.buffer);
       fs.closeSync(file);
@@ -220,14 +344,17 @@ export function seedPrebuild(context: common.Context, userDir: string, version: 
       hilog.error(DOMAIN, TAG, 'seed %{public}s failed: %{public}s', name, (e as BusinessError).message);
     }
   }
-  try {
-    const f = fs.openSync(stamp, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
-    fs.writeSync(f.fd, version);
-    fs.closeSync(f);
-  } catch (e) {
-    hilog.warn(DOMAIN, TAG, 'write prebuild stamp failed');
+  if (copied + rejected > 0) {
+    try {
+      const f = fs.openSync(stamp, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+      fs.writeSync(f.fd, stampValue);
+      fs.closeSync(f);
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'write prebuild stamp failed');
+    }
   }
-  hilog.info(DOMAIN, TAG, 'prebuild seeded %{public}d file(s) version=%{public}s', copied, version);
+  hilog.info(DOMAIN, TAG, 'stage=bin-copy ms=%{public}d copied=%{public}d kept=%{public}d rejected=%{public}d version=%{public}s',
+    Date.now() - started, copied, kept, rejected, stampValue);
   return copied;
 }
 
@@ -267,6 +394,7 @@ export function prepareRimeData(context: common.Context): string {
   }
   ensureDir(sharedDir);
 
+  const started: number = Date.now();
   const rm = context.resourceManager;
   for (const name of rimeFiles(context)) {
     const target = `${sharedDir}/${name}`;
@@ -297,8 +425,9 @@ export function prepareRimeData(context: common.Context): string {
     }
   }
   try {
-    hilog.info(DOMAIN, TAG, 'shared files=%{public}d missing=%{public}d',
-      fs.listFileSync(sharedDir).length, missing.length);
+    hilog.info(DOMAIN, TAG, 'stage=yaml-copy ms=%{public}d files=%{public}d missing=%{public}d',
+      Date.now() - started, rimeFiles(context).length, missing.length);
+    hilog.info(DOMAIN, TAG, 'shared files=%{public}d', fs.listFileSync(sharedDir).length);
   } catch (e) {
     hilog.warn(DOMAIN, TAG, 'list shared failed');
   }

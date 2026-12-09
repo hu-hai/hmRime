@@ -1,23 +1,63 @@
 {
-    "dataVersion": "dict-20261209g",
-    "files": [
-        "default.yaml",
-        "default.custom.yaml",
-        "key_bindings.yaml",
-        "symbols.yaml",
-        "punctuation.yaml",
-        "pinyin.yaml",
-        "essay.txt",
-        "luna_pinyin.schema.yaml",
-        "luna_pinyin.dict.yaml",
-        "double_pinyin.schema.yaml",
-        "stroke.schema.yaml",
-        "stroke.dict.yaml",
-        "lua/date.lua",
-        "lua/time.lua",
-        "double_pinyin_fuzhu.schema.yaml",
-        "double_pinyin.custom.yaml",
-        "luna_pinyin.custom.yaml"
-    ],
-    "generated": "2026-12-09T15:17:07"
+  "generated": "2026-12-09T09:39:39",
+  "dataVersion": "dict-20261209g",
+  "dataHash": "80db570c34c390c40cbeaf519a37a59b482185dfb7e0a0ab8015a2e3ee3d4edd",
+  "rimeVersion": "1.18.0",
+  "files": [
+    "default.custom.yaml",
+    "default.yaml",
+    "double_pinyin.custom.yaml",
+    "double_pinyin.schema.yaml",
+    "double_pinyin_fuzhu.dict.yaml",
+    "double_pinyin_fuzhu.schema.yaml",
+    "essay.txt",
+    "key_bindings.yaml",
+    "lua/date.lua",
+    "lua/time.lua",
+    "luna_pinyin.custom.yaml",
+    "luna_pinyin.dict.yaml",
+    "luna_pinyin.schema.yaml",
+    "pinyin.yaml",
+    "punctuation.yaml",
+    "stroke.dict.yaml",
+    "stroke.schema.yaml",
+    "symbols.yaml"
+  ],
+  "prebuild": [
+    {
+      "name": "double_pinyin.prism.bin",
+      "size": 14820,
+      "sha256": "cb7d8239fc9a25513395026e266c662f3216e04800bd5ab4954f165efe2358fc"
+    },
+    {
+      "name": "luna_pinyin.prism.bin",
+      "size": 31732,
+      "sha256": "aefd076664768df123e503b97e27414fc153ef09f65a6a92fd91c96e9633ab21"
+    },
+    {
+      "name": "luna_pinyin.reverse.bin",
+      "size": 252760,
+      "sha256": "2e18e8ce842c5c9e285e38c7fa68645865d9f5cd326d4175245a9c280f7a733e"
+    },
+    {
+      "name": "luna_pinyin.table.bin",
+      "size": 13011832,
+      "sha256": "23db5bc777e1cdccb5a9ae3b3781578bb4a82eb873463220c199b9460c7125d5"
+    },
+    {
+      "name": "stroke.prism.bin",
+      "size": 3501376,
+      "sha256": "d5e9d0df8afc4c71030425130d37bee4d948c3005b011057bec202afa166d763"
+    },
+    {
+      "name": "stroke.reverse.bin",
+      "size": 1498508,
+      "sha256": "4a6f602a3004ca5146e03b039430c95391398716072ec85389d8483921058768"
+    },
+    {
+      "name": "stroke.table.bin",
+      "size": 4548444,
+      "sha256": "5f2646372036872f5d9f8782618b8ac6e46b453db44eaf254f4df66b1343d50e"
+    }
+  ]
 }

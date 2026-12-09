@@ -1,4 +1,4 @@
-﻿//
+//
 // 把设备上"部署正确"的编译产物抓回来，当作随包预编译索引（包③：冷启动加速）。
 //
 // 为什么不在构建机上生成：
@@ -37,11 +37,13 @@ foreach ($f in $Files) {
   '抓取 {0} {1} KB' -f $f, [math]::Round((Get-Item $dst).Length / 1KB)
 }
 
-# MANIFEST.prebuild 同步成实际存在的文件
-$manifest = Get-Content $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
-$manifest.prebuild = @($Files | Sort-Object)
-$manifest.dataVersion = 'prebuild-' + (Get-Date -Format 'yyyyMMdd')
-$manifest | ConvertTo-Json -Depth 8 | Set-Content $manifestPath -Encoding UTF8
+# MANIFEST.json 由 gen-manifest.js 重新生成（含每个 bin 的 size+sha256、dataHash、rimeVersion），
+# 不要在这里手改字段：清单里的 sha256 是 seedPrebuild 在设备上逐文件校验的依据，手改必然对不上。
+& node (Join-Path $root 'tools\gen-manifest.js') --bump | Out-Host
+& python (Join-Path $root 'tools\verify-prebuild.py') | Out-Host
+if ($LASTEXITCODE -ne 0) {
+  throw '预编译数据校验失败：先修数据，再打包'
+}
 
 # EngineData.PREBUILD_FILES 同步
 $engine = Join-Path $root 'entry\src\main\ets\common\EngineData.ets'

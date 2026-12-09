@@ -1,4 +1,4 @@
-﻿# 用官方 rime-cli（plum 2.0）生产输入法数据，并同步进应用 rawfile。
+# 用官方 rime-cli（plum 2.0）生产输入法数据，并同步进应用 rawfile。
 # 用法：
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\update-rime-data.ps1
 #   powershell ... -File .\tools\update-rime-data.ps1 -SkipDownload
@@ -85,23 +85,16 @@ if (Test-Path $luaDir) {
 $opencc = Join-Path $Target 'opencc'
 if (-not (Test-Path $opencc)) { Write-Warning '缺少 opencc 目录，简化字过滤会失效' }
 
-# 生成清单，替代手写白名单；同时算出数据指纹（dataVersion）：
-# 应用侧拿它做「要不要重新部署」的判断，改了数据而忘记改常量这类漏部署就不会再发生。
-$pairs = @()
-foreach ($f in $copied) { $pairs += "${f}:$((Get-Item (Join-Path $Target $f)).Length)" }
-$openccDir = Join-Path $Target 'opencc'
-if (Test-Path $openccDir) {
-  foreach ($f in (Get-ChildItem $openccDir -File | Sort-Object Name)) { $pairs += "opencc/$($f.Name):$($f.Length)" }
-}
-$pairs = $pairs | Sort-Object
-$joined = [string]::Join("`n", $pairs)
-$sha = [System.Security.Cryptography.SHA256]::Create()
-$bytes = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($joined))
-$dataVersion = -join ($bytes[0..5] | ForEach-Object { $_.ToString('x2') })
-$manifest = @{ generated = (Get-Date).ToString('s'); dataVersion = $dataVersion; files = $copied }
-$json = $manifest | ConvertTo-Json -Depth 4
-$utf8 = New-Object System.Text.UTF8Encoding($false)
-[System.IO.File]::WriteAllText((Join-Path $Target 'MANIFEST.json'), $json, $utf8)
+# 生成清单 + 校验预编译索引，全部交给 tools/gen-manifest.js 与 tools/verify-prebuild.py：
+# 清单里有 files / prebuild(名字+大小+sha256) / dataHash / rimeVersion，
+# 应用侧 seedPrebuild 靠 prebuild 的 sha256 逐文件校验，数据与索引不同源会当场被拒、回退现场部署。
+# dataVersion 变化会触发设备整目录重铺，所以这里用 --bump 让脚本在内容变化时自动改它。
+# 这两步的退出码必须真检查（不能用 Step：Step 会把 LASTEXITCODE 归零）：
+# 校验失败还继续打包，等于把「yaml 与 .table.bin 不同源」的包发到设备上。
+Step '生成 MANIFEST.json' { & node (Join-Path $Root 'tools\gen-manifest.js') --bump | Out-Host }
+if ($LASTEXITCODE -ne 0) { throw 'gen-manifest.js 失败' }
+Step '校验预编译索引' { & python (Join-Path $Root 'tools\verify-prebuild.py') | Out-Host }
+if ($LASTEXITCODE -ne 0) { throw 'verify-prebuild.py 失败：数据与预编译索引不一致，先修再打包' }
 
-Write-Host "同步完成：$($copied.Count) 个文件 -> $Target（dataVersion=$dataVersion）" -ForegroundColor Green
+Write-Host "同步完成：$($copied.Count) 个文件 -> $Target" -ForegroundColor Green
 $copied | ForEach-Object { "  $_" }
