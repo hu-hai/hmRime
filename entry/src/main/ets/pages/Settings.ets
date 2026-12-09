@@ -18,6 +18,7 @@ import { loadPhrases, savePhrases, countPhrases } from '../common/Phrases';
 import { exportUserDict } from '../common/Backup';
 import { UserDictRequest, UserDictResult, writeRequest, readResult, saveImportText } from '../common/UserDict';
 import { scanSchemas, pickSchemeFiles, importSchemeFiles, ImportReport, SchemaEntry, removeSchema,
+  applyFuzzySetting,
   friendlyImportError } from '../common/SchemeImport';
 import { util } from '@kit.ArkTS';
 import fs from '@ohos.file.fs';
@@ -67,6 +68,8 @@ struct Settings {
   @State commentOn: boolean = false;
   /** 用户词学习开关（librime user_dict） */
   @State learnOn: boolean = true;
+  /** 模糊音（zh/z、ch/c、sh/s、n/l）：只落设置 + 推进 deploySeq，patch 由扩展进程写 */
+  @State fuzzyOn: boolean = false;
   /** 自定义短语文本（内容来自 rime-user/custom_phrase.txt） */
   @State phrasesText: string = '';
   @State phrasesHint: string = '';
@@ -179,6 +182,7 @@ struct Settings {
     this.punct = s.punct;
     this.commentOn = s.showComment;
     this.learnOn = s.learn;
+    this.fuzzyOn = s.fuzzy === true;
     const custom: number = loadCustomSkins(this.ctx);
     this.skins = allSkins();
     if (custom > 0) {
@@ -324,6 +328,14 @@ struct Settings {
     this.punct = next.punct;
     this.layout = next.layout;
     this.hint = ok ? msg : '保存失败';
+  }
+
+  /** 模糊音开关：engine-data 提供的 applyFuzzySetting 已处理落设置 + 推进 deploySeq */
+  private toggleFuzzy(on: boolean): void {
+    const ok: boolean = applyFuzzySetting(this.ctx, on);
+    this.fuzzyOn = on;
+    this.hint = ok ? (on ? '已开启模糊音（扩展进程会重新部署）' : '已关闭模糊音') : '保存失败';
+    hilog.info(DOMAIN, TAG, 'fuzzy -> %{public}s saved=%{public}s', String(on), String(ok));
   }
 
   /** 只改皮肤，其余沿用当前状态 */
@@ -681,6 +693,20 @@ struct Settings {
                   .fontColor(!this.learnOn ? Color.White : '#3C4043')
                   .onClick(() => { this.apply(this.next(6, 0), '已关闭学习'); })
                 Text('关闭后选过的字不再自动记住').fontSize(11).fontColor('#5F6368').margin({ left: 8 })
+              }.width('100%').height(42).alignItems(VerticalAlign.Center)
+
+              Row() {
+                Text('模糊音').fontSize(15).width(96)
+                Button('开启').fontSize(13).height(30).margin({ left: 8 })
+                  .backgroundColor(this.fuzzyOn ? '#1A73E8' : '#E8EAED')
+                  .fontColor(this.fuzzyOn ? Color.White : '#3C4043')
+                  .onClick(() => { this.toggleFuzzy(true); })
+                Button('关闭').fontSize(13).height(30).margin({ left: 8 })
+                  .backgroundColor(!this.fuzzyOn ? '#1A73E8' : '#E8EAED')
+                  .fontColor(!this.fuzzyOn ? Color.White : '#3C4043')
+                  .onClick(() => { this.toggleFuzzy(false); })
+                Text('zh/z、ch/c、sh/s、n/l 等按模糊处理，候选会略靠后').fontSize(11).fontColor('#5F6368')
+                  .margin({ left: 8 }).layoutWeight(1)
               }.width('100%').height(42).alignItems(VerticalAlign.Center)
 
               Text('输入方案').fontSize(13).fontColor('#5F6368').width('100%').margin({ top: 12, bottom: 4 })
