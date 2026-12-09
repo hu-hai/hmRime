@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 候选窗面板。
  *
  * 布局： [中/英] [简/繁] [，/.]  拼音|  ｜ 1 候选  2 候选 …   ‹ 2 ›
@@ -542,6 +542,21 @@ struct CandidatePanel {
     return this.colors().hilite;
   }
 
+  /**
+   * 没有任何内容（无组合串、无候选、无状态）时，面板整体透明。
+   *
+   * 平台在有输入框聚焦时可能把已存在的候选窗重新"亮"起来（切窗口、点输入框），
+   * 这时我们的内容早已清空。之前靠定时器去 hide，会有几十毫秒的空白框闪一下；
+   * 直接把背景做成透明，窗口就算被亮起来也只是一块看不见的区域。
+   */
+  private isEmptyPanel(): boolean {
+    if (this.view === 'settings') {
+      return false;
+    }
+    return this.preedit.length === 0 && this.candidates().length === 0
+      && this.status.length === 0 && this.errorText.length === 0;
+  }
+
   build() {
     Column() {
       if (this.view === 'settings') {
@@ -552,8 +567,8 @@ struct CandidatePanel {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.bgColor())
-    .borderRadius(8)
+    .backgroundColor(this.isEmptyPanel() ? Color.Transparent : this.bgColor())
+    .borderRadius(this.isEmptyPanel() ? 0 : 8)
   }
 
   @Builder
