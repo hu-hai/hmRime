@@ -13,7 +13,10 @@ import { prepareRimeData, prepareUserData, prepareCustomData, packagedDataVersio
 import { currentSettings, loadSettings, saveSettings, RimeSettings } from './Settings';
 import {
   initEngine, deployEngine, processKey, getContext, getCommit,
-  selectCandidate, clearComposition, lastError, getOption, setOption, rimeVersion, selectSchema, schemaId
+  selectCandidate, clearComposition, lastError, getOption, setOption, rimeVersion, selectSchema, schemaId,
+  userDictExport,
+  userDictImport,
+  userDictBackup,
 } from 'libhmrime.so';
 import type { RimeContext, EngineOptions } from 'libhmrime.so';
 
@@ -1473,3 +1476,44 @@ class RimeEngineImpl {
 }
 
 export const RimeEngine: RimeEngineImpl = new RimeEngineImpl();
+
+// ---------------------------------------------------------------- 用户词典互导
+//
+// 直接复用官方 rime_dict_manager 的实现（UserDictManager），文本格式与桌面版完全一致。
+// 约束：只能在扩展进程里调（librime 会话持有 LevelDB 文件锁）。
+
+/** 导出用户词典为官方文本；返回条目数，-1 表示失败 */
+export function userDictExportTo(dict: string, textPath: string): number {
+  try {
+    const n: number = userDictExport(dict, textPath);
+    hilog.info(DOMAIN, TAG, 'userdict export %{public}s -> %{public}s, %{public}d entries',
+      dict, textPath, n);
+    return n;
+  } catch (e) {
+    hilog.error(DOMAIN, TAG, 'userdict export failed: %{public}s', (e as Error).message);
+    return -1;
+  }
+}
+
+/** 从官方文本合并进用户词典；返回导入条目数，-1 表示失败 */
+export function userDictImportFrom(dict: string, textPath: string): number {
+  try {
+    const n: number = userDictImport(dict, textPath);
+    hilog.info(DOMAIN, TAG, 'userdict import %{public}s <- %{public}s, %{public}d entries',
+      dict, textPath, n);
+    return n;
+  } catch (e) {
+    hilog.error(DOMAIN, TAG, 'userdict import failed: %{public}s', (e as Error).message);
+    return -1;
+  }
+}
+
+/** 官方 -b：快照备份用户词典 */
+export function userDictBackupNow(dict: string): boolean {
+  try {
+    return userDictBackup(dict);
+  } catch (e) {
+    hilog.error(DOMAIN, TAG, 'userdict backup failed: %{public}s', (e as Error).message);
+    return false;
+  }
+}

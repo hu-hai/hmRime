@@ -24,6 +24,10 @@ target_compile_options(hmrime PRIVATE
   -Wno-unused-parameter
   -Wno-error=unused-command-line-argument)
 
+# 新版 glog 的头文件要求调用方显式声明导出宏来源（librime 构建时也是这么编的），
+# 否则 include <glog/logging.h> 直接 #error。
+target_compile_definitions(hmrime PRIVATE GLOG_USE_GLOG_EXPORT)
+
 # 静态库顺序敏感：librime 依赖 glog / opencc / marisa / leveldb / yaml-cpp
 target_link_libraries(hmrime PRIVATE
   ${PREBUILT_ROOT}/lib/librime.a

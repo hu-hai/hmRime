@@ -53,4 +53,13 @@ export const setOption: (name: string, value: boolean) => boolean;
 
 export const openccProbe: (configPath: string) => string;
 export const selectSchema: (schemaId: string) => boolean;
+
+/** 官方 rime_dict_manager：把用户词典导出成文本（每行 文字/编码/权重/提交次数），返回条目数 */
+export const userDictExport: (dict: string, textPath: string) => number;
+/** 官方 rime_dict_manager：把文本合并进用户词典，返回导入条目数 */
+export const userDictImport: (dict: string, textPath: string) => number;
+/** 列出已有 userdb 名 */
+export const userDictList: () => string[];
+/** 官方 -b：把用户词典快照成 <dict>.userdb.txt 备份 */
+export const userDictBackup: (dict: string) => boolean;
 export const schemaId: () => string;

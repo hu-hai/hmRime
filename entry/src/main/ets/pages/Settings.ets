@@ -14,6 +14,7 @@ import { RimeEngine, SCHEMAS, ENABLED_SCHEMAS, SchemaInfo } from '../common/Rime
 import { allSkins, Skin, loadSkinId, saveSkinId, loadCustomSkins } from '../common/Skin';
 import { loadPhrases, savePhrases, countPhrases } from '../common/Phrases';
 import { exportUserDict } from '../common/Backup';
+import { UserDictRequest, UserDictResult, writeRequest, readResult, saveImportText } from '../common/UserDict';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/SettingsPage';
@@ -42,6 +43,9 @@ struct Settings {
   @State phrasesText: string = '';
   @State phrasesHint: string = '';
   private ctx: common.Context = getContext(this) as common.Context;
+  /** 用户词典互导：用户粘贴的官方文本 + 最近一次结果 */
+  @State importText: string = '';
+  @State userDictHint: string = '';
 
   aboutToAppear(): void {
     this.reload();
@@ -74,6 +78,50 @@ struct Settings {
    * 设置窗口与扩展是两个沙箱，这里写文件、那里看不到，所以只递增请求序号，
    * 由扩展收到设置事件后执行，避免"点了没反应"。
    */
+  /** 发起一次用户词典请求：op = export | import | backup（扩展进程执行） */
+  private requestUserDict(op: string): void {
+    const ctx: common.Context = getContext(this) as common.Context;
+    const req: UserDictRequest = new UserDictRequest();
+    req.op = op;
+    req.dict = 'luna_pinyin';
+    if (op === 'import') {
+      if (this.importText.trim().length === 0) {
+        this.userDictHint = '请先粘贴要导入的文本（每行：文字<Tab>编码<Tab>权重<Tab>次数）';
+        return;
+      }
+      req.src = saveImportText(ctx, this.importText);
+    }
+    writeRequest(ctx, req);
+    const wantSeq: number = req.seq;
+    this.userDictHint = op === 'export' ? '正在导出…' : '正在导入…';
+    // 扩展进程只在输入会话期间运行，这里借一个 1x1 的 TextInput 唤起会话
+    this.getUIContext().getFocusController().requestFocus('udSessionStarter');
+    let tries: number = 0;
+    const timer: number = setInterval(() => {
+      tries++;
+      const res: UserDictResult | null = readResult(ctx);
+      if (res !== null && res.seq === wantSeq) {
+        clearInterval(timer);
+        this.getUIContext().getFocusController().clearFocus();
+        if (res.ok) {
+          if (op === 'export') {
+            this.userDictHint = `已导出 ${res.count} 条 → ${res.path}`;
+          } else {
+            this.userDictHint = `已合并 ${res.count} 条`;
+          }
+        } else {
+          this.userDictHint = `失败：${res.message}`;
+        }
+        return;
+      }
+      if (tries > 24) {
+        clearInterval(timer);
+        this.getUIContext().getFocusController().clearFocus();
+        this.userDictHint = '超时：扩展没响应，请再点一次（会重新唤起输入会话）。';
+      }
+    }, 500);
+  }
+
   private maintain(kind: string): void {
     const cur: RimeSettings = loadSettings(this.ctx);
     const next: RimeSettings = {
@@ -414,7 +462,7 @@ struct Settings {
                   })
 
               Row({ space: 8 }) {
-                Button('导出用户词').fontSize(13).backgroundColor('#1A73E8').fontColor(Color.White)
+                Button('导出整库目录').fontSize(13).backgroundColor('#1A73E8').fontColor(Color.White)
                   .onClick(() => {
                     const dir: string = exportUserDict(this.ctx);
                     this.hint = dir.length > 0 ? `已导出到 ${dir}` : '还没有学习记录（没有 .userdb）';
@@ -422,13 +470,26 @@ struct Settings {
                 Text(this.hint).fontSize(11).fontColor('#5F6368').maxLines(2).layoutWeight(1)
               }.width('100%').margin({ top: 4 })              }.width('100%')
 
-              Text('导入（预留）').fontSize(13).fontColor('#5F6368').width('100%').margin({ top: 16, bottom: 6 })
+              // 隐藏的会话唤起器：点导出/导入后聚焦它，系统会拉起输入法扩展进程执行请求
+              TextInput({ text: '' }).id('udSessionStarter')
+                .width(1).height(1).opacity(0)
+              Text('用户词典互导（与桌面 rime 同格式）').fontSize(13).fontColor('#5F6368')
+                .width('100%').margin({ top: 16, bottom: 6 })
               Row({ space: 8 }) {
-                Button('导入输入方案').fontSize(13).backgroundColor('#E8EAED')
-                  .fontColor('#5F6368').enabled(false)
-                  .onClick(() => { this.hint = '预留入口：后续支持导入 .schema.yaml + 词典'; })
+                Button('导出官方文本').fontSize(13).backgroundColor('#1A73E8').fontColor(Color.White)
+                  .onClick(() => { this.requestUserDict('export'); })
+                Button('备份快照').fontSize(13).backgroundColor('#E8EAED').fontColor('#3C4043')
+                  .onClick(() => { this.requestUserDict('backup'); })
               }.width('100%')
-              Text('导入的输入方案（含 lua 插件方案）与外观包会走同一套部署流程，本版本不实现。')
+              TextArea({ placeholder: '粘贴 *.userdb.txt 内容（文字\\t编码\\t权重\\t次数），每行一条' })
+                .height(88).fontSize(12).width('100%').margin({ top: 8 })
+                .onChange((v: string) => { this.importText = v; })
+              Row({ space: 8 }) {
+                Button('导入（合并）').fontSize(13).backgroundColor('#3C4043').fontColor(Color.White)
+                  .onClick(() => { this.requestUserDict('import'); })
+                Text(this.userDictHint).fontSize(11).fontColor('#5F6368').maxLines(3).layoutWeight(1)
+              }.width('100%').margin({ top: 8 })
+              Text('导出产物在 files/export/ 下，可拷到电脑用 rime_dict_manager -i 导入；反之亦然。')
                 .fontSize(12).fontColor('#9AA0A6').width('100%').margin({ top: 6 })
               Text('高级定制：把 xxx.custom.yaml 放进 files/custom 后点「重新部署」。')
                 .fontSize(12).fontColor('#9AA0A6').width('100%').margin({ top: 6 })

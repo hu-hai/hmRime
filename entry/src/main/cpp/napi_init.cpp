@@ -16,6 +16,15 @@
 #include <opencc/Converter.hpp>
 #include <opencc/Exception.hpp>
 
+// 用户词典导入导出：直接复用官方 rime_dict_manager 的实现（UserDictManager），
+// 这样导出的文本与桌面版 `rime_dict_manager -e` 完全同格式，可跨平台互导。
+#include <rime/deployer.h>
+#include <rime/registry.h>
+#include <rime/service.h>
+#include <rime/dict/level_db.h>
+#include <rime/dict/user_db.h>
+#include <rime/lever/user_dict_manager.h>
+
 namespace {
 
 std::mutex g_mutex;
@@ -506,7 +515,134 @@ napi_value LastError(napi_env env, napi_callback_info /*info*/) {
 
 }  // namespace
 
-static napi_value Init(napi_env env, napi_value exports) {
+static 
+// ---------------------------------------------------------------- 用户词典导入导出
+//
+// 对齐官方 rime_dict_manager：
+//   - Export(dict, txt)：把 <user>/<dict>.userdb 导出成文本（每行 `文字\t编码\t权重\t提交次数`）
+//   - Import(dict, txt)：把文本合并回 <user>/<dict>.userdb
+// 两个文件都能在桌面版 rime（小狼毫/鼠须管/ibus-rime）之间直接搬。
+//
+// 注意：调用方应在同一个进程里（扩展进程），LevelDB 是进程内 fcntl 锁，跨进程会拿不到锁。
+
+std::string ArgString(napi_env env, napi_value value) {
+  size_t len = 0;
+  napi_get_value_string_utf8(env, value, nullptr, 0, &len);
+  std::string buf(len, '\0');
+  size_t written = 0;
+  napi_get_value_string_utf8(env, value, &buf[0], len + 1, &written);
+  buf.resize(written);
+  return buf;
+}
+
+bool EnsureUserDictManagerReady() {
+  // rime_dict_manager 启动时会注册 userdb 组件，这里保持一致（重复注册会替换旧实例，安全）。
+  rime::Registry::instance().Register("userdb",
+      new rime::UserDbComponent<rime::LevelDb>);
+  rime::Deployer& deployer = rime::Service::instance().deployer();
+  if (!g_user_dir.empty()) {
+    deployer.user_data_dir = rime::path(g_user_dir);
+  }
+  if (!g_shared_dir.empty()) {
+    deployer.shared_data_dir = rime::path(g_shared_dir);
+  }
+  return true;
+}
+
+napi_value UserDictExport(napi_env env, napi_callback_info info) {
+  size_t argc = 2;
+  napi_value args[2] = {nullptr};
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+  if (argc < 2) {
+    napi_throw_error(env, nullptr, "usage: userDictExport(dict, textPath)");
+    return nullptr;
+  }
+  std::lock_guard<std::mutex> guard(g_mutex);
+  if (!g_ready) {
+    napi_throw_error(env, nullptr, "engine not ready");
+    return nullptr;
+  }
+  const std::string dict = ArgString(env, args[0]);
+  const std::string out = ArgString(env, args[1]);
+  EnsureUserDictManagerReady();
+  rime::UserDictManager mgr(&rime::Service::instance().deployer());
+  const int n = mgr.Export(dict, rime::path(out));
+  if (n < 0) {
+    g_last_error = "export failed: " + dict;
+    napi_throw_error(env, nullptr, g_last_error.c_str());
+    return nullptr;
+  }
+  napi_value result = nullptr;
+  napi_create_int32(env, n, &result);
+  return result;
+}
+
+napi_value UserDictImport(napi_env env, napi_callback_info info) {
+  size_t argc = 2;
+  napi_value args[2] = {nullptr};
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+  if (argc < 2) {
+    napi_throw_error(env, nullptr, "usage: userDictImport(dict, textPath)");
+    return nullptr;
+  }
+  std::lock_guard<std::mutex> guard(g_mutex);
+  if (!g_ready) {
+    napi_throw_error(env, nullptr, "engine not ready");
+    return nullptr;
+  }
+  const std::string dict = ArgString(env, args[0]);
+  const std::string in = ArgString(env, args[1]);
+  EnsureUserDictManagerReady();
+  rime::UserDictManager mgr(&rime::Service::instance().deployer());
+  const int n = mgr.Import(dict, rime::path(in));
+  if (n < 0) {
+    g_last_error = "import failed: " + dict;
+    napi_throw_error(env, nullptr, g_last_error.c_str());
+    return nullptr;
+  }
+  napi_value result = nullptr;
+  napi_create_int32(env, n, &result);
+  return result;
+}
+
+napi_value UserDictList(napi_env env, napi_callback_info info) {
+  std::lock_guard<std::mutex> guard(g_mutex);
+  if (!g_ready) {
+    napi_throw_error(env, nullptr, "engine not ready");
+    return nullptr;
+  }
+  EnsureUserDictManagerReady();
+  rime::UserDictManager mgr(&rime::Service::instance().deployer());
+  rime::UserDictList list;
+  mgr.GetUserDictList(&list);
+  napi_value arr = nullptr;
+  napi_create_array_with_length(env, list.size(), &arr);
+  uint32_t i = 0;
+  for (const auto& name : list) {
+    napi_set_element(env, arr, i++, MakeString(env, name));
+  }
+  return arr;
+}
+
+napi_value UserDictBackup(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value args[1] = {nullptr};
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+  if (argc < 1) {
+    napi_throw_error(env, nullptr, "usage: userDictBackup(dict)");
+    return nullptr;
+  }
+  std::lock_guard<std::mutex> guard(g_mutex);
+  if (!g_ready) {
+    napi_throw_error(env, nullptr, "engine not ready");
+    return nullptr;
+  }
+  EnsureUserDictManagerReady();
+  rime::UserDictManager mgr(&rime::Service::instance().deployer());
+  return MakeBool(env, mgr.Backup(ArgString(env, args[0])));
+}
+
+napi_value Init(napi_env env, napi_value exports) {
   napi_property_descriptor desc[] = {
     {"nativePing", nullptr, NativePing, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"openccProbe", nullptr, OpenccProbe, nullptr, nullptr, nullptr, napi_default, nullptr},
@@ -523,6 +659,10 @@ static napi_value Init(napi_env env, napi_value exports) {
     {"selectCandidate", nullptr, SelectCandidate, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"clearComposition", nullptr, ClearComposition, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"lastError", nullptr, LastError, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"userDictExport", nullptr, UserDictExport, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"userDictImport", nullptr, UserDictImport, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"userDictList", nullptr, UserDictList, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"userDictBackup", nullptr, UserDictBackup, nullptr, nullptr, nullptr, napi_default, nullptr},
   };
   napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
   return exports;

@@ -15,6 +15,8 @@ import { hilog, hidebug } from '@kit.PerformanceAnalysisKit';
 import { Want } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { prepareUserData } from '../common/EngineData';
+import { readRequest, writeResult, exportDir, UserDictRequest, UserDictResult } from '../common/UserDict';
+import { userDictExportTo, userDictImportFrom, userDictBackupNow } from '../common/RimeEngine';
 import { loadSettings, persistSettings, subscribeSettings, settingsVersion, RimeSettings } from '../common/Settings';
 import {
   RimeEngine, initPanelState, panelStorage,
@@ -93,6 +95,9 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   private memTimer: number = -1;
   /** 设置轮询：设置页在另一个进程写 preferences，扩展这边定时重读 */
   private settingsTimer: number = -1;
+  /** 用户词典互导请求的轮询定时器 + 已执行到的 seq */
+  private userDictTimer: number = -1;
+  private userDictSeq: number = 0;
   private appliedSettingsVersion: number = -1;
   // 维护请求序号：设置窗口只递增，真正的动作在扩展进程里做
   private lastDeploySeq: number = -1;
@@ -177,6 +182,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
             hilog.error(DOMAIN, TAG, 'ensureReady failed: %{public}s', err.message);
           });
         this.startSettingsPolling();
+        this.startUserDictPolling();
         // 与 rime 一致：候选窗只在「有组合、有候选」时出现。
         // 获得焦点就弹窗会一直挂在编辑区上方挡住内容，所以这里先确保它是收起的，
         // 等第一次按键产生 preedit/候选时由 updatePanelVisibility() 拉起。
@@ -766,6 +772,10 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     if (this.settingsTimer >= 0) {
       clearInterval(this.settingsTimer);
       this.settingsTimer = -1;
+      if (this.userDictTimer >= 0) {
+        clearInterval(this.userDictTimer);
+        this.userDictTimer = -1;
+      }
     }
   }
 
@@ -849,6 +859,54 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       }
     }, 60000);
     hilog.info(DOMAIN, TAG, 'memory sampling started');
+  }
+
+
+  /**
+   * 用户词典互导：设置页把请求写进共享目录，这里轮询执行（LevelDB 只能在扩展进程打开）。
+   * 详见 docs/用户词典互导.md。
+   */
+  private startUserDictPolling(): void {
+    if (this.userDictTimer >= 0) {
+      return;
+    }
+    this.userDictTimer = setInterval(() => {
+      this.handleUserDictRequest();
+    }, 1500);
+  }
+
+  private handleUserDictRequest(): void {
+    const req: UserDictRequest | null = readRequest(this.context);
+    if (req === null || req.seq <= this.userDictSeq) {
+      return;
+    }
+    this.userDictSeq = req.seq;
+    const res: UserDictResult = new UserDictResult();
+    res.seq = req.seq;
+    try {
+      if (req.op === 'export') {
+        const out: string = `${exportDir(this.context)}/${req.dict}.userdb.txt`;
+        const n: number = userDictExportTo(req.dict, out);
+        res.ok = n >= 0;
+        res.count = n >= 0 ? n : 0;
+        res.path = out;
+        res.message = n >= 0 ? `导出 ${n} 条` : '导出失败';
+      } else if (req.op === 'import') {
+        const n: number = userDictImportFrom(req.dict, req.src);
+        res.ok = n >= 0;
+        res.count = n >= 0 ? n : 0;
+        res.message = n >= 0 ? `导入 ${n} 条` : '导入失败';
+      } else if (req.op === 'backup') {
+        res.ok = userDictBackupNow(req.dict);
+        res.message = res.ok ? '已备份' : '备份失败';
+      } else {
+        res.message = `未知操作 ${req.op}`;
+      }
+    } catch (e) {
+      res.ok = false;
+      res.message = (e as Error).message;
+    }
+    writeResult(this.context, res);
   }
 
   private showPanel(): void {
