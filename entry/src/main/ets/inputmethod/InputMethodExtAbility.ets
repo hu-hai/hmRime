@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 输入法扩展：把物理键盘事件转给 librime，并把结果写回宿主编辑框。
  *
  * 按键约定（真机 API 24 实测）：
@@ -18,7 +18,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { prepareUserData } from '../common/EngineData';
 import { readRequest, writeResult, exportDir, UserDictRequest, UserDictResult } from '../common/UserDict';
 import { userDictExportTo, userDictImportFrom, userDictBackupNow, pushStatus } from '../common/RimeEngine';
-import { loadSettings, persistSettings, subscribeSettings, settingsVersion, RimeSettings, requestSettings } from '../common/Settings';
+import { loadSettings, persistSettings, subscribeSettings, settingsVersion, RimeSettings, requestSettings, publishSnapshot, subscribeSettingsRequest } from '../common/Settings';
 import {
   RimeEngine, initPanelState, panelStorage,
   XK_BACKSPACE, XK_RETURN, XK_ESCAPE, XK_LEFT, XK_UP, XK_RIGHT, XK_DOWN, XK_PRIOR, XK_NEXT
@@ -110,6 +110,10 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     hilog.info(DOMAIN, TAG, 'onCreate');
     initPanelState();
     // 设置页在另一个进程，跨进程只能靠公共事件传过来；收到后立刻刷新候选与尺寸
+    // 应用进程来问「你现在用的是什么设置」，把扩展侧这份回给它（设置页据此显示真实值）
+    subscribeSettingsRequest(() => {
+      publishSnapshot(loadSettings(this.context));
+    });
     subscribeSettings((next) => {
       hilog.info(DOMAIN, TAG, 'settings event applied limit=%{public}d size=%{public}d dark=%{public}s zh_hans=%{public}s punct=%{public}s',
         next.candidateLimit, next.fontSize, next.darkMode, String(next.simplified), String(next.punct));

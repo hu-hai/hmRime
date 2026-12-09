@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 用户设置（候选数 / 字号 / 深浅色 / 注释）。
  *
  * 存储：settings.json，放在应用共享的 filesDir 下。
@@ -23,6 +23,8 @@ const FILE_NAME = 'hmrime.custom.yaml';
 export const SETTINGS_EVENT = 'org.hmrime.settings.changed';
 // 扩展进程首次启动时自己的沙箱里没有设置文件，这份靠「问应用进程要」补上
 export const SETTINGS_REQUEST = 'org.hmrime.settings.request';
+/** 扩展 -> 设置页：扩展侧当前真正生效的设置 */
+export const SETTINGS_SNAPSHOT = 'org.hmrime.settings.snapshot';
 
 export const DARK_AUTO = 'auto';
 export const DARK_LIGHT = 'light';
@@ -112,15 +114,29 @@ export function settingsVersion(): number {
   return version;
 }
 
+function appLevelFilesDir(context: common.Context): string {
+  // 应用级目录（/data/storage/el2/base/files）：同应用的所有进程映射到同一个物理目录，
+  // 扩展与设置窗口共用这一份，用户不先打开设置窗口也能读到已保存的设置。
+  try {
+    const app: common.ApplicationContext = context.getApplicationContext();
+    if (app !== undefined && app !== null && app.filesDir !== undefined && app.filesDir.length > 0) {
+      return app.filesDir;
+    }
+  } catch (e) {
+    // 拿不到应用级上下文时退回模块级
+  }
+  return context.filesDir;
+}
+
 function settingsPath(context: common.Context): string {
-  // 走「模块级」filesDir：UIAbility 与 InputMethodExtensionAbility 都指向
-  // /data/storage/el2/base/haps/entry/files，是同一个物理目录，能直接共享一个 JSON。
-  // （getApplicationContext().filesDir 指向 /data/storage/el2/base/files，
-  //   实测两边写入并不落盘，不能用作跨进程通道。）
-  // 实测：UIAbility 与 InputMethodExtensionAbility 的 filesDir 落到同一个物理目录
-  // /data/app/el2/100/base/<bundle>/haps/entry/files，两边能共享同一个 JSON。
+  return appLevelFilesDir(context) + '/' + FILE_NAME;
+}
+
+/** 旧版本写在模块级 filesDir 里的那份，主文件读不到时兜底 */
+function legacySettingsPath(context: common.Context): string {
   return context.filesDir + '/' + FILE_NAME;
 }
+
 
 function clampInt(value: number, min: number, max: number, fallback: number): number {
   if (typeof value !== 'number' || isNaN(value)) {
@@ -235,10 +251,16 @@ export function loadSettings(context: common.Context): RimeSettings {
   try {
     text = fs.readTextSync(path);
   } catch (e) {
-    // 文件还不存在：先落一份默认值，避免每个进程都去 stat 一个不存在的路径（原生层会刷错误日志）
-    hilog.info(DOMAIN, TAG, 'settings missing, write default: %{public}s', path);
-    saveSettings(context, cache);
-    return cache;
+    // 主路径（应用级目录）还没有：先试旧版本写在模块级目录里的那份
+    try {
+      text = fs.readTextSync(legacySettingsPath(context));
+      hilog.info(DOMAIN, TAG, 'settings from legacy path');
+    } catch (e2) {
+      // 两份都没有：落一份默认值，避免每个进程反复 stat 不存在的路径（原生层会刷错误日志）
+      hilog.info(DOMAIN, TAG, 'settings missing, write default: %{public}s', path);
+      saveSettings(context, cache);
+      return cache;
+    }
   }
   // 用「文件内容」而不是 mtime/size 判断变化：文件只有百来字节，
   // 而 mtime 只到秒、size 又常常相同，连续改动会被判成“没变”而读到旧缓存。
@@ -266,6 +288,25 @@ export function saveSettings(context: common.Context, next: RimeSettings): boole
 /** 只落盘、不广播（扩展收到事件后持久化用，避免「存盘→广播→再收到」的自我循环） */
 export function persistSettings(context: common.Context, next: RimeSettings): boolean {
   return writeSettings(context, next, false);
+}
+
+/** 双写：另一个进程可能还是旧版本、只读模块级目录，保持两份一致，避免读到旧值 */
+function writeLegacyCopy(context: common.Context, yaml: string): void {
+  const legacy: string = legacySettingsPath(context);
+  try {
+    if (legacy === settingsPath(context)) {
+      return;
+    }
+    const f = fs.openSync(legacy, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+    try {
+      fs.writeSync(f.fd, yaml);
+      fs.fsyncSync(f.fd);
+    } finally {
+      fs.closeSync(f);
+    }
+  } catch (e) {
+    hilog.warn(DOMAIN, TAG, 'legacy copy failed: %{public}s', String(e));
+  }
 }
 
 function writeSettings(context: common.Context, next: RimeSettings, broadcast: boolean): boolean {
@@ -298,6 +339,7 @@ function writeSettings(context: common.Context, next: RimeSettings, broadcast: b
       fs.closeSync(file);
     }
     stamp = fileStamp(path);
+    writeLegacyCopy(context, yaml);
     hilog.info(DOMAIN, TAG, 'saved limit=%{public}d size=%{public}d dark=%{public}s',
       clean.candidateLimit, clean.fontSize, clean.darkMode);
     if (broadcast) {
@@ -356,6 +398,51 @@ function toJson(s: RimeSettings): string {
  * 物理目录（真机实测：扩展写出的 settings.json 在应用侧看不到），所以文件只能当
  * “本进程冷启动缓存”，跨进程靠公共事件把值送过去。
  */
+function publishNamed(event: string, next: RimeSettings): void {
+  const payload: string = toJson(next);
+  const parameters: Record<string, Object> = { 'hmrimeSettings': payload };
+  const data: commonEventManager.CommonEventPublishData = { parameters: parameters };
+  try {
+    commonEventManager.publish(event, data, (err: Error) => {
+      if (err) {
+        hilog.warn(DOMAIN, TAG, 'publish %{public}s failed: %{public}s', event, JSON.stringify(err));
+      }
+    });
+  } catch (e) {
+    hilog.error(DOMAIN, TAG, 'publish %{public}s threw: %{public}s', event, String(e));
+  }
+}
+
+function subscribeNamed(event: string, onApply: (next: RimeSettings) => void): void {
+  try {
+    commonEventManager.createSubscriber({ events: [event] },
+      (err: Error, subscriber: commonEventManager.CommonEventSubscriber) => {
+        if (err) {
+          hilog.error(DOMAIN, TAG, 'createSubscriber %{public}s failed: %{public}s', event, JSON.stringify(err));
+          return;
+        }
+        commonEventManager.subscribe(subscriber,
+          (e: Error, data: commonEventManager.CommonEventData) => {
+            if (e) {
+              return;
+            }
+            const params: Record<string, Object> = data.parameters as Record<string, Object>;
+            const raw: Object | undefined = params['hmrimeSettings'];
+            if (typeof raw !== 'string' || raw.length === 0) {
+              return;
+            }
+            try {
+              onApply(parse(raw));
+            } catch (err) {
+              hilog.error(DOMAIN, TAG, 'snapshot parse failed');
+            }
+          });
+      });
+  } catch (e) {
+    hilog.error(DOMAIN, TAG, 'subscribeNamed threw: %{public}s', String(e));
+  }
+}
+
 export function publishSettings(next: RimeSettings): void {
   const payload: string = toJson(next);
   const parameters: Record<string, Object> = { 'hmrimeSettings': payload };
@@ -373,6 +460,22 @@ export function publishSettings(next: RimeSettings): void {
   } catch (e) {
     hilog.error(DOMAIN, TAG, 'publish threw: %{public}s', String(e));
   }
+}
+
+/** 扩展把「自己这份」设置广播出去，设置页据此显示真实生效值（不是它自己沙箱里的旧值） */
+export function publishSnapshot(next: RimeSettings): void {
+  publishNamed(SETTINGS_SNAPSHOT, next);
+}
+
+/** 设置页订阅扩展发来的快照 */
+export function subscribeSnapshot(onSnapshot: (next: RimeSettings) => void): void {
+  subscribeNamed(SETTINGS_SNAPSHOT, onSnapshot);
+}
+
+/** 把外部（扩展）来的值直接作为当前值，不再写盘、不再广播，避免来回打架 */
+export function adoptSettings(next: RimeSettings): void {
+  cache = next;
+  version++;
 }
 
 /** 输入法扩展侧订阅设置变更（在 onCreate 里调一次） */

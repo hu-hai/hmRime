@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 独立设置窗口（普通 UIAbility 窗口，不依附输入框/宿主应用）。
  *
  * 注意：这里刻意不使用「带参数的 @Builder」来渲染可交互控件。
@@ -9,7 +9,7 @@
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
-  loadSettings, saveSettings, resetSettings, currentSettings, publishSettings, subscribeSettingsRequest,
+  loadSettings, saveSettings, resetSettings, currentSettings, publishSettings, subscribeSettingsRequest, subscribeSnapshot, adoptSettings, requestSettings,
   RimeSettings, LAYOUT_HORIZONTAL, LAYOUT_VERTICAL } from '../common/Settings';
 import { RimeEngine, SCHEMAS, ENABLED_SCHEMAS, SchemaInfo } from '../common/RimeEngine';
 import { allSkins, Skin, loadSkinId, saveSkinId, loadCustomSkins } from '../common/Skin';
@@ -52,6 +52,13 @@ struct Settings {
     subscribeSettingsRequest(() => {
       publishSettings(currentSettings());
     });
+    // 扩展进程才是设置的真正持有者：打开页面先要一份快照，
+    // 否则本页显示的是自己沙箱里的旧文件（真机症状：这里显示 5 个候选 / 麻薯，实际打字却是默认值）
+    subscribeSnapshot((next: RimeSettings) => {
+      adoptSettings(next);
+      this.reload();
+    });
+    requestSettings();
     this.reload();
   }
 
