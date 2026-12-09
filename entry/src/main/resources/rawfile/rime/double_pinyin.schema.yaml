@@ -43,6 +43,7 @@ engine:
     - punct_translator
     - reverse_lookup_translator
     - script_translator
+    - table_translator@custom_phrase
   filters:
     - simplifier
     - uniquifier
@@ -141,3 +142,12 @@ recognizer:
   import_preset: default
   patterns:
     reverse_lookup: "`[a-z]*'?$"
+
+# 自定义短语：词典在工作目录的 custom_phrase.txt（设置页可编辑）
+custom_phrase:
+  dictionary: custom_phrase
+  user_dict: custom_phrase
+  db_class: stabledb
+  enable_completion: false
+  enable_sentence: false
+  initial_quality: 1

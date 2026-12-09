@@ -76,7 +76,7 @@ function rimeFiles(context: common.Context): string[] {
 }
 
 /** 数据版本；方案数据更新后 +1 可触发重新铺盘 */
-const DATA_VERSION = '26';
+const DATA_VERSION = '27';
 
 function ensureDir(path: string): void {
   try {

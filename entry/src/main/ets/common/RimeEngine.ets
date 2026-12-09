@@ -1006,6 +1006,11 @@ class RimeEngineImpl {
     return this.ready ? getOption('ascii_mode') : false;
   }
 
+  /** 用户词学习是否开启（librime user_dict 选项） */
+  isLearnEnabled(): boolean {
+    return this.ready ? getOption('user_dict') : true;
+  }
+
   /**
    * 简/繁：官方方案里两个名字都在用 ——
    *   luna_pinyin.schema.yaml 的 simplifier: option_name: zh_hans
@@ -1071,6 +1076,7 @@ class RimeEngineImpl {
       ascii: this.isAscii(),
       simplified: this.isSimplified(),
       punct: this.isChinesePunct(),
+      learn: cur.learn,
       schema: currentSettings().schema,
       skin: currentSettings().skin,
       layout: cur.layout
@@ -1110,7 +1116,7 @@ class RimeEngineImpl {
       const next: RimeSettings = {
         candidateLimit: cur.candidateLimit, fontSize: cur.fontSize, darkMode: cur.darkMode,
         showComment: cur.showComment, ascii: cur.ascii, simplified: cur.simplified,
-        punct: cur.punct, schema: id, skin: cur.skin, layout: cur.layout
+        punct: cur.punct, learn: cur.learn, schema: id, skin: cur.skin, layout: cur.layout
       };
       saveSettings(ctx, next);
     }
@@ -1138,6 +1144,11 @@ class RimeEngineImpl {
     setOption('ascii_mode', s.ascii);
     this.setSimplified(s.simplified);
     setOption('ascii_punct', !s.punct);
+    // 学习开关也是引擎侧选项，必须在这个进程设
+    if (getOption('user_dict') !== s.learn) {
+      setOption('user_dict', s.learn);
+      hilog.info(DOMAIN, TAG, 'learn => %{public}s', String(s.learn));
+    }
     if (s.schema.length > 0 && s.schema !== 'luna_pinyin') {
       // 方案文件不在包里时不能恢复：select_schema 会「成功」但引擎实际没有可用词典，
       // 表现为 processKey 全部 not consumed、候选条空白（真机踩过）。
@@ -1160,7 +1171,8 @@ class RimeEngineImpl {
           layout: s.layout,
           ascii: s.ascii,
           simplified: s.simplified,
-          punct: s.punct
+          punct: s.punct,
+          learn: s.learn
         };
         const c: common.Context | undefined = this.appCtx;
         if (c) {

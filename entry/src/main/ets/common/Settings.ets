@@ -41,6 +41,13 @@ export interface RimeSettings {
   simplified: boolean;
   /** 中文标点（librime ascii_punct 取反） */
   punct: boolean;
+  /**
+   * 用户词学习（librime 的 user_dict 选项）。
+   *
+   * 关掉后不再把新词写进用户词典：打字时的"选过一次就被记住、以后老排在前面"
+   * 可以靠这个开关停掉，不用每次去清空学习记录。
+   */
+  learn: boolean;
   /** 输入方案 id（luna_pinyin / double_pinyin_flypy …） */
   schema: string;
   /** 外观皮肤 id（light / dark / sepia / ink） */
@@ -67,6 +74,7 @@ export const DEFAULT_SETTINGS: RimeSettings = {
   ascii: false,
   simplified: true,
   punct: true,
+  learn: true,
   schema: 'luna_pinyin',
   skin: 'light',
   layout: LAYOUT_HORIZONTAL,
@@ -81,6 +89,7 @@ let cache: RimeSettings = {
   ascii: DEFAULT_SETTINGS.ascii,
   simplified: DEFAULT_SETTINGS.simplified,
   punct: DEFAULT_SETTINGS.punct,
+  learn: DEFAULT_SETTINGS.learn,
   schema: DEFAULT_SETTINGS.schema,
   skin: DEFAULT_SETTINGS.skin,
   layout: DEFAULT_SETTINGS.layout,
@@ -163,6 +172,7 @@ function parse(text: string): RimeSettings {
     ascii: DEFAULT_SETTINGS.ascii,
     simplified: DEFAULT_SETTINGS.simplified,
     punct: DEFAULT_SETTINGS.punct,
+    learn: DEFAULT_SETTINGS.learn,
     schema: DEFAULT_SETTINGS.schema,
     skin: DEFAULT_SETTINGS.skin,
     layout: DEFAULT_SETTINGS.layout
@@ -199,6 +209,8 @@ function parse(text: string): RimeSettings {
       out.ascii = value === 'true';
     } else if (key === 'hmrime/comment') {
       out.showComment = value === 'true';
+    } else if (key === 'hmrime/learn') {
+      out.learn = value === 'true';
     } else if (key === 'hmrime/schema') {
       if (value.length > 0) {
         out.schema = value;
@@ -263,6 +275,7 @@ function writeSettings(context: common.Context, next: RimeSettings, broadcast: b
     ascii: next.ascii,
     simplified: next.simplified,
     punct: next.punct,
+    learn: next.learn,
     schema: next.schema,
     skin: next.skin,
     layout: next.layout === LAYOUT_VERTICAL ? LAYOUT_VERTICAL : LAYOUT_HORIZONTAL,
@@ -316,6 +329,7 @@ function serializeYaml(s: RimeSettings): string {
     '  hmrime/punct: ' + String(s.punct),
     '  hmrime/ascii: ' + String(s.ascii),
     '  hmrime/comment: ' + String(s.showComment),
+    '  hmrime/learn: ' + String(s.learn),
     '  hmrime/schema: ' + s.schema,
     '  hmrime/deploy_seq: ' + (s.deploySeq ?? 0),
     '  hmrime/reset_seq: ' + (s.resetSeq ?? 0),

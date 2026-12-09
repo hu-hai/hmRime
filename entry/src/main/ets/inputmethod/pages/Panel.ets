@@ -474,6 +474,7 @@ struct CandidatePanel {
       ascii: RimeEngine.isAscii(),
       simplified: RimeEngine.isSimplified(),
       punct: RimeEngine.isChinesePunct(),
+      learn: RimeEngine.isLearnEnabled(),
       schema: RimeEngine.currentSchema(),
       skin: this.skinId,
       layout: this.layout

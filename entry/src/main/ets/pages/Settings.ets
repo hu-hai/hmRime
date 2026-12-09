@@ -12,6 +12,7 @@ import {
   loadSettings, saveSettings, resetSettings, RimeSettings, LAYOUT_HORIZONTAL, LAYOUT_VERTICAL } from '../common/Settings';
 import { RimeEngine, SCHEMAS, ENABLED_SCHEMAS, SchemaInfo } from '../common/RimeEngine';
 import { allSkins, Skin, loadSkinId, saveSkinId, loadCustomSkins } from '../common/Skin';
+import { loadPhrases, savePhrases, countPhrases } from '../common/Phrases';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/SettingsPage';
@@ -34,6 +35,11 @@ struct Settings {
   @State hint: string = '';
   /** 候选注释（辅助码方案里显示编码）：原来是写死的 false，导致没有开关 */
   @State commentOn: boolean = false;
+  /** 用户词学习开关（librime user_dict） */
+  @State learnOn: boolean = true;
+  /** 自定义短语文本（内容来自 rime-user/custom_phrase.txt） */
+  @State phrasesText: string = '';
+  @State phrasesHint: string = '';
   private ctx: common.Context = getContext(this) as common.Context;
 
   aboutToAppear(): void {
@@ -48,6 +54,7 @@ struct Settings {
     this.simplified = s.simplified;
     this.punct = s.punct;
     this.commentOn = s.showComment;
+    this.learnOn = s.learn;
     const custom: number = loadCustomSkins(this.ctx);
     this.skins = allSkins();
     if (custom > 0) {
@@ -56,6 +63,7 @@ struct Settings {
     this.skinId = loadSkinId(this.ctx);
     this.schemaId = s.schema;
     this.ascii = s.ascii;
+    this.reloadPhrases();
     this.skinId = s.skin;
     this.layout = s.layout;
   }
@@ -75,6 +83,7 @@ struct Settings {
       ascii: cur.ascii,
       simplified: cur.simplified,
       punct: cur.punct,
+      learn: cur.learn,
       schema: cur.schema,
       skin: cur.skin,
       layout: cur.layout,
@@ -97,6 +106,7 @@ struct Settings {
     this.darkMode = next.darkMode;
     this.simplified = next.simplified;
     this.commentOn = next.showComment;
+    this.learnOn = next.learn;
     this.punct = next.punct;
     this.layout = next.layout;
     this.hint = ok ? msg : '保存失败';
@@ -109,6 +119,7 @@ struct Settings {
       fontSize: this.fontSize,
       darkMode: this.darkMode,
       showComment: this.commentOn,
+      learn: this.learnOn,
       schema: this.schemaId,
       skin: skin,
       layout: this.layout,
@@ -124,6 +135,7 @@ struct Settings {
       fontSize: this.fontSize,
       darkMode: this.darkMode,
       showComment: this.commentOn,
+      learn: this.learnOn,
       schema: this.schemaId,
       skin: this.skinId,
       layout: this.layout,
@@ -146,13 +158,30 @@ struct Settings {
       fontSize: kind === 1 ? value : this.fontSize,
       darkMode: kind === 3 ? (darkMode === undefined ? this.darkMode : darkMode) : this.darkMode,
       showComment: kind === 5 ? value === 1 : this.commentOn,
+      learn: kind === 6 ? value === 1 : this.learnOn,
       schema: kind === 2 ? (schema === undefined ? this.schemaId : schema) : this.schemaId,
       skin: this.skinId,
       layout: kind === 4 ? (layout === undefined ? this.layout : layout) : this.layout,
       ascii: this.ascii,
       simplified: this.simplified,
       punct: this.punct,
+      deploySeq: kind === 7 ? (loadSettings(this.ctx).deploySeq ?? 0) + 1 : (loadSettings(this.ctx).deploySeq ?? 0),
     };
+  }
+
+  private reloadPhrases(): void {
+    this.phrasesText = loadPhrases(this.ctx);
+    this.phrasesHint = `共 ${countPhrases(this.phrasesText)} 条`;
+  }
+
+  /** 存短语 + 请扩展重新部署（不部署的话 librime 还是旧词典） */
+  private savePhrasesNow(): void {
+    if (!savePhrases(this.ctx, this.phrasesText)) {
+      this.phrasesHint = '保存失败';
+      return;
+    }
+    const n: number = countPhrases(this.phrasesText);
+    this.apply(this.next(7, 0), `已保存 ${n} 条，正在重新部署`);
   }
 
   @Builder
@@ -230,6 +259,19 @@ struct Settings {
                 Text('辅助码方案里显示候选编码').fontSize(11).fontColor('#5F6368').margin({ left: 8 })
               }.width('100%').height(42).alignItems(VerticalAlign.Center)
 
+              Row() {
+                Text('学习').fontSize(15).width(96)
+                Button('开启').fontSize(13).height(30).margin({ left: 8 })
+                  .backgroundColor(this.learnOn ? '#1A73E8' : '#E8EAED')
+                  .fontColor(this.learnOn ? Color.White : '#3C4043')
+                  .onClick(() => { this.apply(this.next(6, 1), '已开启学习'); })
+                Button('关闭').fontSize(13).height(30).margin({ left: 8 })
+                  .backgroundColor(!this.learnOn ? '#1A73E8' : '#E8EAED')
+                  .fontColor(!this.learnOn ? Color.White : '#3C4043')
+                  .onClick(() => { this.apply(this.next(6, 0), '已关闭学习'); })
+                Text('关闭后选过的字不再自动记住').fontSize(11).fontColor('#5F6368').margin({ left: 8 })
+              }.width('100%').height(42).alignItems(VerticalAlign.Center)
+
               Text('输入方案').fontSize(13).fontColor('#5F6368').width('100%').margin({ top: 12, bottom: 4 })
               Row({ space: 8 }) {
                 ForEach(SCHEMAS.filter((sc: SchemaInfo) => ENABLED_SCHEMAS.indexOf(sc.id) >= 0),
@@ -244,6 +286,27 @@ struct Settings {
                       })
                   }, (sc: SchemaInfo) => sc.id)
               }.width('100%')
+
+              Text('自定义短语').fontSize(13).fontColor('#5F6368').width('100%').margin({ top: 16, bottom: 4 })
+              Text('每行一条：文字<Tab>编码[<Tab>权重]。例如「谢谢<Tab>shsh」；改完点下面按钮重新部署。')
+                .fontSize(11).fontColor('#70757A').width('100%').margin({ bottom: 6 })
+              TextArea({ text: this.phrasesText, placeholder: '谢谢	shsh' })
+                .width('100%')
+                .height(120)
+                .fontSize(13)
+                .onChange((value: string) => { this.phrasesText = value; })
+              Row({ space: 8 }) {
+                Button('保存并重新部署').fontSize(13).height(30)
+                  .backgroundColor('#1A73E8').fontColor(Color.White)
+                  .onClick(() => this.savePhrasesNow())
+                Button('重新载入').fontSize(13).height(30)
+                  .backgroundColor('#E8EAED').fontColor('#3C4043')
+                  .onClick(() => {
+                    this.reloadPhrases();
+                    this.phrasesHint = '已重新载入';
+                  })
+                Text(this.phrasesHint).fontSize(11).fontColor('#5F6368')
+              }.width('100%').margin({ top: 8 })
             }
             .width('100%')
             .padding({ left: 4, right: 4, bottom: 24 })

@@ -258,6 +258,13 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
 
   // ---------------------------------------------------------------- 按键
 
+  /** 在启用的方案之间循环切换（复用引擎侧的 cycleSchema，它会把新方案写回设置） */
+  private cycleSchema(): void {
+    const label: string = RimeEngine.cycleSchema(this.context);
+    hilog.info(DOMAIN, TAG, 'hotkey schema -> %{public}s', label);
+    RimeEngine.publish();
+  }
+
   private handleKeyEvent(event: InputKeyEvent): boolean {
     hilog.debug(DOMAIN, TAG, 'ev action=%{public}d uni=%{public}d code=%{public}d ctrl=%{public}s alt=%{public}s',
       event.action, event.unicodeChar, event.key.code, String(event.ctrlKey), String(event.altKey));
@@ -265,7 +272,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     if (event.action !== Action.DOWN) {
       return false;
     }
-    // 输入法自己的组合键：Ctrl+Shift+F 简繁 / J 全半角 / P 中英标点
+    // 输入法自己的组合键：Ctrl+Shift+F 简繁 / J 全半角 / P 中英标点 / S 换方案
     if (event.ctrlKey && event.shiftKey) {
       const comboSym: number = this.toKeysym(event);
       if (comboSym === 0x46 || comboSym === 0x66) {
@@ -278,6 +285,11 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       }
       if (comboSym === 0x50 || comboSym === 0x70) {
         hilog.info(DOMAIN, TAG, 'hotkey punct=%{public}s', String(RimeEngine.togglePunct()));
+        return true;
+      }
+      if (comboSym === 0x53 || comboSym === 0x73) {
+        // Ctrl+Shift+S：在已启用方案间循环（全拼 → 双拼 → 双拼辅助码 → 全拼）
+        this.cycleSchema();
         return true;
       }
     }
