@@ -23,6 +23,8 @@ export interface ImportReport {
   schemas: SchemaEntry[];
   /** 缺依赖：形如 "xxx.schema.yaml 缺 luna_pinyin.dict.yaml" */
   missing: string[];
+  /** 与内置方案同名、因而不覆盖的 yaml（形如 "luna_pinyin.schema.yaml"） */
+  conflicts: string[];
   /** 本次写进 rime-user/lua 的脚本（相对 lua/ 的路径） */
   lua: string[];
   /** 给用户看的一句话结论 */
@@ -31,6 +33,24 @@ export interface ImportReport {
 
 export function sharedDir(context: common.Context): string {
   return `${context.filesDir}/rime-shared`;
+}
+
+/**
+ * 用户数据目录：`<filesDir>/rime-user`（= librime 的 userDataDir）。
+ *
+ * 外部导入的方案 yaml / 码表 / 配置一律落这里，**不再写 rime-shared**。原因：
+ * rime-shared 是「随包数据的投影」，dataVersion 一变 EngineData 就整目录重建它
+ * （EngineData.ets 的 prepareRimeData），用户导入的资产会被一起删掉。
+ * rime-user 只由用户写，重铺不清。
+ *
+ * librime 侧也没问题：Service::CreateResourceResolver 是
+ * FallbackResourceResolver{root=userDataDir, fallback=sharedDataDir}
+ * （third_party/src/librime-1.18.0/src/rime/service.cc:169-172），
+ * 所以 `*.schema.yaml`、`*.dict.yaml`、`*.custom.yaml` 在用户目录里都能被找到，
+ * 而且是用户目录优先——这本来就是 rime「用户自装方案」的标准位置。
+ */
+export function userDir(context: common.Context): string {
+  return `${context.filesDir}/rime-user`;
 }
 
 /**
@@ -44,7 +64,7 @@ export function sharedDir(context: common.Context): string {
  * 注意：这里的路径必须和 EngineData.prepareUserData() 的 `<filesDir>/rime-user` 保持一致。
  */
 export function userLuaDir(context: common.Context): string {
-  return `${context.filesDir}/rime-user/lua`;
+  return `${userDir(context)}/lua`;
 }
 
 function readText(path: string): string {
@@ -137,33 +157,36 @@ function deployedSchemaIds(context: common.Context): string[] {
   return ids;
 }
 
-/** 扫描 rime-shared 里已启用（会参与部署）的方案；含用户刚导入的 */
+/** 扫描用户目录（导入的方案）与随包目录（内置方案）里已启用的方案；用户目录优先 */
 export function scanSchemas(context: common.Context): SchemaEntry[] {
-  const dir = sharedDir(context);
   const out: SchemaEntry[] = [];
-  let names: string[] = [];
-  try {
-    names = fs.listFileSync(dir);
-  } catch (e) {
-    hilog.warn(DOMAIN, TAG, 'list shared dir failed');
-    return out;
-  }
+  const seen: string[] = [];
   const deployed: string[] = deployedSchemaIds(context);
-  for (const n of names) {
-    if (!n.endsWith('.schema.yaml')) {
-      continue;
-    }
-    const id: string = n.substring(0, n.length - '.schema.yaml'.length);
-    if (deployed.indexOf(id) < 0) {
-      continue;
-    }
-    let label: string = id;
+  for (const dir of [userDir(context), sharedDir(context)]) {
+    let names: string[] = [];
     try {
-      label = schemaLabel(id, readText(`${dir}/${n}`));
+      names = fs.listFileSync(dir);
     } catch (e) {
-      // 读不出就退回 id
+      // 用户目录可能还没建（没导入过东西），跳过
+      continue;
     }
-    out.push({ id: id, label: label } as SchemaEntry);
+    for (const n of names) {
+      if (!n.endsWith('.schema.yaml')) {
+        continue;
+      }
+      const id: string = n.substring(0, n.length - '.schema.yaml'.length);
+      if (deployed.indexOf(id) < 0 || seen.indexOf(id) >= 0) {
+        continue;
+      }
+      let label: string = id;
+      try {
+        label = schemaLabel(id, readText(`${dir}/${n}`));
+      } catch (e) {
+        // 读不出就退回 id
+      }
+      seen.push(id);
+      out.push({ id: id, label: label } as SchemaEntry);
+    }
   }
   out.sort((a: SchemaEntry, b: SchemaEntry) => a.id.localeCompare(b.id));
   return out;
@@ -298,10 +321,11 @@ function isDocFile(rel: string): boolean {
   return new RegExp('^(readme|readme\\.|license|licence|copying|changelog|changes|install|usage|说明|帮助|更新)').test(base);
 }
 
-/** extractZip 的产物：落到 rime-shared 的文件 + 落到 rime-user/lua 的脚本 */
+/** extractZip 的产物：落到 rime-user 的文件 + 落到 rime-user/lua 的脚本 + 因同名被跳过的方案 */
 interface ExtractResult {
   files: string[];
   lua: string[];
+  conflicts: string[];
 }
 
 /** 包内一个条目：raw 是解压后磁盘上的真实名字，rel 是规范化并校验过的相对路径 */
@@ -314,16 +338,21 @@ interface PkgEntry {
  * 解压官方方案包。
  *
  * 官方/社区方案包通常是一层目录包着所有文件，这里把"唯一顶层目录"剥掉，
- * 否则 rime 在 rime-shared 根下找不到 *.schema.yaml。
+ * 否则 rime 在目标目录根下找不到 *.schema.yaml。
+ *
+ * 落地位置是 **rime-user**（用户目录），不是 rime-shared：后者会被 EngineData
+ * 随 dataVersion 整目录重建，放那里的导入物每次改数据都会丢（见 userDir 注释）。
  *
  * 条目名先过 normRel()：Windows 打的包（`System.IO.Compression.ZipFile.CreateFromDirectory`）
  * 用 `\` 分隔，解压后是扁平文件名 `lua\hmtest.lua`。不做规范化会同时踩两个坑：
- *   - 认不出 lua/，脚本被当成方案文件写进 rime-shared；
- *   - 目标目录里出现名字带 `\` 的文件（`rime-shared/lua\hmtest.lua`），等于整个包失效。
+ *   - 认不出 lua/，脚本被当成方案文件写进方案目录；
+ *   - 目标目录里出现名字带 `\` 的文件（`rime-user/lua\hmtest.lua`），等于整个包失效。
  *
- * 包内的 `lua/*.lua` 不铺到 rime-shared，而是单独写进 rime-user/lua（用户目录优先，
+ * 包内的 `lua/*.lua` 单独写进 rime-user/lua（librime-lua 的 package.path 用户目录优先，
  * 见 userLuaDir 的注释）。已经存在的同名脚本会被覆盖成包内版本，但**不删**用户目录里
  * 包内没有的脚本——用户自己放/别的方案带的脚本不能因为导入一次包就消失。
+ *
+ * 与内置方案同名的 `*.schema.yaml` 不覆盖（会把内置方案顶掉），记进 conflicts 由调用方提示。
  */
 async function extractZip(context: common.Context, uri: string): Promise<ExtractResult> {
   const tmpZip = `${context.filesDir}/import.zip`;
@@ -356,10 +385,11 @@ async function extractZip(context: common.Context, uri: string): Promise<Extract
   // 不能因为 strip 把 lua/ 前缀吃掉就把 .lua 铺到 rime-shared 根下。
   const stripIsLua: boolean = strip.toLowerCase() === 'lua/';
 
-  const target = sharedDir(context);
+  const target = userDir(context);
   const luaTarget = userLuaDir(context);
   const files: string[] = [];
   const luaFiles: string[] = [];
+  const conflicts: string[] = [];
   for (const e of entries) {
     if (!e.rel.startsWith(strip)) {
       continue;
@@ -393,6 +423,15 @@ async function extractZip(context: common.Context, uri: string): Promise<Extract
       hilog.warn(DOMAIN, TAG, 'skip unsafe entry: %{public}s', e.raw);
       continue;
     }
+    // 与内置方案同名：不覆盖。用户目录的 yaml 在 librime 里优先于随包目录
+    // （FallbackResourceResolver root=user），覆盖等于把内置方案顶掉，而菜单里
+    // 同 id 只会出现一个、删也删不掉，用户会以为「导入坏了」。跳过并在结果里说明。
+    if (!rel.includes('/') && rel.endsWith('.schema.yaml') &&
+      exists(`${sharedDir(context)}/${rel}`)) {
+      hilog.warn(DOMAIN, TAG, 'built-in schema exists, skip import: %{public}s', rel);
+      conflicts.push(rel);
+      continue;
+    }
     const dest = `${target}/${rel}`;
     const parent = dest.substring(0, dest.lastIndexOf('/'));
     if (!exists(parent)) {
@@ -406,18 +445,32 @@ async function extractZip(context: common.Context, uri: string): Promise<Extract
   if (luaFiles.length > 0) {
     hilog.info(DOMAIN, TAG, 'imported %{public}d lua script(s) into user dir', luaFiles.length);
   }
-  return { files: files, lua: luaFiles } as ExtractResult;
+  return { files: files, lua: luaFiles, conflicts: conflicts } as ExtractResult;
 }
 
-/** 校验方案依赖：dictionary 指向的码表、opencc 配置是否都在 */
+/** 相对路径在用户目录或随包目录里是否存在（部署时 librime 两个目录都会找） */
+function existsInRime(context: common.Context, rel: string): boolean {
+  return exists(`${userDir(context)}/${rel}`) || exists(`${sharedDir(context)}/${rel}`);
+}
+
+/** 读用户目录优先、随包目录兜底；都读不到返回空串 */
+function readRimeText(context: common.Context, rel: string): string {
+  for (const dir of [userDir(context), sharedDir(context)]) {
+    try {
+      return readText(`${dir}/${rel}`);
+    } catch (e) {
+      // 继续找下一个目录
+    }
+  }
+  return '';
+}
+
+/** 校验方案依赖：dictionary 指向的码表、opencc 配置是否都在（用户目录与随包目录都算） */
 function validateSchemas(context: common.Context, ids: string[]): string[] {
-  const dir = sharedDir(context);
   const missing: string[] = [];
   for (const id of ids) {
-    let text = '';
-    try {
-      text = readText(`${dir}/${id}.schema.yaml`);
-    } catch (e) {
+    const text: string = readRimeText(context, `${id}.schema.yaml`);
+    if (text.length === 0) {
       continue;
     }
     const dicts: string[] = [];
@@ -432,12 +485,12 @@ function validateSchemas(context: common.Context, ids: string[]): string[] {
     }
     for (const d of dicts) {
       const file: string = d.endsWith('.yaml') || d.endsWith('.txt') ? d : `${d}.dict.yaml`;
-      if (!exists(`${dir}/${file}`) && !exists(`${dir}/opencc/${d}`)) {
+      if (!existsInRime(context, file) && !existsInRime(context, `opencc/${d}`)) {
         missing.push(`${id}.schema.yaml 缺 ${file}`);
       }
     }
     const occ: string = scalar(text, 'opencc_config');
-    if (occ.length > 0 && !exists(`${dir}/opencc/${occ}`) && !exists(`${dir}/${occ}`)) {
+    if (occ.length > 0 && !existsInRime(context, `opencc/${occ}`) && !existsInRime(context, occ)) {
       missing.push(`${id}.schema.yaml 缺 opencc/${occ}`);
     }
   }
@@ -494,6 +547,41 @@ function registerSchemas(context: common.Context, ids: string[]): void {
   hilog.info(DOMAIN, TAG, 'schema_list -> %{public}d 个（新增 %{public}d）', all.length, added.length);
 }
 
+/**
+ * 重铺 rime-shared 之后，把 rime-user 里的方案重新登记进 schema_list。
+ *
+ * 为什么需要：schema_list 的 patch 写在 `rime-shared/default.custom.yaml`——那是应用侧
+ * 唯一的补丁入口（RimeEngine 的 menu/page_size 也写这个文件，inputmethod/** 里也读它），
+ * 所以不能搬去用户目录。而重铺 rime-shared 会把这个文件还原成随包版本；用户导入的
+ * yaml 还在 rime-user，但不登记就会从菜单里消失、部署也不会编译它。
+ *
+ * 由 EngineData.prepareRimeData 在每次重铺后调用；返回重新登记的方案数。
+ */
+export function restoreImportedSchemas(context: common.Context): number {
+  let names: string[] = [];
+  try {
+    names = fs.listFileSync(userDir(context));
+  } catch (e) {
+    return 0; // 没有用户目录 = 没导入过东西
+  }
+  const ids: string[] = [];
+  for (const n of names) {
+    if (!n.endsWith('.schema.yaml')) {
+      continue;
+    }
+    const id: string = n.substring(0, n.length - '.schema.yaml'.length);
+    if (id.length > 0) {
+      ids.push(id);
+    }
+  }
+  if (ids.length === 0) {
+    return 0;
+  }
+  registerSchemas(context, ids);
+  hilog.info(DOMAIN, TAG, 'restored %{public}d imported schema(s) into schema_list', ids.length);
+  return ids.length;
+}
+
 /** 把常见异常翻译成用户能看懂的短句 */
 export function friendlyImportError(e: Error): string {
   const m: string = (e ?? new Error('')).message ?? '';
@@ -521,22 +609,30 @@ export function friendlyImportError(e: Error): string {
  *
  * 内置方案（RimeEngine.ENABLED_SCHEMAS）不允许删。码表（*.dict.yaml）不删——
  * 可能被别的方案共用，删了会让那些方案部署失败。
+ * 用户目录与随包目录都查：老版本的导入物落在 rime-shared，升级后还要能删干净。
  */
 export function removeSchema(context: common.Context, id: string): boolean {
   if (id.length === 0) {
     return false;
   }
-  const dir: string = sharedDir(context);
-  const file: string = `${dir}/${id}.schema.yaml`;
-  try {
-    if (exists(file)) {
-      fs.unlinkSync(file);
+  let removed = false;
+  for (const dir of [userDir(context), sharedDir(context)]) {
+    const file: string = `${dir}/${id}.schema.yaml`;
+    try {
+      if (exists(file)) {
+        fs.unlinkSync(file);
+        removed = true;
+      }
+    } catch (e) {
+      hilog.error(DOMAIN, TAG, 'remove %{public}s failed: %{public}s', file,
+        friendlyImportError(e as Error));
+      return false;
     }
-  } catch (e) {
-    hilog.error(DOMAIN, TAG, 'remove %{public}s failed: %{public}s', id, friendlyImportError(e as Error));
-    return false;
   }
   dropFromSchemaList(context, id);
+  if (!removed) {
+    return false;
+  }
   hilog.info(DOMAIN, TAG, 'schema removed: %{public}s', id);
   return true;
 }
@@ -569,17 +665,17 @@ export function requestRedeploy(context: common.Context): void {
  */
 export async function importSchemeFiles(context: common.Context, uris: string[]): Promise<ImportReport> {
   const report: ImportReport = {
-    ok: false, imported: [], schemas: [], missing: [], lua: [], message: ''
+    ok: false, imported: [], schemas: [], missing: [], conflicts: [], lua: [], message: ''
   } as ImportReport;
   if (uris.length === 0) {
     report.message = '没有选择文件';
     return report;
   }
-  const dir = sharedDir(context);
+  const dir = userDir(context);
   if (!exists(dir)) {
     fs.mkdirSync(dir, true);
   }
-  // 真正落进 rime-shared 的相对名（zip 解出来的每个文件都记下来，后面据此判断方案/要不要部署）
+  // 真正落进 rime-user 的相对名（zip 解出来的每个文件都记下来，后面据此判断方案/要不要部署）
   const written: string[] = [];
   for (const uri of uris) {
     const name: string = uri.substring(uri.lastIndexOf('/') + 1);
@@ -589,6 +685,11 @@ export async function importSchemeFiles(context: common.Context, uris: string[])
         report.imported.push(`${name}（解压 ${res.files.length + res.lua.length} 个文件）`);
         for (const f of res.files) {
           written.push(f);
+        }
+        for (const c of res.conflicts) {
+          if (report.conflicts.indexOf(c) < 0) {
+            report.conflicts.push(c);
+          }
         }
         for (const l of res.lua) {
           if (report.lua.indexOf(l) < 0) {
@@ -603,6 +704,13 @@ export async function importSchemeFiles(context: common.Context, uris: string[])
           report.missing.push(`${name} 文件名不合法，已跳过`);
           continue;
         }
+        // 与内置方案同名同样跳过，理由见 extractZip 里同名判断的注释
+        if (!safeName.includes('/') && safeName.endsWith('.schema.yaml') &&
+          exists(`${sharedDir(context)}/${safeName}`)) {
+          hilog.warn(DOMAIN, TAG, 'built-in schema exists, skip import: %{public}s', safeName);
+          report.conflicts.push(safeName);
+          continue;
+        }
         copyUri(uri, `${dir}/${safeName}`);
         report.imported.push(safeName);
         written.push(safeName);
@@ -614,7 +722,7 @@ export async function importSchemeFiles(context: common.Context, uris: string[])
   }
 
   // 只有本次涉及的方案才校验：用户导入 dict 时也要能看到"还缺哪个"
-  // 只认 rime-shared 根目录下的 *.schema.yaml —— librime 不会去子目录里找方案，
+  // 只认目录根下的 *.schema.yaml —— librime 不会去子目录里找方案，
   // 所以 zip 里嵌套的 xxx.schema.yaml 也不算进 schema_list。
   const ids: string[] = [];
   for (const n of written) {
@@ -662,9 +770,12 @@ export async function importSchemeFiles(context: common.Context, uris: string[])
   if (needDeploy) {
     requestRedeploy(context);
   }
-  report.ok = report.missing.length === 0;
+  report.ok = report.missing.length === 0 && report.conflicts.length === 0;
   const names: string[] = report.schemas.map((s: SchemaEntry) => s.label);
   const luaNote: string = report.lua.length > 0 ? `，lua 脚本 ${report.lua.length} 个` : '';
+  const conflictNote: string = report.conflicts.length > 0
+    ? `；${report.conflicts.length} 个方案与内置同名（${report.conflicts.join('、')}），已跳过不覆盖`
+    : '';
   // 裸 .txt 拿不准是不是老式码表：不用它触发部署，但要让用户知道可以手动部署（README 这类说明文件不提示）
   const bareTxt: number = written.filter((n: string) => n.toLowerCase().endsWith('.txt') && !isDocFile(n)).length;
   const txtNote: string = (bareTxt > 0 && !needDeploy) ? `另有 ${bareTxt} 个 .txt；若是码表请手动点「重新部署」。` : '';
@@ -686,5 +797,6 @@ export async function importSchemeFiles(context: common.Context, uris: string[])
   if (needDeploy && ids.length === 0) {
     report.message = report.message + '（本次没有 .schema.yaml，只更新了码表/配置）';
   }
+  report.message = report.message + conflictNote;
   return report;
 }
