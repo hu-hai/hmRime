@@ -13,6 +13,7 @@ import {
 import { RimeEngine, SCHEMAS, ENABLED_SCHEMAS, SchemaInfo } from '../common/RimeEngine';
 import { allSkins, Skin, loadSkinId, saveSkinId, loadCustomSkins } from '../common/Skin';
 import { loadPhrases, savePhrases, countPhrases } from '../common/Phrases';
+import { exportUserDict } from '../common/Backup';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/SettingsPage';
@@ -411,7 +412,15 @@ struct Settings {
                     this.hint = '已恢复默认';
                     this.reload();
                   })
-              }.width('100%')
+
+              Row({ space: 8 }) {
+                Button('导出用户词').fontSize(13).backgroundColor('#1A73E8').fontColor(Color.White)
+                  .onClick(() => {
+                    const dir: string = exportUserDict(this.ctx);
+                    this.hint = dir.length > 0 ? `已导出到 ${dir}` : '还没有学习记录（没有 .userdb）';
+                  })
+                Text(this.hint).fontSize(11).fontColor('#5F6368').maxLines(2).layoutWeight(1)
+              }.width('100%').margin({ top: 4 })              }.width('100%')
 
               Text('导入（预留）').fontSize(13).fontColor('#5F6368').width('100%').margin({ top: 16, bottom: 6 })
               Row({ space: 8 }) {
