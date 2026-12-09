@@ -48,15 +48,24 @@ export interface SchemaInfo {
  * 表现就是「切过去没候选」。
  */
 export const ENABLED_SCHEMAS: string[] = ['luna_pinyin', 'double_pinyin', 'double_pinyin_fuzhu'];
+/**
+ * 菜单里能给用户选的方案 = ENABLED_SCHEMAS = rawfile/rime 下真正带了 .schema.yaml 的方案。
+ *
+ * 这里**只列实际货架上有货的**，别再凭印象加：曾列过 double_pinyin_flypy / mspy / abc /
+ * pyjj / st，而 rawfile 里既没有它们的 *.schema.yaml 也没有词典 —— 选中就 selectSchema 失败
+ * （回落到原方案），「换下一方案」热键（nextSchema）也会在这些 id 上原地打转。
+ *
+ * 要新增一个双拼方案，四件事缺一不可：
+ *   1) rawfile/rime/<id>.schema.yaml；
+ *   2) 词典：自然码/abc/pyjj/st 等共享 double_pinyin.dict.yaml（同一份词库），
+ *      辅码那套是独立的 double_pinyin_fuzhu.dict.yaml；新词库还要进 MANIFEST 与预编译校验；
+ *   3) rawfile/rime/default.custom.yaml 的 patch.schema_list 里登记（librime 只部署启用的）；
+ *   4) ENABLED_SCHEMAS 与本数组同步，再 --bump DATA_VERSION（新 schema 不重建词库，但要重新部署）。
+ */
 export const SCHEMAS: SchemaInfo[] = [
   { id: 'luna_pinyin', label: '全拼' },
   { id: 'double_pinyin', label: '自然码' },
-  { id: 'double_pinyin_fuzhu', label: '自然码·辅码' },
-  { id: 'double_pinyin_flypy', label: '小鹤' },
-  { id: 'double_pinyin_mspy', label: '微软' },
-  { id: 'double_pinyin_abc', label: '智能ABC' },
-  { id: 'double_pinyin_pyjj', label: '拼音加加' },
-  { id: 'double_pinyin_st', label: '搜狗双拼' }
+  { id: 'double_pinyin_fuzhu', label: '自然码·辅码' }
 ];
 
 export const KEY_PREEDIT = 'rimePreedit';

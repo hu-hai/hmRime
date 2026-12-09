@@ -96,7 +96,48 @@ function schemaLabel(id: string, text: string): string {
   return cut > 0 ? base.substring(0, cut) : base;
 }
 
-/** 扫描 rime-shared 里已存在的方案（含用户刚导入的） */
+/**
+ * 会被 librime 真正部署的方案 id = default.yaml 的 schema_list，被 default.custom.yaml 的
+ * patch 覆盖（librime 只编译启用列表里的方案）。
+ *
+ * 扫描磁盘时以它为准：rime-shared 里有 `stroke.schema.yaml` 这种「随包附带但没启用」的方案，
+ * 也允许存在用户手工塞进去、没登记进 schema_list 的 yaml —— 这些列进设置页就是死按钮：
+ * 点了只写设置，引擎侧 selectSchema 失败、候选还是原来那个。
+ */
+function deployedSchemaIds(context: common.Context): string[] {
+  const dir: string = sharedDir(context);
+  const ids: string[] = [];
+  const collect = (text: string): void => {
+    const re: RegExp = new RegExp('(?:-\\s*schema:\\s*|\\{schema:\\s*)([A-Za-z0-9_]+)', 'g');
+    let m: RegExpExecArray | null = re.exec(text);
+    while (m !== null) {
+      if (ids.indexOf(m[1]) < 0) {
+        ids.push(m[1]);
+      }
+      m = re.exec(text);
+    }
+  };
+  try {
+    const custom: string = readText(`${dir}/default.custom.yaml`);
+    const patch: RegExpExecArray | null = new RegExp('^patch:\\s*$([\\s\\S]*)', 'm').exec(custom);
+    const body: string = patch !== null ? patch[1] : '';
+    if (new RegExp('^\\s*schema_list:\\s*$', 'm').test(body)) {
+      collect(body);
+    }
+  } catch (e) {
+    // 没有 default.custom.yaml：退回 default.yaml
+  }
+  if (ids.length === 0) {
+    try {
+      collect(readText(`${dir}/default.yaml`));
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'read default.yaml failed, list all schemas');
+    }
+  }
+  return ids;
+}
+
+/** 扫描 rime-shared 里已启用（会参与部署）的方案；含用户刚导入的 */
 export function scanSchemas(context: common.Context): SchemaEntry[] {
   const dir = sharedDir(context);
   const out: SchemaEntry[] = [];
@@ -107,11 +148,15 @@ export function scanSchemas(context: common.Context): SchemaEntry[] {
     hilog.warn(DOMAIN, TAG, 'list shared dir failed');
     return out;
   }
+  const deployed: string[] = deployedSchemaIds(context);
   for (const n of names) {
     if (!n.endsWith('.schema.yaml')) {
       continue;
     }
     const id: string = n.substring(0, n.length - '.schema.yaml'.length);
+    if (deployed.indexOf(id) < 0) {
+      continue;
+    }
     let label: string = id;
     try {
       label = schemaLabel(id, readText(`${dir}/${n}`));
@@ -581,12 +626,13 @@ export async function importSchemeFiles(context: common.Context, uris: string[])
       ids.push(base);
     }
   }
-  report.schemas = scanSchemas(context);
   report.missing = report.missing.concat(validateSchemas(context, ids));
 
   if (ids.length > 0) {
     registerSchemas(context, ids);
   }
+  // 放在 registerSchemas 之后：新方案刚登记进 schema_list，这里才扫得到（scanSchemas 只列已启用的）
+  report.schemas = scanSchemas(context);
 
   if (report.imported.length === 0) {
     report.message = '没有文件导入成功';

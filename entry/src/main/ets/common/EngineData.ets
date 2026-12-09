@@ -53,16 +53,27 @@ function readManifest(context: common.Context): RimeManifest | null {
   }
 }
 
-/** 计算一段字节的 sha256（小写 hex），用于校验随包索引没被换/写坏 */
+/**
+ * 计算一段字节的 sha256（小写 hex），用于校验随包索引没被换/写坏。
+ *
+ * 失败返回空串表示「算不了」而不是「算出来不一样」：调用方必须把空串当成
+ * "unknown"（放行 + 记日志），否则加密框架在个别设备上不可用时会变成
+ * 「所有预编译文件都被判为损坏」→ 每个文件都回退现场部署，启动更慢。
+ */
 function sha256Hex(data: Uint8Array): string {
-  const md: cryptoFramework.Md = cryptoFramework.createMd('SHA256');
-  md.updateSync({ data: data });
-  const digest: cryptoFramework.DataBlob = md.digestSync();
-  let out: string = '';
-  for (let i = 0; i < digest.data.length; i++) {
-    out += ('0' + digest.data[i].toString(16)).slice(-2);
+  try {
+    const md: cryptoFramework.Md = cryptoFramework.createMd('SHA256');
+    md.updateSync({ data: data });
+    const digest: cryptoFramework.DataBlob = md.digestSync();
+    let out: string = '';
+    for (let i = 0; i < digest.data.length; i++) {
+      out += ('0' + digest.data[i].toString(16)).slice(-2);
+    }
+    return out;
+  } catch (e) {
+    hilog.warn(DOMAIN, TAG, 'sha256 unavailable: %{public}s', (e as BusinessError).message);
+    return '';
   }
-  return out;
 }
 
 /** 读文件全文（二进制）后算 sha256；读失败返回空串 */
@@ -130,7 +141,14 @@ function rimeFiles(context: common.Context): string[] {
   return files;
 }
 
-/** 数据版本；方案数据更新后 +1 可触发重新铺盘 */
+/**
+ * 数据版本的回退值：只有在读不到 rawfile/rime/MANIFEST.json 时才会用到。
+ *
+ * 权威值是 MANIFEST.json 的 `dataVersion`（由 `tools/update-rime-data.ps1` 调
+ * `gen-manifest.js --bump` 在内容变化时自动推进）。这里**不需要**跟着手改，二者也不必相等：
+ * 清单在，就用清单；清单不在（老包/被裁掉），用这个常量兜底，效果是多铺一次盘。
+ * 改动数据后忘了跑 update-rime-data 时，清单的 dataHash 与文件对不上，verify-prebuild 会拦下。
+ */
 const DATA_VERSION = '37';
 
 
@@ -316,17 +334,21 @@ export function seedPrebuild(context: common.Context, userDir: string, version: 
     }
     const want: PrebuildEntry | undefined = expected.get(name);
     // 已经是对的就不重写：覆盖安装后旧索引往往仍然有效，能省掉 22MB 拷贝
-    if (present && want !== undefined && fileSha256(target) === want.sha256) {
+    const onDisk: string = present ? fileSha256(target) : '';
+    if (present && want !== undefined && onDisk === want.sha256) {
       kept++;
       continue;
     }
     try {
       const content = context.resourceManager.getRawFileContentSync(`rime/prebuild/${name}`);
-      if (want !== undefined && sha256Hex(content) !== want.sha256) {
+      // 只有真算出来且对不上才判损；sha256 不可用（空串 = unknown）时放行，
+      // 交给 librime 自己的 checksum 兜底，别把「算不了」当成「包坏了」。
+      const actual: string = sha256Hex(content);
+      if (want !== undefined && actual.length > 0 && actual !== want.sha256) {
         rejected++;
         hilog.error(DOMAIN, TAG,
           'prebuild rejected %{public}s: packaged content mismatch (manifest %{public}s, actual %{public}s)',
-          name, want.sha256, sha256Hex(content));
+          name, want.sha256, actual);
         try {
           if (fs.accessSync(target)) {
             fs.unlinkSync(target);

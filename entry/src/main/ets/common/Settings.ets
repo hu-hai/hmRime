@@ -52,7 +52,7 @@ export interface RimeSettings {
    * 可以靠这个开关停掉，不用每次去清空学习记录。
    */
   learn: boolean;
-  /** 输入方案 id（luna_pinyin / double_pinyin_flypy …） */
+  /** 输入方案 id（取 RimeEngine.SCHEMAS 里的 id：luna_pinyin / double_pinyin / double_pinyin_fuzhu） */
   schema: string;
   /** 外观皮肤 id（light / dark / sepia / ink） */
   skin: string;

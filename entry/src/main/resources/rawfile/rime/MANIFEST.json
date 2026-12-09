@@ -1,7 +1,7 @@
 {
-  "generated": "2026-12-09T09:39:39",
-  "dataVersion": "dict-20261209g",
-  "dataHash": "80db570c34c390c40cbeaf519a37a59b482185dfb7e0a0ab8015a2e3ee3d4edd",
+  "generated": "2026-12-09T12:05:28",
+  "dataVersion": "dd6a99545dac3",
+  "dataHash": "d6a99545dac384442bf82ab6687a5485291f551d161c6bcdc83b45a89b4445b4",
   "rimeVersion": "1.18.0",
   "files": [
     "default.custom.yaml",

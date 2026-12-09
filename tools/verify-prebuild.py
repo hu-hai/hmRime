@@ -58,10 +58,15 @@ class Checker:
         self.rime = os.path.join(root, "entry", "src", "main", "resources", "rawfile", "rime")
         self.prebuild_dir = os.path.join(self.rime, "prebuild")
         self.failures = []
+        self.warnings = []
         self.notes = []
 
     def fail(self, msg):
         self.failures.append(msg)
+
+    def warn(self, msg):
+        """不算错但要说出来：预编译只是加速，缺了由 librime 首次部署现场建。"""
+        self.warnings.append(msg)
 
     def ok(self, msg):
         self.notes.append(msg)
@@ -213,10 +218,10 @@ class Checker:
                 continue
             text = read_text(os.path.join(self.rime, f"{sid}.schema.yaml"))
             if f"{sid}.prism.bin" not in prebuild:
-                self.fail(f"方案 {sid} 缺 {sid}.prism.bin（没 prism 分不出音节）")
+                self.warn(f"方案 {sid} 缺 {sid}.prism.bin：首次部署现场建（多花几秒），要加速就 capture-prebuild")
             for p in re.findall(r"^\s*prism:\s*([A-Za-z0-9_]+)\s*$", text, re.M):
                 if f"{p}.prism.bin" not in prebuild:
-                    self.fail(f"方案 {sid} 指定 prism={p}，但 prebuild 里没有 {p}.prism.bin")
+                    self.warn(f"方案 {sid} 指定 prism={p}，prebuild 里没有 {p}.prism.bin：现场建")
             # reverse_lookup 的词典也要建表：反查走的是那张表的 reverse db
             targets = re.findall(r"^\s*dictionary:\s*([A-Za-z0-9_]+)\s*$", text, re.M)
             for d in targets:
@@ -229,7 +234,7 @@ class Checker:
                     extra = ""
                     if ext == ".reverse.bin":
                         extra = "（reverse 缺失会让 librime 重建整张表，首启几十秒）"
-                    self.fail(f"词典 {d} 缺预编译 {d}{ext}{extra}")
+                    self.warn(f"词典 {d} 缺预编译 {d}{ext}{extra}：现场建")
         unused = sorted(shipped - set(enabled))
         if unused:
             self.ok(f"随包但未启用（不要求预编译）: {', '.join(unused)}")
@@ -276,11 +281,16 @@ class Checker:
         self.check_essay(manifest)
         for line in self.notes:
             print(f"  ok    {line}")
+        for line in self.warnings:
+            print(f"  warn  {line}")
         for line in self.failures:
             print(f"  FAIL  {line}")
         if self.failures:
             print(f"\n预编译数据校验失败：{len(self.failures)} 项（先修数据/清单，再打包）")
             return 1
+        if self.warnings:
+            print(f"\n预编译数据校验通过（{len(self.warnings)} 条警告：这些方案/词典首启现场建，只是慢）")
+            return 0
         print("\n预编译数据校验通过")
         return 0
 
