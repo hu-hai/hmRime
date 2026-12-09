@@ -76,7 +76,7 @@ function rimeFiles(context: common.Context): string[] {
 }
 
 /** 数据版本；方案数据更新后 +1 可触发重新铺盘 */
-const DATA_VERSION = '36';
+const DATA_VERSION = '37';
 
 
 /** 递归删除目录/文件（fileIo 的 rmdirSync 只删空目录，旧实现删不掉，导致旧数据一直残留） */
@@ -131,6 +131,10 @@ function ensureDir(path: string): void {
  * 为什么随包带索引：首次使用现场编译要读 14MB 词库 + 5.9MB 词频再建表，真机实测 40~300 秒；
  * 而输入法扩展进程会随输入会话结束被销毁，编译到一半被杀就留下半成品 build
  * （表现就是"只有拼音没有候选"）。带官方 rime-cli 编好的索引，首次使用只做一次文件拷贝。
+ *
+ * 注意：.table.bin 里存的是词条与权重的快照。改了 dict.yaml（比如补词频权重）或方案 yaml
+ * 之后必须重新生成这些索引（用 rime-cli build 再拷回 rawfile/rime/prebuild/），
+ * 否则设备会直接加载旧表、新数据等于没生效。
  */
 export const PREBUILD_FILES: string[] = [
   // 2026-12-09：luna/double_pinyin 的表撤掉预编译。旧 .bin 是「词典在场、essay 词表不在场」

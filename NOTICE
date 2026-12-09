@@ -21,3 +21,9 @@ hMRime 第三方数据与许可声明
 3) librime 引擎
    https://github.com/rime/librime ，BSD-3-Clause。
    Windows/OHOS 交叉编译产物与其依赖（boost 1.89 等）见第三方组件说明。
+
+4) 词频数据（luna_pinyin.dict.yaml 第三列权重）
+   jieba 词频表 https://github.com/fxsjy/jieba ，MIT License。
+   本项目只取其中的「词 / 频次」两列，换算成权重写进 luna_pinyin.dict.yaml
+   第三列（tools/add-dict-weights.py），未包含 jieba 的任何代码。
+   jieba 未覆盖的整词按 essay.txt（见第 2 条）兜底，仍没有词频的冷僻字词给 1。

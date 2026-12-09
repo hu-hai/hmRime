@@ -53,6 +53,20 @@ foreach ($f in $Files) {
   $copied += $f
 }
 
+# 词频权重：官方 dict.yaml 只有「词+码」两列，librime 会给缺权重的行按 essay
+# 预设词表兜底、查不到就是 0（约 1/3 的冷僻字词统一沉底）。这里用
+# tools/add-dict-weights.py 补第三列绝对权重（jieba MIT 词频为主，essay.txt 兜底）。
+# 脚本幂等：已经带第三列的行一律不动，所以重复跑不会叠加。
+$dict = Join-Path $Target 'luna_pinyin.dict.yaml'
+if (Test-Path $dict) {
+  $jieba = Join-Path $Root '.tmp\freq\jieba-dict.txt'
+  $pyArgs = @((Join-Path $Root 'tools\add-dict-weights.py'))
+  if (Test-Path $jieba) { $pyArgs += @('--jieba', $jieba) } else { Write-Warning '缺少 .tmp\freq\jieba-dict.txt：只用 essay.txt 兜底，覆盖率会掉到约 28%' }
+  if (Get-Command python -ErrorAction SilentlyContinue) {
+    Step '补词频权重' { & python @pyArgs | Out-Host; $global:LASTEXITCODE = 0 }
+  } else { Write-Warning '没有 python：dict.yaml 不带词频权重，候选排序会退化成 essay/0 权重' }
+}
+
 # 方案补丁（custom patch）：官方 schema 会被本脚本覆盖，lua 挂载一律写在 *.custom.yaml 里
 foreach ($extra in @('double_pinyin.custom.yaml', 'luna_pinyin.custom.yaml')) {
   $p = Join-Path $Target $extra
