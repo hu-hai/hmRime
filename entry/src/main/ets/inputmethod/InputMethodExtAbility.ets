@@ -888,15 +888,17 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       return;
     }
     this.panelWatchdog = setInterval(() => {
-      if (!this.panelVisible) {
+      const ctx = RimeEngine.context();
+      if (ctx.preedit.length > 0 || ctx.candidates.length > 0) {
         return;
       }
-      const ctx = RimeEngine.context();
-      if (ctx.preedit.length === 0 && ctx.candidates.length === 0) {
+      // 不看 panelVisible：平台有时会在我们不知情时把已有窗口重新亮起来，
+      // 只有「窗口对象存在 + 上下文为空」这个组合才说明该收。
+      if (this.panel !== undefined) {
         hilog.info(DOMAIN, TAG, 'watchdog: empty panel, force hide');
         this.forceHidePanel();
       }
-    }, 400);
+    }, 150);
   }
 
   private startMemorySampling(): void {
