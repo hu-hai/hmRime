@@ -1,7 +1,7 @@
 {
   "subtypes": [
     {
-      "icon": "$media:app_icon",
+      "icon": "$media:ic_ime_symbol",
       "id": "rime_pinyin",
       "label": "$string:subtype_pinyin_label",
       "locale": "zh-CN",

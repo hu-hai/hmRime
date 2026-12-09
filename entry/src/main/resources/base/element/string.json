@@ -13,10 +13,6 @@
       "value": "hmRime"
     },
     {
-      "name": "status_bar_desc",
-      "value": "任务栏状态区图标：左键打开快捷菜单"
-    },
-    {
       "name": "subtype_pinyin_label",
       "value": "Rime 拼音"
     },
