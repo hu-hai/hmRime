@@ -77,3 +77,15 @@
 3. 改候选数 → 抓 `reconcilePageSize` / `page_size` 日志，确认部署后 librime 真的换了页大小。
 4. 面板内切皮肤后观察是否被下一次按键弹回（复现 §四-2）。
 5. 导出一份大词库，确认 12s（24×500ms）轮询是否超时。
+---
+
+## 修复记录（2026-12-09 16:53，提交 6289755）
+
+| 审计项 | 结论 | 处理 |
+| --- | --- | --- |
+| 学习开关只 init 设 `user_dict` | 不闭环 | ✅ `applyLiveSettings` 后调 `setOption('user_dict')` |
+| 候选数只改 page_size、面板不裁 | 不闭环 | ✅ `visibleCandidates` 按 `candLimit` 截断 + 越界数字键吞掉 |
+| 皮肤面板侧单向断链 | 不闭环 | ✅ `cycleSkin` 同时 `saveSettings` |
+| 首次切输入法首帧高度错误 | 额外发现 | ✅ 统一 `panelVpHeight`，`aboutToAppear` 先读设置种值 |
+
+用户真机复测（16:53）：首帧高度正常、候选数按设置显示（5 条），确认通过。
