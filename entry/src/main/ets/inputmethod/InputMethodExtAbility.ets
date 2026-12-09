@@ -992,11 +992,38 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     }
   }
 
+  /** 显示前按内容重设窗口尺寸（px），避免沿用上次的窄/宽尺寸 */
+  private async ensurePanelSize(panel: inputMethodEngine.Panel): Promise<void> {
+    try {
+      const d = display.getDefaultDisplaySync();
+      const density: number = d.densityPixels > 0 ? d.densityPixels : 1;
+      const w: number = Math.min(Math.round(this.panelVpWidth * density), d.width);
+      const h: number = Math.round(PANEL_HEIGHT * density);
+      await panel.resize(w, h);
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'ensurePanelSize failed');
+    }
+  }
+
+  /**
+   * 把窗口缩到 4x4（px）。
+   *
+   * 平台会在点输入框/切窗口时把已存在的候选窗重新亮起来；这时内容已清空、
+   * 背景也透明，但窗口本身仍是上次的尺寸。缩到 4x4 后，即便被亮起来，
+   * 视觉上也只是 1~2vp 的小点，比"先闪一下再消失"干净得多。
+   */
+  private shrinkPanel(panel: inputMethodEngine.Panel): void {
+    panel.resize(4, 4).catch((err: Error) => {
+      hilog.warn(DOMAIN, TAG, 'shrinkPanel failed: %{public}s', err.message);
+    });
+  }
+
   private showPanel(): void {
     this.createPanelOnce()
-      .then(() => {
+      .then(async () => {
         const panel = this.panel;
         if (panel !== undefined) {
+          await this.ensurePanelSize(panel);
           return panel.show().then(() => {
             this.panelVisible = true;
             this.placePanel();
@@ -1019,9 +1046,13 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     if (panel === undefined) {
       return;
     }
-    panel.hide().catch((err: Error) => {
-      hilog.error(DOMAIN, TAG, 'forceHidePanel failed: %{public}s', err.message);
-    });
+    panel.hide()
+      .then(() => {
+        this.shrinkPanel(panel);
+      })
+      .catch((err: Error) => {
+        hilog.error(DOMAIN, TAG, 'forceHidePanel failed: %{public}s', err.message);
+      });
   }
 
   private hidePanel(): void {
