@@ -21,7 +21,7 @@ import {
   KEY_SIMPLIFIED, KEY_PUNCT, KEY_PAGE, KEY_LAST_PAGE, KEY_ERROR, KEY_LAYOUT
 } from '../../common/RimeEngine';
 import {
-  currentSettings, settingsVersion, saveSettings, RimeSettings, DARK_AUTO, DARK_LIGHT, DARK_DARK
+  currentSettings, settingsVersion, saveSettings, loadSettings, RimeSettings, DARK_AUTO, DARK_LIGHT, DARK_DARK
 } from '../../common/Settings';
 
 const DOMAIN = 0x0A21;
@@ -54,7 +54,7 @@ struct CandidatePanel {
   @State lastPage: boolean = true;
   @State errorText: string = '';
   @State dark: boolean = false;
-  @State candLimit: number = 5;
+  @State candLimit: number = 9;
   @State fontSize: number = 17;
   /** 皮肤（BL-2）：内置预设，记忆在 skin.txt */
   @State skinId: string = 'light';
@@ -79,6 +79,26 @@ struct CandidatePanel {
       hilog.info(DOMAIN, TAG, 'panel skin=%{public}s custom=%{public}d', this.skinId, n);
     } catch (e) {
       hilog.warn(DOMAIN, TAG, 'skin load failed');
+    }
+    // 冷启动时扩展的 pushPanelKeys 要等引擎初始化完才推过来（首次可能好几秒），
+    // 面板若拿默认值（横排 / 5 条 / 17 号）先量高度，就会按「横排高度」显示，
+    // 表现为竖排候选被压住、几秒后才变高。面板与扩展同进程，直接读一次设置文件先种上。
+    try {
+      const ctx: common.Context = getContext(this) as common.Context;
+      const s: RimeSettings = loadSettings(ctx);
+      this.candLimit = s.candidateLimit;
+      this.fontSize = s.fontSize;
+      this.darkMode = s.darkMode;
+      this.layout = s.layout;
+      this.showComment = s.showComment;
+      if (s.skin.length > 0) {
+        this.skinId = s.skin;
+      }
+      this.applyDarkMode();
+      hilog.info(DOMAIN, TAG, 'panel seed limit=%{public}d font=%{public}d layout=%{public}s dark=%{public}s',
+        this.candLimit, this.fontSize, this.layout, this.darkMode);
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'panel seed settings failed');
     }
     this.pull();
     this.timer = setInterval(() => this.pull(), TICK_MS);
@@ -205,13 +225,17 @@ struct CandidatePanel {
   }
 
   /**
-   * 候选列表直接照引擎返回的原样显示。
+   * 候选列表按「设置里的候选数」截断后再显示。
    *
-   * 每页候选数由 librime 的 menu/page_size 决定（改设置会重新部署配置），
-   * 这里再截断会造出「显示 5 个、数字键却能选到第 6 个」的不一致，所以不截断。
+   * 每页候选数由 librime 的 menu/page_size 决定，但改设置后要重新部署才生效，
+   * 在那之前引擎仍会返回 9 条；不截断就会出现「设置写了 5 条、面板还是 9 条」。
+   * 数字键由扩展侧同步拦截越界选择（InputMethodExtAbility.processSymbol），
+   * 两边用同一个 candLimit，保证「显示几个就只能选几个」。
    */
   private visibleCandidates(): string[] {
-    return this.candidates();
+    const all: string[] = this.candidates();
+    const lim: number = Math.max(1, Math.min(this.candLimit, 9));
+    return all.length > lim ? all.slice(0, lim) : all;
   }
 
   private candidates(): string[] {
@@ -442,12 +466,16 @@ struct CandidatePanel {
   private cycleSkin(): void {
     const next = nextSkinId(this.skinId, 1);
     this.skinId = next;
+    const ctx: common.Context = getContext(this) as common.Context;
     try {
-      saveSkinId(getContext(this) as common.Context, next);
+      // skin.txt 是面板自己认的当前皮肤；设置文件也必须同步写，
+      // 否则扩展下一次 pushPanelKeys 会拿设置里的旧 skin 把面板弹回去。
+      saveSkinId(ctx, next);
+      const ok: boolean = saveSettings(ctx, this.nextSettings(this.candLimit, this.fontSize, this.darkMode));
+      hilog.info(DOMAIN, TAG, 'skin switched to %{public}s saved=%{public}s', next, String(ok));
     } catch (e) {
       hilog.warn(DOMAIN, TAG, 'skin save failed');
     }
-    hilog.info(DOMAIN, TAG, 'skin switched to %{public}s', next);
   }
 
   private applySettings(next: RimeSettings): void {

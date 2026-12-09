@@ -18,6 +18,9 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { prepareUserData } from '../common/EngineData';
 import { readRequest, writeResult, exportDir, UserDictRequest, UserDictResult } from '../common/UserDict';
 import { userDictExportTo, userDictImportFrom, userDictBackupNow, pushStatus } from '../common/RimeEngine';
+// 学习开关（user_dict）只在 RimeEngine 初始化时设过一次，运行期切不动；
+// RimeEngine 归 engine-data 所有，这里直接调原生 option 接口补上 live 路径。
+import { getOption, setOption } from 'libhmrime.so';
 import { loadSettings, persistSettings, subscribeSettings, settingsVersion, RimeSettings, requestSettings, publishSnapshot, subscribeSettingsRequest } from '../common/Settings';
 import {
   RimeEngine, initPanelState, panelStorage, KEY_STATUS,
@@ -128,6 +131,10 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       // 扩展与设置窗口的 filesDir 其实是两个沙箱，这里把收到的值存进扩展自己那份，
       // 冷启动时才能恢复用户的设置
       persistSettings(this.context, next);
+      // 学习开关：applyLiveSettings 里没有 user_dict，这里补上，改完当次就生效。
+      if (applied) {
+        this.applyLearnOption(next.learn);
+      }
       this.appliedSettingsVersion = settingsVersion();
       hilog.info(DOMAIN, TAG, 'engine live apply=%{public}s', String(applied));
       // 每页候选数是 librime 部署期编译进配置的（menu/page_size），运行期改不了；
@@ -350,6 +357,26 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     }
     return '';
   }
+  /**
+   * 数字键是否越过了「面板此刻显示的条数」。返回 >0 表示这个数字键（1–9）应当被吞掉。
+   *
+   * 显示条数 = min(候选数, 候选数设置)，与 Panel.visibleCandidates 同一规则；
+   * 这样「设置 5 条」时数字键 6–9 既选不到隐藏候选，也不会把数字打进输入框。
+   */
+  private blockedByLimit(sym: number): number {
+    if (sym < 0x31 || sym > 0x39) {
+      return 0;
+    }
+    const ctx = RimeEngine.context();
+    if (ctx.candidates.length === 0) {
+      return 0;
+    }
+    const limit: number = Math.max(1, Math.min(RimeEngine.limit(), 9));
+    const shown: number = Math.min(ctx.candidates.length, limit);
+    const idx: number = sym - 0x31;
+    return idx >= shown ? idx + 1 : 0;
+  }
+
   private processSymbol(sym: number): boolean {
     // 隐私模式（密码框）：不经过引擎，按键原样交给应用，既不组字也不学习
     if (this.privateMode) {
@@ -394,6 +421,15 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       this.recentKeys.clear();
       this.recentResult.clear();
       this.recentKeys.set(sym, now);
+    }
+    // 候选数上限：面板只显示 candLimit 条（见 Panel.visibleCandidates），
+    // 但 librime 一页仍是 9 条，数字键能选到屏幕上看不见的第 6–9 个。
+    // 这里把越界的数字键吃掉：既不能选中隐藏候选，也不能把 "7" 打进输入框。
+    const limSym: number = this.blockedByLimit(sym);
+    if (limSym > 0) {
+      hilog.info(DOMAIN, TAG, 'digit %{public}d beyond limit %{public}d, consumed', limSym, RimeEngine.limit());
+      this.recentResult.set(sym, true);
+      return true;
     }
     const consumed: boolean = this.safeKey(sym);
     this.recentResult.set(sym, consumed);
@@ -758,7 +794,9 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       const d = display.getDefaultDisplaySync();
       const density: number = d.densityPixels > 0 ? d.densityPixels : 1;
       width = Math.min(this.panelVpWidth * density, d.width);
-      height = Math.round(PANEL_HEIGHT * density);
+      // 用「上次/当前上报的高度」而不是固定 72：竖排 9 条候选要 ~210vp，
+      // 建窗时先按 72 建再等面板上报，会出现「先按横排高度亮一下就收/压住候选」。
+      height = Math.round(Math.max(PANEL_HEIGHT, this.panelVpHeight) * density);
       hilog.info(DOMAIN, TAG, 'display %{public}dx%{public}d density=%{public}s',
         d.width, d.height, String(density));
     } catch (e) {
@@ -917,6 +955,9 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     try {
       const s: RimeSettings = loadSettings(this.context);
       const ok: boolean = RimeEngine.applyLiveSettings(s);
+      if (ok) {
+        this.applyLearnOption(s.learn);
+      }
       hilog.info(DOMAIN, TAG, 'reapply after maintenance limit=%{public}d ok=%{public}s',
         s.candidateLimit, String(ok));
       RimeEngine.applyPageSize(this.context, s.candidateLimit).then(() => {
@@ -932,6 +973,28 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       }, 3000);
     } catch (e) {
       hilog.error(DOMAIN, TAG, 'reapply after maintenance failed: %{public}s', (e as Error).message);
+    }
+  }
+
+  /**
+   * 学习开关 live 生效：librime 的 `user_dict` option。
+   *
+   * RimeEngine.applyLiveSettings 只打 ascii/简繁/标点/方案，`user_dict` 只在 doInit 的
+   * applySavedModes 里设过一次，所以设置页切学习要重启才生效。这里补上运行期切换。
+   */
+  private applyLearnOption(learn: boolean): void {
+    if (!RimeEngine.isReady()) {
+      // 引擎没起来时不用管：doInit 的 applySavedModes 会按设置文件设 user_dict
+      return;
+    }
+    try {
+      if (getOption('user_dict') !== learn) {
+        setOption('user_dict', learn);
+        hilog.info(DOMAIN, TAG, 'learn -> %{public}s readback=%{public}s',
+          String(learn), String(getOption('user_dict')));
+      }
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'apply learn option failed: %{public}s', (e as Error).message);
     }
   }
 
@@ -1067,7 +1130,10 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       const d = display.getDefaultDisplaySync();
       const density: number = d.densityPixels > 0 ? d.densityPixels : 1;
       const w: number = Math.min(Math.round(this.panelVpWidth * density), d.width);
-      const h: number = Math.round(PANEL_HEIGHT * density);
+      // 高度必须用面板上报过的 panelVpHeight。原来固定写 PANEL_HEIGHT(72)：
+      // 面板页在 setUiContent 时已经算好并 resize 成竖排高度，这里又给压回 72vp，
+      // 于是「冷启动第一次输入」候选被裁、要等下一次内容变化重新上报才恢复。
+      const h: number = Math.round(Math.max(PANEL_HEIGHT, this.panelVpHeight) * density);
       await panel.resize(w, h);
     } catch (e) {
       hilog.warn(DOMAIN, TAG, 'ensurePanelSize failed');
@@ -1095,7 +1161,16 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
           await this.ensurePanelSize(panel);
           return panel.show().then(() => {
             this.panelVisible = true;
-            this.placePanel();
+            // show 之后平台可能沿用建窗尺寸，这里按面板上报过的高度再确认一次，
+            // 保证「冷启动第一次 show 就是正确高度」，不依赖后续内容变化或 5s 定时器。
+            // 只在有内容时重设：applyPanelHeight 遇到空上下文会把面板收起，
+            // 而 showPanel 也可能只是为了显示状态/上屏提示。
+            const c = RimeEngine.context();
+            if (c.preedit.length > 0 || c.candidates.length > 0) {
+              this.applyPanelHeight(this.panelVpHeight);
+            } else {
+              this.placePanel();
+            }
             hilog.info(DOMAIN, TAG, 'panel shown at %{public}d,%{public}d', this.caretX, this.caretY);
           });
         }
@@ -1164,7 +1239,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     try {
       const d = display.getDefaultDisplaySync();
       const density: number = d.densityPixels > 0 ? d.densityPixels : 1;
-      const panelH: number = Math.round(PANEL_HEIGHT * density);
+      const panelH: number = Math.round(this.panelVpHeight * density);
       const panelW: number = Math.round(this.panelVpWidth * density);
       const left: number = Math.max(0, Math.min(this.caretX, d.width - panelW));
       let top: number = this.caretY + this.caretH + 6;
