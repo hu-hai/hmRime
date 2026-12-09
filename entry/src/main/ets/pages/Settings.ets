@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 独立设置窗口（普通 UIAbility 窗口，不依附输入框/宿主应用）。
  *
  * 注意：这里刻意不使用「带参数的 @Builder」来渲染可交互控件。
@@ -16,6 +16,7 @@ import { allSkins, Skin, loadSkinId, saveSkinId, loadCustomSkins } from '../comm
 import { loadPhrases, savePhrases, countPhrases } from '../common/Phrases';
 import { exportUserDict } from '../common/Backup';
 import { UserDictRequest, UserDictResult, writeRequest, readResult, saveImportText } from '../common/UserDict';
+import { scanSchemas, pickSchemeFiles, importSchemeFiles, ImportReport, SchemaEntry } from '../common/SchemeImport';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/SettingsPage';
@@ -47,6 +48,10 @@ struct Settings {
   /** 用户词典互导：用户粘贴的官方文本 + 最近一次结果 */
   @State importText: string = '';
   @State userDictHint: string = '';
+  /** 输入方案列表（含导入的外部方案；空则回落到内置 SCHEMAS） */
+  @State schemas: SchemaEntry[] = [];
+  /** 外部方案导入结果 */
+  @State importHint: string = '';
 
   aboutToAppear(): void {
     subscribeSettingsRequest(() => {
@@ -82,6 +87,38 @@ struct Settings {
     this.reloadPhrases();
     this.skinId = s.skin;
     this.layout = s.layout;
+    this.refreshSchemas();
+  }
+
+  /** 从 rime-shared 扫方案；扫不到（首次启动还没铺数据）就回落到内置清单 */
+  private refreshSchemas(): void {
+    const found: SchemaEntry[] = scanSchemas(this.ctx);
+    if (found.length === 0) {
+      this.schemas = SCHEMAS.filter((sc: SchemaInfo) => ENABLED_SCHEMAS.indexOf(sc.id) >= 0)
+        .map((sc: SchemaInfo) => ({ id: sc.id, label: sc.label } as SchemaEntry));
+      return;
+    }
+    this.schemas = found;
+  }
+
+  /** 选择并导入外部方案（官方 .zip 包、单个 yaml、码表文件均可） */
+  private async importSchemes(): Promise<void> {
+    this.importHint = '请选择文件…';
+    let uris: string[] = [];
+    try {
+      uris = await pickSchemeFiles(this.ctx);
+    } catch (e) {
+      this.importHint = `打开文件选择器失败：${(e as Error).message}`;
+      return;
+    }
+    if (uris.length === 0) {
+      this.importHint = '已取消';
+      return;
+    }
+    this.importHint = '导入中…';
+    const report: ImportReport = await importSchemeFiles(this.ctx, uris);
+    this.importHint = report.message + (report.missing.length > 0 ? '\n' + report.missing.join('\n') : '');
+    this.refreshSchemas();
   }
 
   /**
@@ -333,9 +370,9 @@ struct Settings {
               }.width('100%').height(42).alignItems(VerticalAlign.Center)
 
               Text('输入方案').fontSize(13).fontColor('#5F6368').width('100%').margin({ top: 12, bottom: 4 })
-              Row({ space: 8 }) {
-                ForEach(SCHEMAS.filter((sc: SchemaInfo) => ENABLED_SCHEMAS.indexOf(sc.id) >= 0),
-                  (sc: SchemaInfo) => {
+              Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
+                ForEach(this.schemas,
+                  (sc: SchemaEntry) => {
                     Button(sc.label).fontSize(13).height(30)
                       .backgroundColor(this.schemaId === sc.id ? '#1A73E8' : '#E8EAED')
                       .fontColor(this.schemaId === sc.id ? Color.White : '#3C4043')
@@ -344,8 +381,16 @@ struct Settings {
                         this.schemaId = sc.id;
                         this.apply(this.next(2, 0, sc.id), '方案 ' + sc.label);
                       })
-                  }, (sc: SchemaInfo) => sc.id)
-              }.width('100%')
+                  }, (sc: SchemaEntry) => sc.id)
+              }.width('100%').margin({ bottom: 4 })
+
+              Row({ space: 8 }) {
+                Button('导入方案…').fontSize(13).height(30)
+                  .backgroundColor('#E8EAED').fontColor('#3C4043')
+                  .onClick(() => { this.importSchemes(); })
+                Text('选 .yaml/.txt 或官方 .zip 方案包').fontSize(11).fontColor('#70757A')
+              }.width('100%').margin({ top: 8 })
+              Text(this.importHint).fontSize(11).fontColor('#5F6368').width('100%')
 
               Text('自定义短语').fontSize(13).fontColor('#5F6368').width('100%').margin({ top: 16, bottom: 4 })
               Text('每行一条：文字<Tab>编码[<Tab>权重]。例如「谢谢<Tab>shsh」；改完点下面按钮重新部署。')
