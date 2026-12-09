@@ -76,8 +76,42 @@ function rimeFiles(context: common.Context): string[] {
 }
 
 /** 数据版本；方案数据更新后 +1 可触发重新铺盘 */
-const DATA_VERSION = '28';
+const DATA_VERSION = '30';
 
+
+/** 递归删除目录/文件（fileIo 的 rmdirSync 只删空目录，旧实现删不掉，导致旧数据一直残留） */
+function removeTree(path: string): void {
+  let st: fs.Stat | null = null;
+  try {
+    st = fs.statSync(path);
+  } catch (e) {
+    return;
+  }
+  if (!st.isDirectory()) {
+    try {
+      fs.unlinkSync(path);
+    } catch (e) {
+      // 忽略
+    }
+    return;
+  }
+  let names: string[] = [];
+  try {
+    names = fs.listFileSync(path);
+  } catch (e) {
+    names = [];
+  }
+  for (const name of names) {
+    removeTree(`${path}/${name}`);
+  }
+  try {
+    fs.rmdirSync(path);
+  } catch (e) {
+    // 忽略
+  }
+}
+
+/** 递归删除目录/文件（fileIo 的 rmdirSync 只删空目录） */
 function ensureDir(path: string): void {
   try {
     if (!fs.accessSync(path)) {
@@ -104,7 +138,13 @@ export const PREBUILD_FILES: string[] = [
   // 由首次部署在设备上重建（建表时 essay.txt 已在 shared 目录），只保留笔画这种冷门表的预编译。
   'stroke.table.bin',
   'stroke.prism.bin',
-  'stroke.reverse.bin'
+  'stroke.reverse.bin',
+  // luna/double_pinyin 的表也随包预编译：真机首建 13MB 表要 40~60 秒，
+  // 期间扩展进程一被杀就永远建不完（表现为「打字没候选」）。
+  'luna_pinyin.table.bin',
+  'luna_pinyin.prism.bin',
+  'luna_pinyin.reverse.bin',
+  'double_pinyin.prism.bin'
 ];
 
 /** 把随包的预编译索引铺进用户 build 目录；数据版本变了就整目录重铺 */
@@ -209,7 +249,7 @@ export function prepareRimeData(context: common.Context): string {
   // 版本变化时整目录重建：否则上一版遗留的方案文件会留在沙箱里，
   // 被 librime 当成"要部署的方案"计入进度，甚至干扰部署。
   try {
-    fs.rmdirSync(sharedDir);
+    removeTree(sharedDir);
     hilog.info(DOMAIN, TAG, 'rebuilt shared dir for data version %{public}s', version);
   } catch (e) {
     hilog.warn(DOMAIN, TAG, 'clean shared dir failed: %{public}s', (e as BusinessError).message);
@@ -235,12 +275,25 @@ export function prepareRimeData(context: common.Context): string {
     }
   }
 
-  // 铺盘结果必须回读确认：名单漏文件时 librime 只会报 missing input schema，很难定位
+  // 铺盘结果必须逐条确认：任何一个清单文件没落地，librime 都会报 missing input schema 并中断整次部署
+  const missing: string[] = [];
+  for (const name of rimeFiles(context)) {
+    try {
+      if (fs.statSync(`${sharedDir}/${name}`).size <= 0) {
+        missing.push(name);
+      }
+    } catch (e) {
+      missing.push(name);
+    }
+  }
   try {
-    const landed: string[] = fs.listFileSync(sharedDir);
-    hilog.info(DOMAIN, TAG, 'shared files=%{public}s', landed.join(','));
+    hilog.info(DOMAIN, TAG, 'shared files=%{public}d missing=%{public}d',
+      fs.listFileSync(sharedDir).length, missing.length);
   } catch (e) {
     hilog.warn(DOMAIN, TAG, 'list shared failed');
+  }
+  if (missing.length > 0) {
+    throw new Error(`seed incomplete, missing: ${missing.join(',')}`);
   }
 
   const file = fs.openSync(stamp, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);

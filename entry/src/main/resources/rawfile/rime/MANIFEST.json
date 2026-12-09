@@ -16,10 +16,14 @@
     "stroke.schema.yaml",
     "symbols.yaml"
   ],
-  "dataVersion": "fuzhu-20261209b",
+  "dataVersion": "fuzhu-20261209d",
   "prebuild": [
+    "stroke.table.bin",
     "stroke.prism.bin",
     "stroke.reverse.bin",
-    "stroke.table.bin"
+    "luna_pinyin.table.bin",
+    "luna_pinyin.prism.bin",
+    "luna_pinyin.reverse.bin",
+    "double_pinyin.prism.bin"
   ]
 }

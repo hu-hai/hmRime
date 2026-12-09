@@ -11,6 +11,7 @@ import { InputMethodExtensionAbility } from '@kit.IMEKit';
 import type { KeyEvent as InputKeyEvent } from '@ohos.multimodalInput.keyEvent';
 import { Action } from '@ohos.multimodalInput.keyEvent';
 import { display } from '@kit.ArkUI';
+import { fileIo as fs } from '@kit.CoreFileKit';
 import { hilog, hidebug } from '@kit.PerformanceAnalysisKit';
 import { Want } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
@@ -145,6 +146,9 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       RimeEngine.retry(this.context);
     });
     this.startMemorySampling();
+
+    // 诊断：把扩展进程真实看到的目录与文件状态写到 files 下（hilog 缓冲被清过时靠它取证）
+    this.writeDiag();
 
     const ime = inputMethodEngine.getInputMethodAbility();
     const kb = inputMethodEngine.getKeyboardDelegate();
@@ -907,6 +911,33 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       res.message = (e as Error).message;
     }
     writeResult(this.context, res);
+  }
+
+  private writeDiag(): void {
+    try {
+      const dir: string = this.context.filesDir;
+      const entries: string[] = [];
+      try {
+        for (const n of fs.listFileSync(dir)) {
+          entries.push(n);
+        }
+      } catch (e) {
+        entries.push('list failed');
+      }
+      const body: string = JSON.stringify({
+        filesDir: dir,
+        pid: 0,
+        entries: entries,
+        settingsExists: fs.accessSync(`${dir}/settings-v2.json`),
+        sharedExists: fs.accessSync(`${dir}/rime-shared`),
+        buildExists: fs.accessSync(`${dir}/rime-user/build`)
+      });
+      const f = fs.openSync(`${dir}/diag-ext.json`, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+      fs.writeSync(f.fd, body);
+      fs.closeSync(f);
+    } catch (e) {
+      // 诊断失败不影响主流程
+    }
   }
 
   private showPanel(): void {
