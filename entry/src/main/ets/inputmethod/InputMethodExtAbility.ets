@@ -208,7 +208,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       RimeEngine.clear();
       this.preeditLen = 0;
       this.client = undefined;
-      this.hidePanel();
+      this.forceHidePanel();
       this.hideStatusBar();
     });
 
@@ -760,6 +760,15 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       panel.resize(w, h)
         .then(() => {
           hilog.info(DOMAIN, TAG, 'panel height -> vp=%{public}d px=%{public}d', clamped, h);
+          const ctx = RimeEngine.context();
+          const empty: boolean = ctx.preedit.length === 0 && ctx.candidates.length === 0;
+          if (empty) {
+            // 空内容还挂在屏幕上（切窗、提交完成、状态文字过期）看起来就像"输入法卡住"，
+            // 面板自己报高度时就是收网的时机：窗口还在但已经没内容了，直接收起。
+            hilog.info(DOMAIN, TAG, 'panel empty, force hide');
+            this.forceHidePanel();
+            return;
+          }
           if (this.panelVisible) {
             this.placePanel();
           }
