@@ -12,6 +12,7 @@ import { fileIo as fs } from '@kit.CoreFileKit';
 import { prepareRimeData, prepareUserData, prepareCustomData, packagedDataVersion, seedPrebuild } from './EngineData';
 import { syncFuzzyPatches, BUILTIN_SCHEMAS, SchemaEntry } from './SchemeImport';
 import { currentSettings, loadSettings, saveSettings, RimeSettings } from './Settings';
+import { PatchBlock, patchKeysAt } from './RimeConfigWriter';
 import {
   initEngine, deployEngine, processKey, getContext, getCommit,
   selectCandidate, clearComposition, lastError, getOption, setOption, rimeVersion, selectSchema, schemaId,
@@ -547,25 +548,75 @@ class RimeEngineImpl {
   }
 
   /**
+   * librime 的 user_data_dir（本进程沙箱里的 `rime-user`）。
+   * 从 sharedDir 反推 `<filesDir>`：两者由同一个 context.filesDir 派生，避免为路径改一串签名。
+   */
+  private userRimeDir(): string {
+    const shared: string = this.sharedDir;
+    const i: number = shared.lastIndexOf('/rime-shared');
+    const base: string = i >= 0 ? shared.substring(0, i) : shared;
+    return `${base}/rime-user`;
+  }
+
+  /** 用户目录里的官方补丁文件（librime 部署期读、用户目录优先） */
+  private userDefaultCustom(): string {
+    return `${this.userRimeDir()}/default.custom.yaml`;
+  }
+
+  /**
+   * 生效的 schema_list 文本。
+   *
+   * 优先级与 librime 一致：`rime-user/default.custom.yaml`（写了 schema_list 才算）>
+   * `rime-shared/default.custom.yaml` > `rime-shared/default.yaml`（没被补丁覆盖的原始列表）。
+   * 注意不能只看「用户文件存在」：设置页在用户文件里只写 hmrime/* 键时，
+   * schema_list 仍来自 shared，直接用用户文件会把列表读空。
+   */
+  private effectiveSchemaListText(): string {
+    const shared: string = `${this.sharedDir}/default.custom.yaml`;
+    const candidates: string[] = [this.userDefaultCustom(), shared, `${this.sharedDir}/default.yaml`];
+    for (let i = 0; i < candidates.length; i++) {
+      let text: string = '';
+      try {
+        text = fs.readTextSync(candidates[i]);
+      } catch (e) {
+        continue;
+      }
+      if (text.length === 0) {
+        continue;
+      }
+      // 前两份是 .custom.yaml：里面没写 schema_list 就等于没覆盖，继续看下一份
+      if (i < candidates.length - 1 && text.indexOf('schema_list:') < 0) {
+        continue;
+      }
+      return text;
+    }
+    return '';
+  }
+
+  /**
    * 部署前自检：schema_list 里引用的方案必须真的存在。
    * librime 遇到缺失方案只会打一行 "missing input schema: xxx" 然后中断整次部署，
    * 表现却是「部署完成、只有拼音没候选」，所以这里提前把它喊出来。
    */
   private checkSchemaList(): string[] {
     const missing: string[] = [];
-    let patch: string = '';
-    try {
-      patch = fs.readTextSync(`${this.sharedDir}/default.custom.yaml`);
-    } catch (e) {
-      patch = '';
-    }
-    const re: RegExp = new RegExp('-\\s*schema:\\s*([A-Za-z0-9_]+)', 'g');
+    const patch: string = this.effectiveSchemaListText();
+    const dirs: string[] = [this.userRimeDir(), this.sharedDir];
+    const re: RegExp = new RegExp('-\\s*(?:\\{\\s*)?schema:\\s*([A-Za-z0-9_]+)', 'g');
     let m: RegExpExecArray | null = re.exec(patch);
     while (m !== null) {
       const id: string = m[1];
-      try {
-        fs.accessSync(`${this.sharedDir}/${id}.schema.yaml`);
-      } catch (e) {
+      let found: boolean = false;
+      for (const dir of dirs) {
+        try {
+          fs.accessSync(`${dir}/${id}.schema.yaml`);
+          found = true;
+          break;
+        } catch (e) {
+          // 继续看下一个目录
+        }
+      }
+      if (!found && missing.indexOf(id) < 0) {
         missing.push(id);
       }
       m = re.exec(patch);
@@ -881,13 +932,8 @@ class RimeEngineImpl {
   /** 解析 default.custom.yaml 里 patch 过的 schema_list（部署进度的分母） */
   private listedSchemas(): string[] {
     const ids: string[] = [];
-    let patch: string = '';
-    try {
-      patch = fs.readTextSync(`${this.sharedDir}/default.custom.yaml`);
-    } catch (e) {
-      return ids;
-    }
-    const re: RegExp = new RegExp('-\\s*schema:\\s*([A-Za-z0-9_]+)', 'g');
+    const patch: string = this.effectiveSchemaListText();
+    const re: RegExp = new RegExp('-\\s*(?:\\{\\s*)?schema:\\s*([A-Za-z0-9_]+)', 'g');
     let m: RegExpExecArray | null = re.exec(patch);
     while (m !== null) {
       ids.push(m[1]);
@@ -1460,7 +1506,7 @@ class RimeEngineImpl {
   /** 扩展进程调用的维护动作：失败只记日志，不把异常抛给调用方 */
   async runRedeploy(context: common.Context): Promise<void> {
     // 重新部署前先把「用户配置文件里的当前值」同步成 rime 补丁，这样手改
-    // hmrime.custom.yaml 之后点一次重新部署就能生效（配置即真相）。
+    // rime-user/default.custom.yaml（官方补丁文件）之后点一次重新部署就能生效（配置即真相）。
     try {
       const want: RimeSettings = loadSettings(context);
       this.writePageSizePatch(want.candidateLimit);
@@ -1493,32 +1539,20 @@ class RimeEngineImpl {
     }
   }
 
-  /** 把 menu/page_size 写进沙箱里的 default.custom.yaml（librime 的补丁入口） */
+  /**
+   * 把 menu/page_size 写进用户目录的 default.custom.yaml。
+   *
+   * 为什么写用户目录：那份就是 librime 的官方补丁入口，且用户手改/从其它平台拷来的
+   * default.custom.yaml 也在这里——合并式写入只替换 `menu/page_size` 一行，
+   * 用户自己的 schema_list、模糊音、注释都不会被冲掉（RimeConfigWriter.patchKeysAt）。
+   */
   private writePageSizePatch(n: number): boolean {
-    const file: string = this.sharedDir + '/default.custom.yaml';
-    let text: string = '';
-    try {
-      text = fs.readTextSync(file);
-    } catch (e) {
-      text = 'patch:\n';
+    const ok: boolean = patchKeysAt(this.userDefaultCustom(),
+      [{ key: 'menu/page_size', lines: ['  menu/page_size: ' + n] } as PatchBlock]);
+    if (!ok) {
+      hilog.error(DOMAIN, TAG, 'write page_size failed: %{public}d', n);
     }
-    if (text.indexOf('menu/page_size:') >= 0) {
-      text = text.replace(/menu\/page_size:\s*\d+/g, 'menu/page_size: ' + n);
-    } else {
-      if (!text.endsWith('\n')) {
-        text = text + '\n';
-      }
-      text = text + '  menu/page_size: ' + n + '\n';
-    }
-    try {
-      const f = fs.openSync(file, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
-      fs.writeSync(f.fd, text);
-      fs.closeSync(f);
-      return true;
-    } catch (e) {
-      hilog.error(DOMAIN, TAG, 'write page_size failed: %{public}s', (e as Error).message);
-      return false;
-    }
+    return ok;
   }
 
   /**

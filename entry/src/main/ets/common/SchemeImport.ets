@@ -4,6 +4,8 @@ import { zlib } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { util } from '@kit.ArkTS';
 import { loadSettings, saveSettings, RimeSettings } from './Settings';
+import { DEFAULT_CUSTOM, PatchBlock, atomicWriteText, ensureDir, patchKeysAt, readPatchBlocks,
+  readTextOrEmpty, userDefaultCustomPath } from './RimeConfigWriter';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/Scheme';
@@ -138,12 +140,17 @@ function schemaLabel(id: string, text: string): string {
  * 会被 librime 真正部署的方案 id = default.yaml 的 schema_list，被 default.custom.yaml 的
  * patch 覆盖（librime 只编译启用列表里的方案）。
  *
+ * 读的地方有两份，**用户目录优先**（与 librime 的 FallbackResourceResolver 一致）：
+ * `rime-user/default.custom.yaml` 存在且写了 schema_list 就用它，否则退回随包
+ * `rime-shared/default.custom.yaml`，再退回 `rime-shared/default.yaml`。
+ *
  * 扫描磁盘时以它为准：rime-shared 里有 `stroke.schema.yaml` 这种「随包附带但没启用」的方案，
  * 也允许存在用户手工塞进去、没登记进 schema_list 的 yaml —— 这些列进设置页就是死按钮：
  * 点了只写设置，引擎侧 selectSchema 失败、候选还是原来那个。
  */
 function deployedSchemaIds(context: common.Context): string[] {
-  const dir: string = sharedDir(context);
+  const shared: string = sharedDir(context);
+  const user: string = userDefaultCustomPath(context);
   const ids: string[] = [];
   const collect = (text: string): void => {
     const re: RegExp = new RegExp('(?:-\\s*schema:\\s*|\\{schema:\\s*)([A-Za-z0-9_]+)', 'g');
@@ -155,19 +162,43 @@ function deployedSchemaIds(context: common.Context): string[] {
       m = re.exec(text);
     }
   };
-  try {
-    const custom: string = readText(`${dir}/default.custom.yaml`);
-    const patch: RegExpExecArray | null = new RegExp('^patch:\\s*$([\\s\\S]*)', 'm').exec(custom);
-    const body: string = patch !== null ? patch[1] : '';
-    if (new RegExp('^\\s*schema_list:\\s*$', 'm').test(body)) {
-      collect(body);
+  // schema_list 段：从 `schema_list:` 起，到「缩进回到同级或更浅」的行为止（其余键不动）
+  const readList = (text: string): string => {
+    const lines: string[] = text.split('\n');
+    const out: string[] = [];
+    let base: number = -1;
+    for (const line of lines) {
+      const body: string = line.replace(/^[ \t]+/, '');
+      const indent: number = line.length - body.length;
+      if (base < 0) {
+        if (body === 'schema_list:') {
+          base = indent;
+        }
+        continue;
+      }
+      if (body.trim().length === 0) {
+        continue;
+      }
+      if (indent <= base) {
+        break;
+      }
+      out.push(line);
     }
-  } catch (e) {
-    // 没有 default.custom.yaml：退回 default.yaml
+    return out.join('\n');
+  };
+  for (const path of [user, `${shared}/${DEFAULT_CUSTOM}`]) {
+    const text: string = readTextOrEmpty(path);
+    if (text.length === 0) {
+      continue;
+    }
+    collect(readList(text));
+    if (ids.length > 0) {
+      return ids; // 用户目录那份存在就遮蔽随包那份，与 librime 行为一致
+    }
   }
   if (ids.length === 0) {
     try {
-      collect(readText(`${dir}/default.yaml`));
+      collect(readText(`${shared}/default.yaml`));
     } catch (e) {
       hilog.warn(DOMAIN, TAG, 'read default.yaml failed, list all schemas');
     }
@@ -277,6 +308,137 @@ function copyUri(uri: string, dest: string): void {
   } finally {
     fs.closeSync(src);
   }
+}
+
+// ---------------------------------------------------------------- Rime 配置文件导入
+// 为什么需要这条入口：真机上 `<filesDir>/rime-user` 是应用 uid 的 0770 目录，hdc/shell
+// 都写不进去，用户没法像 PC 那样把 `default.custom.yaml` / `weasel.custom.yaml` 丢进去。
+// 于是「其他平台的配置直接拷过来用」必须有一个从文件选择器落盘的入口。
+
+/**
+ * 允许写进 rime-user 的文件名白名单：扁平文件名 + `.yaml`/`.yml`。
+ *
+ * 首字符不许是 `.`、中间不许出现 `..`、不许有 `/`（`[A-Za-z0-9._-]` 已经排除了 `/` 和 `\`），
+ * 三条和在一起就堵死了绝对路径与 `../` 穿越 —— 文件名来自用户选择的 uri，不能当可信输入。
+ */
+const CONFIG_NAME_RE: RegExp = new RegExp('^[A-Za-z0-9][A-Za-z0-9._-]*\\.ya?ml$');
+
+/** 这两份文件名按官方语义属于「皮肤/外观」，走 Skin.loadCustomSkins 而不是 librime 部署 */
+const SKIN_CONFIG_NAMES: string[] = ['weasel.custom.yaml', 'squirrel.custom.yaml'];
+
+export interface ConfigImportResult {
+  ok: boolean;
+  /** 'rime' = librime 会读的补丁；'skin' = 我们自己的皮肤读取器读的外观配置 */
+  kind: string;
+  name: string;
+  path: string;
+  /** 失败原因或成功说明，给设置页直接展示 */
+  message: string;
+}
+
+/** 弹出系统文件选择器（单个 .yaml/.yml 文件），取消时返回空数组 */
+export async function pickConfigFile(context: common.Context): Promise<string[]> {
+  const view = new picker.DocumentViewPicker(context);
+  const options = new picker.DocumentSelectOptions();
+  options.maxSelectNumber = 1;
+  options.fileSuffixFilters = ['yaml', 'yml'];
+  const uris: string[] = await view.select(options);
+  return uris;
+}
+
+/** 从 picker 返回的 uri 里取原始文件名（去掉 query、解 %xx） */
+export function fileNameFromUri(uri: string): string {
+  const q: number = uri.indexOf('?');
+  const plain: string = q >= 0 ? uri.substring(0, q) : uri;
+  const slash: number = plain.lastIndexOf('/');
+  const name: string = slash >= 0 ? plain.substring(slash + 1) : plain;
+  try {
+    return decodeURIComponent(name);
+  } catch (e) {
+    return name;
+  }
+}
+
+export function isSkinConfigName(name: string): boolean {
+  return SKIN_CONFIG_NAMES.indexOf(name) >= 0;
+}
+
+/** 只校验、不落盘：设置页先拿它给用户看错误，也方便单测 */
+export function validateConfigFileName(name: string): string {
+  if (name.length === 0) {
+    return '文件名为空';
+  }
+  if (name.indexOf('..') >= 0) {
+    return '文件名不能包含 ".."';
+  }
+  if (name.indexOf('/') >= 0 || name.indexOf('\\') >= 0) {
+    return '文件名不能包含路径';
+  }
+  if (!CONFIG_NAME_RE.test(name)) {
+    return '只支持 .yaml / .yml，且文件名只能是字母、数字、点、下划线、连字符';
+  }
+  return '';
+}
+
+/**
+ * 把用户选中的配置文件按**原文件名**写进 `rime-user/`。
+ *
+ * 写盘用 `tmp → rename`：中途被杀不会留下半截 yaml（半截文件会被 librime 整份丢弃，
+ * 表现为「导入后什么都没变」）。不覆盖同名的其它用户文件之外的东西 —— 同名就是覆盖，
+ * 这符合「导入一份新配置」的语义。
+ */
+export function importConfigFile(context: common.Context, uri: string, name: string): ConfigImportResult {
+  const bad: string = validateConfigFileName(name);
+  if (bad.length > 0) {
+    return { ok: false, kind: '', name: name, path: '', message: bad } as ConfigImportResult;
+  }
+  const dir: string = userDir(context);
+  ensureDir(dir);
+  const dest: string = `${dir}/${name}`;
+  const tmp: string = `${dest}.tmp`;
+  try {
+    const src = fs.openSync(uri, fs.OpenMode.READ_ONLY);
+    let size: number = 0;
+    try {
+      size = fs.statSync(src.fd).size;
+      if (size <= 0) {
+        return { ok: false, kind: '', name: name, path: '', message: '文件是空的' } as ConfigImportResult;
+      }
+      const buf: ArrayBuffer = new ArrayBuffer(size);
+      const read: number = fs.readSync(src.fd, buf);
+      const out = fs.openSync(tmp, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+      try {
+        fs.writeSync(out.fd, buf, { length: read });
+      } finally {
+        fs.closeSync(out.fd);
+      }
+    } finally {
+      fs.closeSync(src);
+    }
+    try {
+      fs.renameSync(tmp, dest);
+    } catch (e) {
+      // 个别实现不允许 rename 覆盖已有文件
+      try {
+        fs.unlinkSync(dest);
+      } catch (e2) {
+        // 目标本来不存在
+      }
+      fs.renameSync(tmp, dest);
+    }
+  } catch (e) {
+    try {
+      fs.unlinkSync(tmp);
+    } catch (e2) {
+      // 没有 tmp 就算了
+    }
+    return {
+      ok: false, kind: '', name: name, path: '', message: '写入失败：' + friendlyImportError(e as Error)
+    } as ConfigImportResult;
+  }
+  const kind: string = isSkinConfigName(name) ? 'skin' : 'rime';
+  hilog.info(DOMAIN, TAG, 'config import %{public}s -> %{public}s (%{public}s)', name, dest, kind);
+  return { ok: true, kind: kind, name: name, path: dest, message: `已导入 ${name}` } as ConfigImportResult;
 }
 
 function listRecursive(dir: string, out: string[], prefix: string): void {
@@ -597,26 +759,28 @@ function listedSchemas(text: string): string[] {
 }
 
 /**
- * 把方案写进 default.custom.yaml 的 schema_list（已存在的跳过）。
+ * 把方案登记进 `rime-user/default.custom.yaml` 的 schema_list（已存在的跳过）。
+ *
+ * 为什么写到用户目录：schema_list 是 librime 部署期读的官方补丁，按「用户目录优先」解析
+ * （`src/rime/resource.cc` 的 FallbackResourceResolver）。放 shared 的话，用户一旦自己放了
+ * 一份 `default.custom.yaml`（从其它平台拷过来就是这么干的），整份文件会被遮蔽，
+ * 我们登记的方案全部从菜单消失。写用户这份还能与用户自己的补丁共存。
  *
  * 两个坑（都是真机上会丢菜单的）：
- *  1. 随包的 default.custom.yaml 用 flow 风格 `- {schema: luna_pinyin}` 写列表，
- *     旧正则只认 `- schema:`，于是"已有的内置方案"被当空气，重写后列表只剩新导入的那个
- *     —— 内置方案从菜单消失。
- *  2. 这个文件同时存放 patch 的其它键（menu/page_size 由 RimeEngine.writePageSizePatch 写）。
- *     旧实现从 `patch:` 起整段重写，会把 page_size 抹掉。现在只替换 `schema_list:` 那一段。
+ *  1. 列表用 flow 风格 `- {schema: luna_pinyin}` 写，旧正则只认 `- schema:`，
+ *     于是"已有的内置方案"被当空气，重写后列表只剩新导入的那个——内置方案从菜单消失。
+ *     现在以「用户文件里的列表；用户文件没有 schema_list 就沿用 shared 版的列表」为种子，
+ *     再并入新增 id。
+ *  2. 这个文件同时存放 patch 的其它键（menu/page_size、模糊音等）与用户注释，
+ *     只替换 `schema_list:` 那一段，其余内容原样保留（RimeConfigWriter 的合并式原子写）。
  */
 function registerSchemas(context: common.Context, ids: string[]): number {
-  const path = `${sharedDir(context)}/default.custom.yaml`;
-  let text: string = '';
-  if (exists(path)) {
-    try {
-      text = readText(path);
-    } catch (e) {
-      text = '';
-    }
-  }
-  const listed: string[] = listedSchemas(text);
+  const path: string = userDefaultCustomPath(context);
+  const userText: string = readTextOrEmpty(path);
+  const seedText: string = /(^|\n)[ \t]*schema_list:/.test(userText)
+    ? userText
+    : readTextOrEmpty(`${sharedDir(context)}/${DEFAULT_CUSTOM}`);
+  const listed: string[] = listedSchemas(seedText);
   const added: string[] = [];
   for (const raw of ids) {
     const id: string = safeSchemaId(raw);
@@ -628,55 +792,16 @@ function registerSchemas(context: common.Context, ids: string[]): number {
     return 0;
   }
   const all: string[] = listed.concat(added);
-
-  const lines: string[] = text.split('\n');
-  const out: string[] = [];
-  let rewritten = false;
-  let i = 0;
-  while (i < lines.length) {
-    const line: string = lines[i];
-    const body: string = line.replace(/^[ \t]+/, '');
-    if (!rewritten && body === 'schema_list:') {
-      // 跳过旧列表项：4 空格缩进的、或以 `-` 开头的（缩进 ≥2）都算；遇到下一个键就停
-      i++;
-      while (i < lines.length) {
-        const next: string = lines[i];
-        const nextBody: string = next.replace(/^[ \t]+/, '');
-        const indent: number = next.length - nextBody.length;
-        if (nextBody.length === 0) {
-          i++;
-          continue;
-        }
-        if (indent >= 4 || (nextBody.startsWith('-') && indent >= 2)) {
-          i++;
-          continue;
-        }
-        break;
-      }
-      out.push('  schema_list:');
-      for (const id of all) {
-        out.push(`    - {schema: ${id}}`);
-      }
-      rewritten = true;
-      continue;
-    }
-    out.push(line);
-    i++;
+  const blockLines: string[] = ['  schema_list:'];
+  for (const id of all) {
+    blockLines.push(`    - {schema: ${id}}`);
   }
-  if (!rewritten) {
-    if (text.indexOf('patch:') < 0) {
-      out.push('patch:');
-    }
-    out.push('  schema_list:');
-    for (const id of all) {
-      out.push(`    - {schema: ${id}}`);
-    }
+  const ok: boolean = patchKeysAt(path, [{ key: 'schema_list', lines: blockLines } as PatchBlock],
+    ['# 鸿蒙 Rime：schema_list 由设置页/导入流程自动维护，其余补丁可随意增删']);
+  if (!ok) {
+    hilog.error(DOMAIN, TAG, 'write schema_list failed: %{public}s', path);
+    return 0;
   }
-  let joined: string = out.join('\n').replace(/\n{3,}/g, '\n\n');
-  if (!joined.endsWith('\n')) {
-    joined = joined + '\n';
-  }
-  writeText(path, joined);
   hilog.info(DOMAIN, TAG, 'schema_list -> %{public}d 个（新增 %{public}d）', all.length, added.length);
   return added.length;
 }
@@ -684,8 +809,8 @@ function registerSchemas(context: common.Context, ids: string[]): number {
 /**
  * 保证内置方案都在 schema_list 里（幂等）。
  *
- * 用在两处：数据重铺之后（随包 default.custom.yaml 覆盖了设备上的旧清单），以及每次
- * 引擎启动（设备上可能留着旧版本清单，少登记了后来新增的方案 —— 那就是设置页少一项的来源）。
+ * 用在两处：数据重铺之后（老设备上清单登记在 shared，或用户把清单块删了），以及每次
+ * 引擎启动（用户手写的 default.custom.yaml 可能少登记了某个方案 —— 那就是设置页少一项的来源）。
  * 返回本次补登记的数量；0 表示清单本来就完整。
  */
 export function registerAllBuiltins(context: common.Context): number {
@@ -695,12 +820,10 @@ export function registerAllBuiltins(context: common.Context): number {
 /**
  * 重铺 rime-shared 之后，把 rime-user 里的方案重新登记进 schema_list。
  *
- * 为什么需要：schema_list 的 patch 写在 `rime-shared/default.custom.yaml`——那是应用侧
- * 唯一的补丁入口（RimeEngine 的 menu/page_size 也写这个文件，inputmethod/** 里也读它），
- * 所以不能搬去用户目录。而重铺 rime-shared 会把这个文件还原成随包版本；用户导入的
- * yaml 还在 rime-user，但不登记就会从菜单里消失、部署也不会编译它。
- *
- * 由 EngineData.prepareRimeData 在每次重铺后调用；返回重新登记的方案数。
+ * 为什么需要：schema_list 现在登记在 `rime-user/default.custom.yaml`（librime 官方补丁位置，
+ * 用户目录优先），重铺 shared 不会动它；但两种情况仍要补登：用户删了那一行、
+ * 或者数据是从老版本（登记写在 shared）升级来的。由 EngineData.prepareRimeData
+ * 在每次重铺后调用；返回重新登记的方案数。
  */
 export function restoreImportedSchemas(context: common.Context): number {
   let names: string[] = [];
@@ -845,40 +968,48 @@ function injectFuzzyBlock(text: string): string {
  * 设置页切换开关后（applyFuzzySetting）。rime-shared 被重铺后会还原成随包版本
  * （注入块消失），所以每次部署前都要重算一遍，不能只依赖"写一次"。
  *
- * 容器是 `<rime-shared>/<方案 id>.custom.yaml`：librime 读方案补丁走 ResourceResolver
- * 的「用户目录优先」，所以用户自己在 rime-user 里写的同名 custom 会遮蔽这一份——
- * 那种情况下模糊音不生效，这里记一条日志便于排查，不去改用户的文件。
+ * 注入到哪份 `<方案 id>.custom.yaml`（与 librime 的补丁解析顺序一致：用户目录优先）：
+ *  1. 用户目录已有同名 custom（用户自己写的，或从方案包里解出来的）→ **注入用户这份**；
+ *     若反过来另写 shared 一份，会被用户那份整体遮蔽，模糊音静默不生效（旧实现的坑）；
+ *  2. 否则 shared 有同名 custom（随包给内置方案挂 lua_translator/日期时间的那份）→ 注入它，
+ *     保持随包文件的既有内容；
+ *  3. 都没有 → 新建，位置跟方案本体走（方案在用户目录就建在用户目录）。
  */
 export function syncFuzzyPatches(context: common.Context): number {
   const enabled: boolean = loadSettings(context).fuzzy === true;
-  const dir: string = sharedDir(context);
+  const shared: string = sharedDir(context);
+  const user: string = userDir(context);
   const ids: string[] = deployedSchemaIds(context);
-  let touched = 0;
+  let touched: number = 0;
   for (const id of ids) {
     // 只有方案本体在场才写：schema_list 里可能有已删除方案的残留 id
-    if (!exists(`${dir}/${id}.schema.yaml`)) {
+    const userSchema: string = `${user}/${id}.schema.yaml`;
+    const sharedSchema: string = `${shared}/${id}.schema.yaml`;
+    if (!exists(userSchema) && !exists(sharedSchema)) {
       continue;
     }
-    const file: string = `${dir}/${id}.custom.yaml`;
-    let text: string = '';
-    try {
-      if (exists(file)) {
-        text = readText(file);
-      }
-    } catch (e) {
-      text = '';
+    const userFile: string = `${user}/${id}.custom.yaml`;
+    const sharedFile: string = `${shared}/${id}.custom.yaml`;
+    let file: string;
+    if (exists(userFile)) {
+      file = userFile;
+    } else if (exists(sharedFile)) {
+      file = sharedFile;
+    } else {
+      // 新建：跟方案本体走，保证同一套规则（用户方案不往 shared 里写）
+      file = exists(userSchema) ? userFile : sharedFile;
     }
+    const text: string = readTextOrEmpty(file);
     const injected: boolean = text.indexOf(FUZZY_BEGIN) >= 0;
     if (enabled && !injected) {
-      try {
-        writeText(file, injectFuzzyBlock(text));
+      if (atomicWriteText(file, injectFuzzyBlock(text))) {
         touched++;
-      } catch (e) {
-        hilog.error(DOMAIN, TAG, 'fuzzy patch %{public}s failed: %{public}s', id,
-          friendlyImportError(e as Error));
-        continue;
+      } else {
+        hilog.error(DOMAIN, TAG, 'fuzzy patch %{public}s failed: %{public}s', id, file);
       }
-    } else if (!enabled && injected) {
+      continue;
+    }
+    if (!enabled && injected) {
       const next: string = stripFuzzyBlock(text);
       const keys: string[] = next.split('\n')
         .filter((l: string) => l.trim().length > 0 && !l.trim().startsWith('#'));
@@ -887,17 +1018,13 @@ export function syncFuzzyPatches(context: common.Context): number {
         if (keys.length === 0 || (keys.length === 1 && keys[0].trim() === 'patch:')) {
           fs.unlinkSync(file);
         } else {
-          writeText(file, next.replace(/\n{3,}/g, '\n\n'));
+          atomicWriteText(file, next.replace(/\n{3,}/g, '\n\n'));
         }
         touched++;
       } catch (e) {
         hilog.warn(DOMAIN, TAG, 'fuzzy remove %{public}s failed: %{public}s', id,
           friendlyImportError(e as Error));
       }
-      continue;
-    }
-    if (enabled && exists(`${userDir(context)}/${id}.custom.yaml`)) {
-      hilog.warn(DOMAIN, TAG, 'fuzzy shadowed by user custom: %{public}s', id);
     }
   }
   hilog.info(DOMAIN, TAG, 'fuzzy=%{public}s schemas=%{public}d touched=%{public}d',
@@ -981,17 +1108,32 @@ export function removeSchema(context: common.Context, id: string): boolean {
   return true;
 }
 
-/** 从 default.custom.yaml 的 patch/schema_list 里删掉一个 id（其余条目原样保留） */
+/**
+ * 从 default.custom.yaml 的 schema_list 里删掉一个 id（其余条目与注释原样保留）。
+ *
+ * 两份都查：新版本登记在 `rime-user/`，老版本设备的登记在 `rime-shared/`（升级后要能删干净）。
+ * 兼容 `- {schema: x}` / `- schema: x` / `- schema: {name: x}` 三种写法；
+ * 只删到行尾，用户给这个条目额外写的嵌套选项（如果有）留在原处。
+ */
 function dropFromSchemaList(context: common.Context, id: string): void {
-  const path: string = `${sharedDir(context)}/default.custom.yaml`;
-  if (!exists(path)) {
-    return;
-  }
-  const text: string = readText(path);
-  const pattern = new RegExp(`\\n\\s*-\\s*schema:\\s*${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*`, 'g');
-  const next: string = text.replace(pattern, '\n');
-  if (next !== text) {
-    writeText(path, next);
+  const esc: string = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const patterns: RegExp[] = [
+    new RegExp(`[ \\t]*-\\s*\\{\\s*schema:\\s*${esc}\\s*(?:,[^}\\n]*)?\\}\\s*\\n?`, 'g'),
+    new RegExp(`[ \\t]*-\\s*schema:\\s*\\{\\s*name:\\s*${esc}\\s*\\}\\s*\\n?`, 'g'),
+    new RegExp(`[ \\t]*-\\s*schema:\\s*${esc}\\s*\\n?`, 'g')
+  ];
+  for (const path of [userDefaultCustomPath(context), `${sharedDir(context)}/${DEFAULT_CUSTOM}`]) {
+    const text: string = readTextOrEmpty(path);
+    if (text.length === 0) {
+      continue;
+    }
+    let next: string = text;
+    for (const p of patterns) {
+      next = next.replace(p, '');
+    }
+    if (next !== text) {
+      atomicWriteText(path, next);
+    }
   }
 }
 

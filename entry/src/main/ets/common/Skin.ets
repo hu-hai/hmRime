@@ -3,6 +3,15 @@
  * 再叠一个「明暗」开关（跟随系统 / 浅色 / 深色）。这样和 rime 社区的外观设定
  * （weasel.yaml 的 style/ 与 preset_color_schemes/）字段口径一致，方便直接搬运配置。
  *
+ * 兼容口径（与 Weasel / Squirrel 官方文件一致，详见 docs/配置兼容性审计.md）：
+ *  - 读入源：rime-user/weasel.custom.yaml（Windows）、rime-user/squirrel.custom.yaml（macOS），
+ *    以及旧的 files/style.custom.yaml（只读兼容一版，读到会打迁移提示）。
+ *  - 结构：顶层 patch:，方案在 "preset_color_schemes/<id>:" 下；
+ *    也兼容没有 patch: 的裸 preset_color_schemes: 与单方案文件。
+ *  - 颜色：Weasel 的 0x 值是 **0xBBGGRR**（wiki CustomizationGuide「順序是藍綠紅」），
+ *    读到 0x 值时换位成内部 #RRGGBB；内部 #RRGGBB 与 JSON 里的 # 值不受影响。
+ *  - 写盘：同样输出 patch + 0xBBGGRR，因此拷到 Weasel / Squirrel 也能直接用。
+ *
  * 支持的 weasel 字段（preset_color_schemes/<id>/ 下）：
  *   name / author                             方案显示名
  *   back_color                                面板底色
@@ -27,11 +36,19 @@ import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { util } from '@kit.ArkTS';
 import type { BusinessError } from '@kit.BasicServicesKit';
+import { stripComment, unquote } from './RimeConfigWriter';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/Skin';
 const FILE_NAME = 'skin.txt';
-const CUSTOM_NAME = 'style.custom.yaml';
+/** 旧版自建文件名：只读兼容一版，读到会提示迁移 */
+const LEGACY_CUSTOM_NAME = 'style.custom.yaml';
+/** 官方（Weasel / Squirrel）的 per-app 定制文件名，按顺序读 */
+const CUSTOM_NAMES: string[] = ['weasel.custom.yaml', 'squirrel.custom.yaml'];
+/** 我们写盘的规范位置（Weasel 的 PC 端文件名） */
+const CUSTOM_WRITE_NAME = 'weasel.custom.yaml';
+/** 写出的文件带这个标记，读入时据此判断 0x 值是否 BGR（旧文件是 RRGGBB） */
+const MARKER_LINE = 'source: hmrime';
 
 export interface Skin {
   id: string;
@@ -113,79 +130,28 @@ interface StyleDefaults {
   horizontal: boolean;
 }
 
-/** rawfile 读不到时的兜底（与 rawfile/skin/weasel.json 保持一致） */
-const WEASEL_FALLBACK: string = `{"schemes":[
-{"id":"weasel_apathy","name":"Apathy","label":"冷漠（来自小狼毫）","back":"#FFFFFF","text":"#424242","accent":"#EE6E00","divider":"#E8E8E8","hilite":"#FFF0E4","labelColor":"#888888","commentColor":"#999999","radius":5,"fontPoint":16,"horizontal":true,"dark":false},
-{"id":"weasel_aqua","name":"Aqua","label":"碧水（来自小狼毫）","back":"#ECEEEE","text":"#606060","accent":"#FA3A0A","divider":"#D8DCDC","hilite":"#FA3A0A","labelColor":"#909090","commentColor":"#5A5A5A","radius":5,"fontPoint":16,"horizontal":true,"dark":false},
-{"id":"weasel_lost_temple","name":"Lost Temple","label":"孤寺（来自小狼毫）","back":"#303030","text":"#E8F3F6","accent":"#82E6CA","divider":"#4A4A4A","hilite":"#82E6CA","labelColor":"#9AB0B4","commentColor":"#82E6CA","radius":5,"fontPoint":16,"horizontal":true,"dark":true}]}`;
-
-interface WeaselJsonScheme {
-  id?: string;
-  name?: string;
-  label?: string;
-  back?: string;
-  text?: string;
-  accent?: string;
-  divider?: string;
-  hilite?: string;
-  labelColor?: string;
-  commentColor?: string;
-  radius?: number;
-  fontPoint?: number;
-  horizontal?: boolean;
-  dark?: boolean;
-}
-
-interface WeaselJsonFile {
-  schemes?: WeaselJsonScheme[];
-}
-
-function skinsFromWeaselJson(text: string): Skin[] {
-  const out: Skin[] = [];
-  try {
-    const doc: WeaselJsonFile = JSON.parse(text) as WeaselJsonFile;
-    const list: WeaselJsonScheme[] = doc.schemes ?? [];
-    for (const s of list) {
-      const id: string = rawString(s.id);
-      if (id.length === 0) {
-        continue;
-      }
-      const back: string = normalizeColor(rawString(s.back));
-      const fg: string = normalizeColor(rawString(s.text));
-      out.push(mk(id, rawString(s.label) || rawString(s.name) || id,
-        s.radius ?? 6,
-        back.length > 0 ? back : '#FFFFFF', fg.length > 0 ? fg : '#202124',
-        normalizeColor(rawString(s.accent)), normalizeColor(rawString(s.divider)),
-        normalizeColor(rawString(s.hilite)),
-        s.dark === true ? (back.length > 0 ? back : '#1B1B1B') : '#1B1B1B',
-        s.dark === true ? (fg.length > 0 ? fg : '#E8EAED') : '#E8EAED',
-        normalizeColor(rawString(s.accent)), '#3C4043', normalizeColor(rawString(s.hilite)),
-        s.fontPoint ?? 0, s.horizontal !== false,
-        normalizeColor(rawString(s.labelColor)), normalizeColor(rawString(s.commentColor)),
-        normalizeColor(rawString(s.labelColor)) || '#9AA0A6',
-        normalizeColor(rawString(s.commentColor)) || '#9AA0A6'));
-    }
-  } catch (e) {
-    hilog.warn(DOMAIN, TAG, 'parse weasel json failed: %{public}s', (e as BusinessError).message);
-  }
-  return out;
-}
+/** rawfile 读不到时的兜底（与 rawfile/skin/weasel.json 保持一致，键名同 Weasel） */
+const WEASEL_FALLBACK: string = `{"patch":{"preset_color_schemes":{
+"weasel_apathy":{"name":"Apathy","label":"冷漠（来自小狼毫）","back_color":"#FFFFFF","text_color":"#424242","hilited_candidate_text_color":"#EE6E00","hilited_candidate_back_color":"#FFF0E4","border_color":"#E8E8E8","label_color":"#888888","comment_text_color":"#999999","corner_radius":5,"font_point":16,"horizontal":true,"dark":false},
+"weasel_aqua":{"name":"Aqua","label":"碧水（来自小狼毫）","back_color":"#ECEEEE","text_color":"#606060","hilited_candidate_text_color":"#FA3A0A","hilited_candidate_back_color":"#FA3A0A","border_color":"#D8DCDC","label_color":"#909090","comment_text_color":"#5A5A5A","corner_radius":5,"font_point":16,"horizontal":true,"dark":false},
+"weasel_lost_temple":{"name":"Lost Temple","label":"孤寺（来自小狼毫）","back_color":"#303030","text_color":"#E8F3F6","hilited_candidate_text_color":"#82E6CA","hilited_candidate_back_color":"#82E6CA","border_color":"#4A4A4A","label_color":"#9AB0B4","comment_text_color":"#82E6CA","corner_radius":5,"font_point":16,"horizontal":true,"dark":true}}}}`;
 
 /** 读 rawfile/skin/weasel.json，注册为「（来自小狼毫）」内置皮肤 */
 export function loadBundledSkins(context: common.Context): number {
   try {
     const bytes: Uint8Array = context.resourceManager.getRawFileContentSync('skin/weasel.json');
     const text: string = util.TextDecoder.create('utf-8').decodeToString(bytes);
-    const list: Skin[] = skinsFromWeaselJson(text);
-    if (list.length > 0) {
-      bundledSkins = list;
-      hilog.info(DOMAIN, TAG, 'bundled weasel skins=%{public}d', list.length);
-      return list.length;
+    const parsed: SkinParseResult = parseSkinText(text, false);
+    if (parsed.skins.length > 0) {
+      bundledSkins = parsed.skins;
+      hilog.info(DOMAIN, TAG, 'bundled weasel skins=%{public}d', parsed.skins.length);
+      return parsed.skins.length;
     }
+    hilog.warn(DOMAIN, TAG, 'rawfile weasel.json has no scheme: %{public}s', parsed.error);
   } catch (e) {
     hilog.warn(DOMAIN, TAG, 'rawfile weasel.json unavailable, use fallback');
   }
-  bundledSkins = skinsFromWeaselJson(WEASEL_FALLBACK);
+  bundledSkins = parseSkinText(WEASEL_FALLBACK, false).skins;
   return bundledSkins.length;
 }
 
@@ -255,6 +221,15 @@ export function loadSkinId(context: common.Context): string {
   }
 }
 
+/** 用户是否在本应用里显式选过皮肤（skin.txt 存在即算；不存在 = 全新/未选过） */
+function hasSavedChoice(context: common.Context): boolean {
+  try {
+    return fs.accessSync(skinPath(context));
+  } catch (e) {
+    return false;
+  }
+}
+
 export function saveSkinId(context: common.Context, id: string): void {
   const path: string = skinPath(context);
   try {
@@ -269,15 +244,22 @@ export function saveSkinId(context: common.Context, id: string): void {
 
 // ---------------------------------------------------------------- custom 配置
 
-/** weasel 的颜色：0xRRGGBB / 0xAARRGGBB（alpha 在前）/ #RRGGBB / #RRGGBBAA */
-export function normalizeColor(raw: string): string {
+/**
+ * 颜色归一化：Weasel / Squirrel 的 0x 值按 **0xBBGGRR**（wiki 口径）换位成 #RRGGBB；
+ * 内部已有的 #RRGGBB（以及 JSON 里的 # 值）原样保留。
+ *
+ * @param bgr true = 该来源的 0x 值按 BBGGRR 解读（weasel/squirrel 文件）；
+ *            false = 内部值，0x 也当 RRGGBB（如设置页输入框）。
+ */
+export function normalizeColor(raw: string, bgr: boolean = false): string {
   let v: string = raw.trim();
   if ((v.startsWith('\'') && v.endsWith('\'')) || (v.startsWith('"') && v.endsWith('"'))) {
     v = v.substring(1, v.length - 1);
   }
+  const fromHex0x: boolean = /^0x/i.test(v);
   v = v.replace(/^0x/i, '').replace(/^#/, '');
   if (v.length === 8) {
-    // 0xAARRGGBB：前两位是 alpha，丢掉
+    // 0xAABBGGRR：前两位是 alpha，丢掉（颜色部分仍是 BBGGRR）
     v = v.substring(2);
   } else if (v.length === 7) {
     v = v.substring(1);
@@ -285,7 +267,20 @@ export function normalizeColor(raw: string): string {
   if (!/^[0-9a-fA-F]{6}$/.test(v)) {
     return '';
   }
+  if (bgr && fromHex0x) {
+    // BBGGRR -> RRGGBB
+    v = `${v.substring(4, 6)}${v.substring(2, 4)}${v.substring(0, 2)}`;
+  }
   return `#${v.toUpperCase()}`;
+}
+
+/** 内部 #RRGGBB → Weasel 的 0xBBGGRR（写盘用，保证 Weasel/Squirrel 能直接读） */
+function toHex0x(c: string): string {
+  const n: string = normalizeColor(c);
+  if (n.length === 0) {
+    return '0x000000';
+  }
+  return `0x${n.substring(5, 7)}${n.substring(3, 5)}${n.substring(1, 3)}`;
 }
 
 function rawString(v: string | undefined): string {
@@ -298,6 +293,12 @@ function rawString(v: string | undefined): string {
 /**
  * 极简 YAML 读取：只认「key: value」与缩进嵌套，产出 "a/b/c" → value 的扁平表。
  * 够解析 weasel 风格的 style/ 与 preset_color_schemes/；不是通用 YAML 解析器。
+ *
+ * 为「直接吃 Rime 官方示例」做三件事：
+ *  1. 行尾注释按引号感知剥掉（`fore_color: 0x2B2B2B  # 深灰`、`name: "a#b"`）；
+ *  2. 键/值两端的引号剥掉（`"speller/algebra"`、`"0x2B2B2B"`）；
+ *  3. `patch:` 当透明层：它下面的键等同顶层——用户从其它平台拷来的
+ *     `style.custom.yaml` 往往就是 `patch:` 包一层。
  */
 export function flattenYaml(text: string): Map<string, string> {
   const out: Map<string, string> = new Map<string, string>();
@@ -305,14 +306,19 @@ export function flattenYaml(text: string): Map<string, string> {
   const indents: number[] = [];
   const lines: string[] = text.split('\n');
   for (const raw of lines) {
-    const line: string = raw.replace(/\r$/, '');
+    // 先剥注释再取缩进：注释里的引号/井号不能影响判断
+    const line: string = stripComment(raw.replace(/\r$/, '')).replace(/[ \t]+$/, '');
     const trimmed: string = line.trim();
-    if (trimmed.length === 0 || trimmed.startsWith('#')) {
+    if (trimmed.length === 0) {
       continue;
     }
     let indent: number = 0;
     while (indent < line.length && (line.charAt(indent) === ' ' || line.charAt(indent) === '\t')) {
       indent += line.charAt(indent) === '\t' ? 2 : 1;
+    }
+    // patch 是补丁文件的透明层：不进栈，子项路径与顶层一致
+    if (trimmed === 'patch:') {
+      continue;
     }
     while (indents.length > 0 && indent <= indents[indents.length - 1]) {
       indents.pop();
@@ -322,11 +328,8 @@ export function flattenYaml(text: string): Map<string, string> {
     if (colon <= 0) {
       continue;
     }
-    let key: string = trimmed.substring(0, colon).trim();
-    if ((key.startsWith('"') && key.endsWith('"')) || (key.startsWith('\'') && key.endsWith('\''))) {
-      key = key.substring(1, key.length - 1);
-    }
-    const value: string = trimmed.substring(colon + 1).trim();
+    const key: string = unquote(trimmed.substring(0, colon));
+    const value: string = unquote(trimmed.substring(colon + 1));
     if (value.length === 0) {
       stack.push(key);
       indents.push(indent);
@@ -366,11 +369,13 @@ function toBool(v: string | undefined, fallback: boolean): boolean {
  *  2. 单方案文件：顶层直接是 back_color/text_color/...（custom 目录里每文件一个方案）
  *  3. JSON：由 flattenJson 先转成同样的扁平表
  */
-function schemesFromFlat(flat: Map<string, string>, custom: boolean): Skin[] {
+function schemesFromFlat(flat: Map<string, string>, custom: boolean, bgr: boolean = true): Skin[] {
   const ids: string[] = [];
   const bags: Map<string, Map<string, string>> = new Map<string, Map<string, string>>();
   flat.forEach((value: string, key: string) => {
-    const parts: string[] = key.split('/');
+    const all: string[] = key.split('/');
+    // 顶层 patch:（Weasel / Squirrel 的标准写法）去掉后按同样的路径聚合
+    const parts: string[] = all.length > 0 && all[0] === 'patch' ? all.slice(1) : all;
     const head: string = parts[0];
     if (parts.length === 3 && (head === 'preset_color_schemes' || head === 'schemes' || head === 'skins')) {
       const id: string = parts[1];
@@ -381,12 +386,13 @@ function schemesFromFlat(flat: Map<string, string>, custom: boolean): Skin[] {
       (bags.get(id) as Map<string, string>).set(parts[2], value);
     }
   });
-  // 单方案：顶层字段直接可用
+  // 单方案：顶层字段直接可用（patch/ 下的单方案字段同样认）
   if (ids.length === 0) {
     const single: Map<string, string> = new Map<string, string>();
     flat.forEach((value: string, key: string) => {
-      if (key.indexOf('/') < 0) {
-        single.set(key, value);
+      const k: string = key.startsWith('patch/') ? key.substring(6) : key;
+      if (k.indexOf('/') < 0) {
+        single.set(k, value);
       }
     });
     if (single.size > 0) {
@@ -399,15 +405,15 @@ function schemesFromFlat(flat: Map<string, string>, custom: boolean): Skin[] {
   for (const id of ids) {
     const bag: Map<string, string> = bags.get(id) as Map<string, string>;
     const pick = (a: string, b: string, c: string): string => {
-      const v1: string = normalizeColor(rawString(bag.get(a)));
+      const v1: string = normalizeColor(rawString(bag.get(a)), bgr);
       if (v1.length > 0) {
         return v1;
       }
-      const v2: string = normalizeColor(rawString(bag.get(b)));
+      const v2: string = normalizeColor(rawString(bag.get(b)), bgr);
       if (v2.length > 0) {
         return v2;
       }
-      return normalizeColor(rawString(bag.get(c)));
+      return normalizeColor(rawString(bag.get(c)), bgr);
     };
     const back: string = pick('back_color', 'background_color', '');
     const text: string = pick('text_color', 'candidate_text_color', '');
@@ -441,43 +447,43 @@ function schemesFromFlat(flat: Map<string, string>, custom: boolean): Skin[] {
  * 首次运行时写出的示例：设备上的应用沙箱不允许 adb 直接写，所以先由应用自己放一份，
  * 用户照着改即可；将来「导入外观」会通过文件选择器覆盖这个文件。
  */
-const SEED_YAML = `# 自定义配色方案 / 外观（字段口径同 weasel 的 preset_color_schemes 与 style）
-# 改完重启输入法生效；保存为 UTF-8、无 BOM。
-style:
-  length: 5
-  horizontal: true
-  font_point: 16
-  corner_radius: 6
-
-preset_color_schemes:
-  mochi:
+const SEED_YAML = `# 皮肤 / 外观 —— 与 Weasel（小狼毫）的 weasel.custom.yaml 完全同构：
+# 顶层 patch:，方案放在 "preset_color_schemes/<方案名>": 下。可直接从 Windows 小狼毫
+# 或 macOS 鼠须管的配置里整段拷贝过来。
+# 颜色是 0xBBGGRR（蓝绿红），与 Rime 官方 wiki 一致；改完重启输入法生效，UTF-8 无 BOM。
+patch:
+  "style/color_scheme": mochi
+  "style/font_point": 16
+  "style/corner_radius": 6
+  "style/horizontal": true
+  "preset_color_schemes/mochi":
     name: 麻薯
     author: rime
-    back_color: 0xFAF4E4
-    text_color: 0x3B3226
-    candidate_text_color: 0x3B3226
-    hilited_text_color: 0x8C6D3F
-    hilited_back_color: 0xF0E3C8
-    hilited_candidate_text_color: 0x8C6D3F
-    hilited_candidate_back_color: 0xF0E3C8
-    comment_text_color: 0x7A6B52
-    label_color: 0x7A6B52
-    border_color: 0xE2D6BE
+    back_color: 0xE4F4FA
+    text_color: 0x26323B
+    candidate_text_color: 0x26323B
+    hilited_text_color: 0x3F6D8C
+    hilited_back_color: 0xC8E3F0
+    hilited_candidate_text_color: 0x3F6D8C
+    hilited_candidate_back_color: 0xC8E3F0
+    comment_text_color: 0x526B7A
+    label_color: 0x526B7A
+    border_color: 0xBED6E2
     corner_radius: 8
     font_point: 16
-  midnight:
+  "preset_color_schemes/midnight":
     name: 午夜
     author: rime
-    back_color: 0x10202F
-    text_color: 0xD8E2EC
-    candidate_text_color: 0xD8E2EC
-    hilited_text_color: 0x8FD0FF
-    hilited_back_color: 0x1E3A56
-    hilited_candidate_text_color: 0x8FD0FF
-    hilited_candidate_back_color: 0x1E3A56
-    comment_text_color: 0x8AA0B4
-    label_color: 0x8AA0B4
-    border_color: 0x22364A
+    back_color: 0x2F2010
+    text_color: 0xECE2D8
+    candidate_text_color: 0xECE2D8
+    hilited_text_color: 0xFFD08F
+    hilited_back_color: 0x563A1E
+    hilited_candidate_text_color: 0xFFD08F
+    hilited_candidate_back_color: 0x563A1E
+    comment_text_color: 0xB4A08A
+    label_color: 0xB4A08A
+    border_color: 0x4A3622
     corner_radius: 8
     font_point: 16
 `;
@@ -491,7 +497,7 @@ function seedIfMissing(path: string): void {
     fs.writeSync(file.fd, SEED_YAML);
     fs.fsyncSync(file.fd);
     fs.closeSync(file);
-    hilog.info(DOMAIN, TAG, 'seeded style.custom.yaml');
+    hilog.info(DOMAIN, TAG, 'seeded custom config %{public}s', path);
   } catch (e) {
     hilog.warn(DOMAIN, TAG, 'seed style failed: %{public}s', (e as BusinessError).message);
   }
@@ -570,13 +576,19 @@ function cloneSkin(s: Skin): Skin {
     s.horizontal, s.labelColor, s.commentColor, s.darkLabelColor, s.darkCommentColor, s.custom);
 }
 
-/** 解析一段皮肤定义（weasel 风格 YAML/JSON，支持一个文件里多个方案） */
-export function parseSkinText(text: string): SkinParseResult {
+/**
+ * 解析一段皮肤定义（weasel/squirrel 风格 YAML/JSON，支持一个文件里多个方案）。
+ * @param custom 解析结果是否算「用户自建」（设置页据此显示编辑入口）
+ * @param bgr    true = 文件里的 0x 值按 Weasel 的 0xBBGGRR 解读；
+ *               省略时自动判断：顶层有 id:（旧版本我们的写法）按 RRGGBB，否则按 BGR
+ */
+export function parseSkinText(text: string, custom: boolean = true, bgr?: boolean): SkinParseResult {
   const flat: Map<string, string> = flattenAny(text);
   if (flat.size === 0) {
     return { skins: [] as Skin[], error: '文件里没有可识别的 YAML/JSON 字段' } as SkinParseResult;
   }
-  const found: Skin[] = schemesFromFlat(flat, true);
+  const bgrMode: boolean = bgr === undefined ? !flat.has('id') : bgr;
+  const found: Skin[] = schemesFromFlat(flat, custom, bgrMode);
   if (found.length === 0) {
     return { skins: [] as Skin[], error: '缺少必填字段：back_color（背景色）、text_color（文字色）' } as SkinParseResult;
   }
@@ -605,27 +617,29 @@ export function missingSkinFields(text: string): string {
   return miss.join('、');
 }
 
-function toHex0x(c: string): string {
-  const n: string = normalizeColor(c);
-  return n.length > 0 ? `0x${n.substring(1)}` : '0x000000';
-}
-
-/** 把方案序列化成单方案 YAML（custom 目录里的落盘格式） */
+/**
+ * 把方案序列化成单方案 YAML（patch + "preset_color_schemes/<id>"，颜色 0xBBGGRR），
+ * 结构与 Weasel 完全一致：把这几个文件搬到小狼毫/鼠须管的用户目录也能直接用。
+ */
 export function serializeSkin(s: Skin): string {
   const lines: string[] = [];
-  lines.push('# 本文件由「橙子Rime输入法 → 设置 → 外观」维护，也可手工编辑（字段同 weasel preset_color_schemes）');
-  lines.push(`id: ${s.id}`);
-  lines.push(`name: ${s.label}`);
-  lines.push(`back_color: ${toHex0x(s.back)}`);
-  lines.push(`text_color: ${toHex0x(s.text)}`);
-  lines.push(`hilited_candidate_text_color: ${toHex0x(s.accent)}`);
-  lines.push(`hilited_candidate_back_color: ${toHex0x(s.hilite)}`);
-  lines.push(`comment_text_color: ${toHex0x(s.commentColor)}`);
-  lines.push(`label_color: ${toHex0x(s.labelColor)}`);
-  lines.push(`border_color: ${toHex0x(s.divider)}`);
-  lines.push(`corner_radius: ${s.radius}`);
-  lines.push(`font_point: ${s.fontPoint}`);
-  lines.push('dark: false');
+  lines.push('# 本文件由「橙子Rime输入法 → 设置 → 外观」维护，也可手工编辑；');
+  lines.push('# 格式与 Weasel（小狼毫）的 weasel.custom.yaml 相同：patch + preset_color_schemes，颜色 0xBBGGRR。');
+  lines.push(`# ${MARKER_LINE}`);
+  lines.push('patch:');
+  lines.push(`  "preset_color_schemes/${s.id}":`);
+  lines.push(`    name: ${s.label}`);
+  lines.push(`    back_color: ${toHex0x(s.back)}`);
+  lines.push(`    text_color: ${toHex0x(s.text)}`);
+  lines.push(`    hilited_candidate_text_color: ${toHex0x(s.accent)}`);
+  lines.push(`    hilited_candidate_back_color: ${toHex0x(s.hilite)}`);
+  lines.push(`    comment_text_color: ${toHex0x(s.commentColor)}`);
+  lines.push(`    label_color: ${toHex0x(s.labelColor)}`);
+  lines.push(`    border_color: ${toHex0x(s.divider)}`);
+  lines.push(`    corner_radius: ${s.radius}`);
+  lines.push(`    font_point: ${s.fontPoint}`);
+  lines.push(`    horizontal: ${s.horizontal}`);
+  lines.push('    dark: false');
   return lines.join('\n') + '\n';
 }
 
@@ -717,7 +731,14 @@ function loadSkinDir(context: common.Context): Skin[] {
     }
     try {
       const text: string = fs.readTextSync(`${dir}/${n}`);
-      const parsed: SkinParseResult = parseSkinText(text);
+      // 我们新写出的文件带 source 标记、颜色是 0xBBGGRR；Weasel/Squirrel 拷来的文件同样是 0xBBGGRR；
+      // 旧版本我们写的是「顶层 id: + 0xRRGGBB」，按旧格式读，避免升级后红蓝互换。
+      const writtenByUs: boolean = text.indexOf(MARKER_LINE) >= 0;
+      const legacyFormat: boolean = !writtenByUs && flattenYaml(text).has('id');
+      if (legacyFormat) {
+        hilog.info(DOMAIN, TAG, 'legacy skin file %{public}s (0xRRGGBB) read as legacy', n);
+      }
+      const parsed: SkinParseResult = parseSkinText(text, true, !legacyFormat);
       for (const s of parsed.skins) {
         out.push(s);
       }
@@ -729,9 +750,59 @@ function loadSkinDir(context: common.Context): Skin[] {
 }
 
 /**
+ * 官方定制文件的候选路径（按优先级）：
+ *  rime-user/weasel.custom.yaml → rime-user/squirrel.custom.yaml →
+ *  files/weasel.custom.yaml → files/squirrel.custom.yaml → files/style.custom.yaml（旧）
+ * 前两个是「用户把 Rime 配置直接放进用户目录」的官方用法；后三个是应用自己维护/兼容的位置。
+ */
+function customCandidates(context: common.Context): string[] {
+  const user: string = `${context.filesDir}/rime-user`;
+  const out: string[] = [];
+  for (const n of CUSTOM_NAMES) {
+    out.push(`${user}/${n}`);
+  }
+  for (const n of CUSTOM_NAMES) {
+    out.push(`${context.filesDir}/${n}`);
+  }
+  out.push(`${context.filesDir}/${LEGACY_CUSTOM_NAME}`);
+  return out;
+}
+
+/**
+ * 我们写盘的规范位置：files/weasel.custom.yaml（Weasel 的 PC 端文件名）。
+ * 不写进 rime-user：那是 librime 的用户目录，会扫描 *.custom.yaml 去 patch 同名配置，
+ * 放 weasel.custom.yaml 会生成无害但吵闹的部署告警。
+ */
+function customWritePath(context: common.Context): string {
+  return `${context.filesDir}/${CUSTOM_WRITE_NAME}`;
+}
+
+/** style/ 段的全局默认（兼容 patch 前缀），只覆盖文件里真的写了的字段 */
+function applyStyleDefaults(flat: Map<string, string>): void {
+  const get = (k: string): string | undefined => {
+    const v: string | undefined = flat.get(`patch/${k}`);
+    return v !== undefined ? v : flat.get(k);
+  };
+  const fp: number = toNumber(get('style/font_point'));
+  if (fp > 0) {
+    styleDefaults.fontPoint = fp;
+  }
+  const r: number = toNumber(get('style/corner_radius'));
+  if (r > 0) {
+    styleDefaults.radius = r;
+  }
+  const h: string | undefined = get('style/horizontal');
+  if (h !== undefined && rawString(h).length > 0) {
+    styleDefaults.horizontal = toBool(h, true);
+  }
+}
+
+/**
  * 注册自定义皮肤：
- *  1. files/rime-user/skin/ 下的每个文件（导入 / 复制的副本）
- *  2. files/style.custom.yaml（weasel 风格的多个 preset_color_schemes）
+ *  1. files/rime-user/skin/ 下的每个文件（导入 / 复制的副本，可含 Weasel 方案）
+ *  2. files/rime-user/weasel.custom.yaml（Windows 小狼毫，官方格式）
+ *  3. files/rime-user/squirrel.custom.yaml（macOS 鼠须管）
+ *  4. files/style.custom.yaml（旧版自建文件，只读兼容一版，读到会提示迁移）
  *
  * 返回可用方案数量，便于设置页显示提示。
  *
@@ -741,36 +812,73 @@ function loadSkinDir(context: common.Context): Skin[] {
 export function loadCustomSkins(context: common.Context): number {
   // 内置「来自小狼毫」皮肤先注册（两个进程都要有）
   loadBundledSkins(context);
+  styleDefaults = { fontPoint: 0, radius: 6, horizontal: true };
   const collected: Skin[] = loadSkinDir(context);
-  const path: string = `${context.filesDir}/${CUSTOM_NAME}`;
-  try {
-    seedIfMissing(path);
-    if (!fs.accessSync(path)) {
-      customSkins = collected;
-      return collected.length;
+  const candidates: string[] = customCandidates(context);
+  let foundAny: boolean = false;
+  // 官方语义：weasel.custom.yaml 里的 "style/color_scheme" 就是「当前启用的方案」
+  let declared: string = '';
+  for (const path of candidates) {
+    let exists: boolean = false;
+    try {
+      exists = fs.accessSync(path);
+    } catch (e) {
+      exists = false;
     }
-    const text: string = fs.readTextSync(path);
-    const flat: Map<string, string> = flattenYaml(text);
-    const fontPoint: number = toNumber(flat.get('style/font_point'));
-    const radius: number = toNumber(flat.get('style/corner_radius'));
-    styleDefaults = {
-      fontPoint: fontPoint,
-      radius: radius > 0 ? radius : 6,
-      horizontal: toBool(flat.get('style/horizontal'), true)
-    };
-    const found: Skin[] = schemesFromFlat(flat, true);
-    if (found.length === 0) {
-      hilog.warn(DOMAIN, TAG, 'custom style has no preset_color_schemes');
+    if (!exists) {
+      continue;
     }
-    for (const s of found) {
-      collected.push(s);
+    foundAny = true;
+    if (path.endsWith(LEGACY_CUSTOM_NAME)) {
+      hilog.warn(DOMAIN, TAG,
+        'legacy style.custom.yaml detected (read-only compat): migrate to rime-user/weasel.custom.yaml');
     }
-    customSkins = collected;
-    hilog.info(DOMAIN, TAG, 'custom skins loaded=%{public}d', customSkins.length);
-    return customSkins.length;
-  } catch (e) {
-    hilog.warn(DOMAIN, TAG, 'load custom style failed: %{public}s', (e as BusinessError).message);
-    customSkins = collected;
-    return collected.length;
+    try {
+      const text: string = fs.readTextSync(path);
+      const flat: Map<string, string> = flattenYaml(text);
+      applyStyleDefaults(flat);
+      const d: string = rawString(flat.get('style/color_scheme'));
+      if (d.length > 0) {
+        declared = d;
+      }
+      const found: Skin[] = schemesFromFlat(flat, true, true);
+      for (const s of found) {
+        collected.push(s);
+      }
+      hilog.info(DOMAIN, TAG, 'custom file %{public}s schemes=%{public}d', path, found.length);
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'read custom file %{public}s failed: %{public}s', path, (e as BusinessError).message);
+    }
   }
+  if (!foundAny) {
+    // 一份都没有：写一份 Weasel 同构的种子到规范位置
+    const target: string = customWritePath(context);
+    seedIfMissing(target);
+    try {
+      if (fs.accessSync(target)) {
+        const flat: Map<string, string> = flattenYaml(fs.readTextSync(target));
+        applyStyleDefaults(flat);
+        const found: Skin[] = schemesFromFlat(flat, true, true);
+        for (const s of found) {
+          collected.push(s);
+        }
+      }
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'seed read failed: %{public}s', (e as BusinessError).message);
+    }
+  }
+  customSkins = collected;
+  // 只有在「我们还没记录过选择」时才采纳文件里的 style/color_scheme，
+  // 不覆盖用户在本设置页选过的皮肤（选择记在 skin.txt）。
+  if (declared.length > 0 && !hasSavedChoice(context)) {
+    for (const s of collected) {
+      if (s.id === declared) {
+        saveSkinId(context, declared);
+        hilog.info(DOMAIN, TAG, 'adopt style/color_scheme=%{public}s from custom file', declared);
+        break;
+      }
+    }
+  }
+  hilog.info(DOMAIN, TAG, 'custom skins loaded=%{public}d', customSkins.length);
+  return customSkins.length;
 }

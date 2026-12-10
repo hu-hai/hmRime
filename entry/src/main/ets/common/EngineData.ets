@@ -540,8 +540,8 @@ export function prepareRimeData(context: common.Context): string {
       missing.length, missing.join(','));
   }
 
-  // 重铺把 default.custom.yaml 还原成随包版本，schema_list 里只剩内置方案；
-  // 用户导入到 rime-user 的方案 yaml 还在，但不重新登记就会从菜单消失、也不参与部署。
+  // 重铺只动 rime-shared；用户目录的 default.custom.yaml 与导入方案都还在。
+  // 仍补登记一次：用户可能删了 schema_list 里的条目，或数据是从老版本（登记在 shared）来的。
   try {
     const restored: number = restoreImportedSchemas(context);
     if (restored > 0) {
@@ -551,8 +551,8 @@ export function prepareRimeData(context: common.Context): string {
     hilog.warn(DOMAIN, TAG, 'restore imported schemas failed: %{public}s', (e as BusinessError).message);
   }
 
-  // 内置方案也补登记一次（幂等）：设备上残留的旧 default.custom.yaml 可能少登记了
-  // 后来新增的方案，重铺后清单来自随包版本，正常情况下这里是 0 条。
+  // 内置方案也补登记一次（幂等）：用户自己写的 default.custom.yaml 可能漏了内置方案，
+  // 或者数据是从老版本升级来的（老版把 schema_list 写在随包的 shared 里）。
   try {
     const addedBuiltins: number = registerAllBuiltins(context);
     if (addedBuiltins > 0) {
@@ -597,12 +597,14 @@ export function prepareUserData(context: common.Context): string {
 }
 
 /**
- * 定制入口：把用户放在 <filesDir>/custom/ 下的 yaml 覆盖到 rime-shared。
+ * 定制入口：把用户放在 `<filesDir>/custom/` 下的 yaml / lua 覆盖到**用户目录 rime-user**。
  *
  * 用户在设备上通过 hdc 推文件即可定制：
- *   hdc file send my.custom.yaml /data/app/el2/100/base/org.hmrime.ime/haps/entry/files/custom/default.custom.yaml
- * 覆盖规则与 Rime 一致（`xxx.custom.yaml` 里的 `patch:` 会叠加到 `xxx.yaml`），
- * 因为 librime 的部署本来就会读 shared 目录里的 .custom.yaml。
+ *   hdc file send my.custom.yaml /data/app/el2/100/base/org.hmrime.ime/haps/entry/files/custom/my.custom.yaml
+ * 落点选 rime-user 而不是 rime-shared：用户目录优先（FallbackResourceResolver），
+ * 这样定制文件不会被数据重铺覆盖，也能覆盖随包方案；`xxx.custom.yaml` 的 `patch:`
+ * 照常叠加到 `xxx.yaml`，与 Rime 其它平台一致。default.custom.yaml 也走这里，
+ * 但设置页/引擎自己写它时走 RimeConfigWriter 的合并式写入，两边都只改自己命中的键。
  *
  * 返回「定制文件的指纹」（名字+大小+时间），调用方把它并进部署指纹，
  * 只要用户改了定制文件，就会自动重新部署一次（复用 Rime 自己的部署逻辑）。
@@ -610,7 +612,8 @@ export function prepareUserData(context: common.Context): string {
 export function prepareCustomData(context: common.Context): string {
   const customDir = `${context.filesDir}/custom`;
   ensureDir(customDir);
-  const sharedDir = `${context.filesDir}/rime-shared`;
+  const userDir = `${context.filesDir}/rime-user`;
+  ensureDir(userDir);
   let names: string[] = [];
   try {
     names = fs.listFileSync(customDir);
@@ -623,7 +626,7 @@ export function prepareCustomData(context: common.Context): string {
       continue;
     }
     const src = `${customDir}/${name}`;
-    const dst = `${sharedDir}/${name}`;
+    const dst = `${userDir}/${name}`;
     try {
       const st = fs.statSync(src);
       fs.copyFileSync(src, dst);
@@ -633,9 +636,10 @@ export function prepareCustomData(context: common.Context): string {
       hilog.error(DOMAIN, TAG, 'custom %{public}s failed: %{public}s', name, (e as BusinessError).message);
     }
   }
-  // lua 脚本：custom/lua/*.lua -> rime-shared/lua/*.lua（方案里 lua_filter@*name 要用）
+  // lua 脚本：custom/lua/*.lua -> rime-user/lua/*.lua（方案里 lua_filter@*name 要用；
+  // librime-lua 的 package.path 里用户目录在 shared 之前）
   const luaSrc = `${customDir}/lua`;
-  const luaDst = `${sharedDir}/lua`;
+  const luaDst = `${userDir}/lua`;
   try {
     if (fs.accessSync(luaSrc)) {
       ensureDir(luaDst);

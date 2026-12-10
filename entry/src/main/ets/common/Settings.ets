@@ -1,12 +1,20 @@
 /**
  * 用户设置（候选数 / 字号 / 深浅色 / 注释）。
  *
- * 存储：settings.json，放在应用共享的 filesDir 下。
+ * 存储：`<应用级 filesDir>/rime-user/default.custom.yaml` —— **就是 librime 官方的补丁文件**
+ * （CustomizationGuide.md「在用戶目錄建立文檔 default.custom.yaml」）。这样用户从
+ * Rime 其它平台拷过来的 `default.custom.yaml` 原样放进去就能用，我们只是额外往里写
+ * `hmrime/*` 私有键（librime 不读，给面板用），所有写盘都走 RimeConfigWriter 的合并式
+ * 原子写，不会冲掉用户自己的补丁与注释。
  *
  * 为什么不用 preferences：鸿蒙的 preferences 是按进程缓存的，设置页（UIAbility 进程）
  * 写进去的值，输入法扩展进程（另一个进程）读不到——真机实测扩展侧一直读到默认值
  * （hilog 里反复出现 loaded limit=5，而设置页已经存了 3）。filesDir 是同一应用所有
- * 进程共享的，所以改成普通 JSON 文件 + mtime 变更检测。
+ * 进程共享的，所以用普通文件 + 内容比对做变更检测。
+ *
+ * 兼容：老版本把设置写在 `<filesDir>/hmrime.custom.yaml`（不是 librime 认识的名字），
+ * 首次读取时做一次迁移：合并 shared 版 patch 与旧文件 patch（旧值优先）写进新文件，
+ * 旧文件改名 `.migrated` 留档（不删，便于回滚）。
  *
  * 生效：扩展每 2s 轮询一次 loadSettings()，面板每次 tick 读内存缓存 + 版本号，
  * 文件一变版本号就 +1，面板随即重绘。
@@ -15,10 +23,24 @@ import { fileIo as fs } from '@kit.CoreFileKit';
 import { commonEventManager } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { DEFAULT_CUSTOM, PatchBlock, atomicWriteText, ensureDir, fileExists, mergeBlocks,
+  patchUserDefault, readPatchBlocks, stripComment, unquote, userDefaultCustomPath } from './RimeConfigWriter';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/Settings';
-const FILE_NAME = 'hmrime.custom.yaml';
+/** 官方补丁文件名（librime 只认 `<加载的配置名>.custom.yaml`） */
+const FILE_NAME = DEFAULT_CUSTOM;
+/** 老版本的自造文件名，只用于迁移 */
+const LEGACY_FILE_NAME = 'hmrime.custom.yaml';
+
+/** 新建设置文件时写在最前面的说明注释（用户看得见，也说明这是官方补丁文件） */
+const HEADER_LINES: string[] = [
+  '# 鸿蒙 Rime 用户设置（官方 default.custom.yaml：可直接编辑，也可从 Rime 其它平台整份拷过来）',
+  '# 改完在设置页点「重新部署」或重开设置窗口生效',
+  '# menu/page_size      每页候选数（3-9，同时决定数字键可选范围）',
+  '# style/color_scheme  配色方案 id（内置 light/dark/sepia/ink，或自定义方案 id）',
+  '# hmrime/*            本输入法专用项（含 hmrime/ 前缀），librime 不读，只给面板用'
+];
 
 export const SETTINGS_EVENT = 'org.hmrime.settings.changed';
 // 扩展进程首次启动时自己的沙箱里没有设置文件，这份靠「问应用进程要」补上
@@ -145,12 +167,79 @@ function appLevelFilesDir(context: common.Context): string {
 }
 
 function settingsPath(context: common.Context): string {
-  return appLevelFilesDir(context) + '/' + FILE_NAME;
+  // 设置文件住进用户目录（librime user_data_dir），名字必须是官方补丁名
+  return appLevelFilesDir(context) + '/rime-user/' + FILE_NAME;
 }
 
-/** 旧版本写在模块级 filesDir 里的那份，主文件读不到时兜底 */
-function legacySettingsPath(context: common.Context): string {
-  return context.filesDir + '/' + FILE_NAME;
+/**
+ * 老版本设置文件的两个可能位置（按历史顺序）：
+ *  1. `<模块级 filesDir>/hmrime.custom.yaml` —— 最早的位置；
+ *  2. `<应用级 filesDir>/hmrime.custom.yaml` —— 改成应用级共享后的位置。
+ * 迁移时先看应用级（较新），再看模块级。
+ */
+function legacySettingsPaths(context: common.Context): string[] {
+  const app: string = appLevelFilesDir(context);
+  const module: string = context.filesDir;
+  const paths: string[] = [];
+  if (app !== module) {
+    paths.push(app + '/' + LEGACY_FILE_NAME);
+  }
+  paths.push(module + '/' + LEGACY_FILE_NAME);
+  return paths;
+}
+
+/** 随包 shared 数据里的同名补丁（schema_list 与 menu/page_size 在这里被登记） */
+function sharedDefaultCustomPath(context: common.Context): string {
+  return appLevelFilesDir(context) + '/rime-shared/' + FILE_NAME;
+}
+
+/** 迁移后旧文件的留档名（不删，便于用户回滚/对照） */
+function migratedPath(path: string): string {
+  return path + '.migrated';
+}
+
+/**
+ * 一次性迁移：老 `hmrime.custom.yaml` → 官方 `rime-user/default.custom.yaml`。
+ *
+ * 规则（见 docs/配置兼容性审计.md §4 M1）：
+ *  - 新文件已存在 → 不动（用户可能已经自己放了官方补丁，合并在写入时再做）；
+ *  - 新文件不存在、旧文件存在 → 合并「shared 版 patch」与「旧文件 patch」，旧值优先，
+ *    写进新文件，旧文件改名 `.migrated`；
+ *  - 都没有 → 返回 false，由调用方写一份默认值。
+ *
+ * 为什么要把 shared 版也并进来：shared 那份里有 `schema_list`（内置方案登记），
+ * 用户目录的新文件一旦存在就会**整体遮蔽** shared 版（FallbackResourceResolver 用户优先），
+ * 只搬 hmrime/* 键会把方案列表一起搬丢。
+ */
+function migrateLegacySettings(context: common.Context): boolean {
+  const target: string = settingsPath(context);
+  if (fileExists(target)) {
+    return true;
+  }
+  for (const legacy of legacySettingsPaths(context)) {
+    if (!fileExists(legacy)) {
+      continue;
+    }
+    try {
+      const base: PatchBlock[] = readPatchBlocks(sharedDefaultCustomPath(context));
+      const over: PatchBlock[] = readPatchBlocks(legacy);
+      const merged: PatchBlock[] = mergeBlocks(base, over);
+      if (!patchUserDefault(context, merged, HEADER_LINES)) {
+        hilog.warn(DOMAIN, TAG, 'migration write failed, keep legacy file');
+        return false;
+      }
+      try {
+        fs.renameSync(legacy, migratedPath(legacy));
+      } catch (e) {
+        hilog.warn(DOMAIN, TAG, 'rename legacy failed: %{public}s', String(e));
+      }
+      hilog.info(DOMAIN, TAG, 'settings migrated: %{public}s (%{public}d blocks)', legacy, merged.length);
+      return true;
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'migration from %{public}s failed: %{public}s', legacy, String(e));
+    }
+  }
+  return false;
 }
 
 
@@ -178,7 +267,7 @@ function fileStamp(path: string): number {
 }
 
 /**
- * 解析 hmrime.custom.yaml。
+ * 解析 `rime-user/default.custom.yaml`（官方补丁文件）里我们关心的键。
  *
  * 格式固定成 rime 的 patch 风格（扁平键 + 缩进两级），只支持本项目用到的子集，
  * 目的是让「设置窗口」和「配置文件」是同一份真相：用户手改这个文件，
@@ -215,76 +304,85 @@ function parse(text: string): RimeSettings {
   };
   const lines: string[] = text.split('\n');
   for (const raw of lines) {
-    const line: string = raw.replace('\r', '').trim();
-    if (line.length === 0 || line.startsWith('#') || line === 'patch:') {
-      continue;
-    }
-    const colon: number = line.indexOf(':');
-    if (colon < 0) {
-      continue;
-    }
-    const key: string = line.substring(0, colon).trim();
-    const value: string = line.substring(colon + 1).trim();
-    if (key === 'menu/page_size') {
-      out.candidateLimit = clampInt(Number(value), 3, 9, DEFAULT_SETTINGS.candidateLimit);
-    } else if (key === 'style/hmrime_font_point') {
-      out.fontSize = clampInt(Number(value), 12, 24, DEFAULT_SETTINGS.fontSize);
-    } else if (key === 'style/hmrime_dark_mode') {
-      out.darkMode = normalize(value);
-    } else if (key === 'style/hmrime_layout') {
-      out.layout = value === LAYOUT_VERTICAL ? LAYOUT_VERTICAL : LAYOUT_HORIZONTAL;
-    } else if (key === 'style/color_scheme') {
-      if (value.length > 0) {
-        out.skin = value;
+    // 只有「两空格缩进」的 patch 子项才是键：先剥注释、再剥引号，
+    // 这样 wiki 风格的 `"menu/page_size": 9  # 每页候选数` 也能读对。
+    if (raw.length === 0 || raw.charAt(0) === ' ' || raw.charAt(0) === '\t' || raw.charAt(0) === '-') {
+      const bare: string = stripComment(raw).replace('\r', '');
+      const t: string = bare.trim();
+      if (t.length === 0 || t.startsWith('-')) {
+        continue;
       }
-    } else if (key === 'hmrime/simplified') {
-      out.simplified = value === 'true';
-    } else if (key === 'hmrime/punct') {
-      out.punct = value === 'true';
-    } else if (key === 'hmrime/ascii') {
-      out.ascii = value === 'true';
-    } else if (key === 'hmrime/comment') {
-      out.showComment = value === 'true';
-    } else if (key === 'hmrime/learn') {
-      out.learn = value === 'true';
-    } else if (key === 'hmrime/fuzzy') {
-      out.fuzzy = value === 'true';
-    } else if (key === 'hmrime/schema') {
-      if (value.length > 0) {
-        out.schema = value;
+      const colon: number = t.indexOf(':');
+      if (colon < 0) {
+        continue;
       }
-    } else if (key === 'hmrime/deploy_seq') {
-      out.deploySeq = Number(value) || 0;
-    } else if (key === 'hmrime/reset_seq') {
-      out.resetSeq = Number(value) || 0;
-    } else if (key === 'hmrime/clear_seq') {
-      out.clearSeq = Number(value) || 0;
+      const key: string = unquote(t.substring(0, colon));
+      const value: string = unquote(t.substring(colon + 1));
+      if (key === 'menu/page_size') {
+        out.candidateLimit = clampInt(Number(value), 3, 9, DEFAULT_SETTINGS.candidateLimit);
+      } else if (key === 'style/hmrime_font_point') {
+        out.fontSize = clampInt(Number(value), 12, 24, DEFAULT_SETTINGS.fontSize);
+      } else if (key === 'style/hmrime_dark_mode') {
+        out.darkMode = normalize(value);
+      } else if (key === 'style/hmrime_layout') {
+        out.layout = value === LAYOUT_VERTICAL ? LAYOUT_VERTICAL : LAYOUT_HORIZONTAL;
+      } else if (key === 'style/color_scheme') {
+        if (value.length > 0) {
+          out.skin = value;
+        }
+      } else if (key === 'hmrime/simplified') {
+        out.simplified = value === 'true';
+      } else if (key === 'hmrime/punct') {
+        out.punct = value === 'true';
+      } else if (key === 'hmrime/ascii') {
+        out.ascii = value === 'true';
+      } else if (key === 'hmrime/comment') {
+        out.showComment = value === 'true';
+      } else if (key === 'hmrime/learn') {
+        out.learn = value === 'true';
+      } else if (key === 'hmrime/fuzzy') {
+        out.fuzzy = value === 'true';
+      } else if (key === 'hmrime/schema') {
+        if (value.length > 0) {
+          out.schema = value;
+        }
+      } else if (key === 'hmrime/deploy_seq') {
+        out.deploySeq = Number(value) || 0;
+      } else if (key === 'hmrime/reset_seq') {
+        out.resetSeq = Number(value) || 0;
+      } else if (key === 'hmrime/clear_seq') {
+        out.clearSeq = Number(value) || 0;
+      }
     }
   }
   return out;
 }
 
-/** 从共享文件读一次（文件没变就直接用缓存），写进缓存并返回 */
-export function loadSettings(context: common.Context): RimeSettings {
+/**
+ * 从共享文件读一次（文件没变就直接用缓存），写进缓存并返回。
+ *
+ * @param force 忽略「内容未变」缓存直接重读。用于用户从设置页导入 `default.custom.yaml`：
+ *              导入的是**同一份文件的另一种内容**，可能只差一个字符却必须生效。
+ */
+export function loadSettings(context: common.Context, force: boolean = false): RimeSettings {
   const path: string = settingsPath(context);
   let text: string = '';
+  if (force) {
+    lastText = '';
+  }
   try {
     text = fs.readTextSync(path);
   } catch (e) {
-    // 主路径（应用级目录）还没有：先试旧版本写在模块级目录里的那份
-    try {
-      text = fs.readTextSync(legacySettingsPath(context));
-      hilog.info(DOMAIN, TAG, 'settings from legacy path');
-      // 迁移：主路径（应用级目录）还没有时，把旧位置这份搬到主路径去。
-      // 应用级目录是「整个应用」共享的，扩展进程也只认这一个位置。
+    // 新位置还没有：先尝试从旧版 `hmrime.custom.yaml` 迁移（合并 shared 版 patch）
+    if (migrateLegacySettings(context)) {
       try {
-        cache = parse(text);
-        saveSettings(context, cache);
-      } catch (e3) {
-        hilog.warn(DOMAIN, TAG, 'migrate settings failed');
+        text = fs.readTextSync(path);
+      } catch (e2) {
+        text = '';
       }
-    } catch (e2) {
-      // 两份都没有：落一份默认值，避免每个进程反复 stat 不存在的路径（原生层会刷错误日志）
+    }
+    if (text.length === 0) {
+      // 新旧都没有：落一份默认值，避免每个进程反复 stat 不存在的路径（原生层会刷错误日志）
       hilog.info(DOMAIN, TAG, 'settings missing, write default: %{public}s', path);
       saveSettings(context, cache);
       return cache;
@@ -318,23 +416,25 @@ export function persistSettings(context: common.Context, next: RimeSettings): bo
   return writeSettings(context, next, false);
 }
 
-/** 双写：另一个进程可能还是旧版本、只读模块级目录，保持两份一致，避免读到旧值 */
-function writeLegacyCopy(context: common.Context, yaml: string): void {
-  const legacy: string = legacySettingsPath(context);
-  try {
-    if (legacy === settingsPath(context)) {
-      return;
-    }
-    const f = fs.openSync(legacy, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
-    try {
-      fs.writeSync(f.fd, yaml);
-      fs.fsyncSync(f.fd);
-    } finally {
-      fs.closeSync(f);
-    }
-  } catch (e) {
-    hilog.warn(DOMAIN, TAG, 'legacy copy failed: %{public}s', String(e));
-  }
+/** 把设置拆成 patch 块（每块 = 一行键 + 它的值，缩进两格） */
+function settingsBlocks(s: RimeSettings): PatchBlock[] {
+  return [
+    { key: 'menu/page_size', lines: ['  menu/page_size: ' + s.candidateLimit] } as PatchBlock,
+    { key: 'style/color_scheme', lines: ['  style/color_scheme: ' + s.skin] } as PatchBlock,
+    { key: 'style/hmrime_font_point', lines: ['  style/hmrime_font_point: ' + s.fontSize] } as PatchBlock,
+    { key: 'style/hmrime_dark_mode', lines: ['  style/hmrime_dark_mode: ' + s.darkMode] } as PatchBlock,
+    { key: 'style/hmrime_layout', lines: ['  style/hmrime_layout: ' + s.layout] } as PatchBlock,
+    { key: 'hmrime/simplified', lines: ['  hmrime/simplified: ' + String(s.simplified)] } as PatchBlock,
+    { key: 'hmrime/punct', lines: ['  hmrime/punct: ' + String(s.punct)] } as PatchBlock,
+    { key: 'hmrime/ascii', lines: ['  hmrime/ascii: ' + String(s.ascii)] } as PatchBlock,
+    { key: 'hmrime/comment', lines: ['  hmrime/comment: ' + String(s.showComment)] } as PatchBlock,
+    { key: 'hmrime/learn', lines: ['  hmrime/learn: ' + String(s.learn)] } as PatchBlock,
+    { key: 'hmrime/fuzzy', lines: ['  hmrime/fuzzy: ' + String(s.fuzzy)] } as PatchBlock,
+    { key: 'hmrime/schema', lines: ['  hmrime/schema: ' + s.schema] } as PatchBlock,
+    { key: 'hmrime/deploy_seq', lines: ['  hmrime/deploy_seq: ' + (s.deploySeq ?? 0)] } as PatchBlock,
+    { key: 'hmrime/reset_seq', lines: ['  hmrime/reset_seq: ' + (s.resetSeq ?? 0)] } as PatchBlock,
+    { key: 'hmrime/clear_seq', lines: ['  hmrime/clear_seq: ' + (s.clearSeq ?? 0)] } as PatchBlock
+  ];
 }
 
 function writeSettings(context: common.Context, next: RimeSettings, broadcast: boolean): boolean {
@@ -358,28 +458,26 @@ function writeSettings(context: common.Context, next: RimeSettings, broadcast: b
   };
   cache = clean;
   version++;
-  const path: string = settingsPath(context);
-  const yaml: string = serializeYaml(clean);
-  try {
-    const file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
-    try {
-      fs.writeSync(file.fd, yaml);
-      fs.fsyncSync(file.fd);
-    } finally {
-      fs.closeSync(file);
-    }
-    stamp = fileStamp(path);
-    writeLegacyCopy(context, yaml);
-    hilog.info(DOMAIN, TAG, 'saved limit=%{public}d size=%{public}d dark=%{public}s',
-      clean.candidateLimit, clean.fontSize, clean.darkMode);
-    if (broadcast) {
-      publishSettings(clean);
-    }
-    return true;
-  } catch (e) {
-    hilog.error(DOMAIN, TAG, 'save failed: %{public}s', String(e));
+  const path: string = userDefaultCustomPath(context);
+  // 合并式原子写：只替换我们的键，用户自己写的注释/其它补丁原样保留；
+  // 文件不存在时补注释头。
+  const ok: boolean = patchUserDefault(context, settingsBlocks(clean), HEADER_LINES);
+  if (!ok) {
+    hilog.error(DOMAIN, TAG, 'save failed: %{public}s', path);
     return false;
   }
+  stamp = fileStamp(path);
+  try {
+    lastText = fs.readTextSync(path);
+  } catch (e) {
+    lastText = '';
+  }
+  hilog.info(DOMAIN, TAG, 'saved limit=%{public}d size=%{public}d dark=%{public}s',
+    clean.candidateLimit, clean.fontSize, clean.darkMode);
+  if (broadcast) {
+    publishSettings(clean);
+  }
+  return true;
 }
 
 /** 恢复默认（设置页「恢复默认」按钮） */

@@ -18,10 +18,11 @@ import { loadPhrases, savePhrases, countPhrases } from '../common/Phrases';
 import { exportUserDict } from '../common/Backup';
 import { UserDictRequest, UserDictResult, writeRequest, readResult, saveImportText } from '../common/UserDict';
 import { scanSchemas, pickSchemeFiles, importSchemeFiles, ImportReport, SchemaEntry, removeSchema,
-  friendlyImportError } from '../common/SchemeImport';
+  friendlyImportError, pickConfigFile, importConfigFile, fileNameFromUri, ConfigImportResult } from '../common/SchemeImport';
 import { util } from '@kit.ArkTS';
 import fs from '@ohos.file.fs';
 import { picker } from '@kit.CoreFileKit';
+import { promptAction } from '@kit.ArkUI';
 import libhmrime from 'libhmrime.so';
 // 首启隐私弹窗：同意状态只在 filesDir 里记一个版本号，不碰引擎/用户数据
 import {
@@ -78,6 +79,8 @@ struct Settings {
   @State schemas: SchemaEntry[] = [];
   /** 外部方案导入结果 */
   @State importHint: string = '';
+  /** Rime 配置文件导入结果（default.custom.yaml / weasel.custom.yaml 等） */
+  @State configHint: string = '';
   /** 「关于」页的许可文本（rawfile/legal 下随包分发） */
   @State legalText: string = '';
   @State aboutHint: string = '';
@@ -236,6 +239,60 @@ struct Settings {
     const report: ImportReport = await importSchemeFiles(this.ctx, uris);
     this.importHint = report.message + (report.missing.length > 0 ? '\n' + report.missing.join('\n') : '');
     this.refreshSchemas();
+  }
+
+  /**
+   * 导入一份 Rime 配置文件（default.custom.yaml / *.custom.yaml / weasel.custom.yaml …）。
+   *
+   * 为什么必须有这个入口：真机上 `<filesDir>/rime-user` 是应用 uid 的 0770 目录，
+   * hdc/shell 都写不进去，用户没法像 PC 那样直接把配置文件丢进去
+   * （见 docs/配置兼容性审计.md §5「导入入口」）。
+   *
+   * 按文件名分流：`weasel.custom.yaml` / `squirrel.custom.yaml` 是外观配置，归我们的
+   * Skin 读取器（面板每次显示都重读，不需要部署）；其余 `.custom.yaml` 是 librime 补丁，
+   * 会影响部署结果（方案配置、模糊音、lua 规则等），必须让扩展进程重新部署。
+   */
+  private async importRimeConfig(): Promise<void> {
+    let uris: string[] = [];
+    try {
+      uris = await pickConfigFile(this.ctx);
+    } catch (e) {
+      this.configHint = '打开文件选择器失败：' + (e as Error).message;
+      return;
+    }
+    if (uris === undefined || uris === null || uris.length === 0) {
+      this.configHint = '已取消';
+      return;
+    }
+    const name: string = fileNameFromUri(uris[0]);
+    this.configHint = '导入中…';
+    const r: ConfigImportResult = importConfigFile(this.ctx, uris[0], name);
+    this.configHint = r.message;
+    if (!r.ok) {
+      return;
+    }
+    if (r.kind === 'skin') {
+      // 皮肤配置不需要重新部署：面板/设置页每次显示都按文件重读
+      this.reloadSkins();
+      this.skinHint = `已导入皮肤配置 ${r.name}（${r.path}）`;
+      this.toast(`已导入 ${r.name}`);
+      return;
+    }
+    // 导入的可能是 default.custom.yaml：先让内存设置跟上文件（force 绕过「内容没变」缓存），
+    // 再按文件里的值请求部署 —— 否则 apply(next(...)) 会拿页面旧状态把用户刚导入的值写回去
+    loadSettings(this.ctx, true);
+    this.reload();
+    this.apply(this.next(7, 0), `已导入 ${r.name}，正在重新部署`);
+    this.toast(`已导入 ${r.name}，正在重新部署`);
+  }
+
+  /** Toast 只是锦上添花：部分窗口上下文里 showToast 会抛，不能因此中断导入流程 */
+  private toast(msg: string): void {
+    try {
+      promptAction.showToast({ message: msg, duration: 2500 });
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'toast failed: %{public}s', (e as Error).message);
+    }
   }
 
   /**
@@ -709,6 +766,17 @@ struct Settings {
                 Text('选 .yaml/.txt 或官方 .zip 方案包；长按方案可删除').fontSize(11).fontColor('#70757A')
               }.width('100%').margin({ top: 8 })
               Text(this.importHint).fontSize(11).fontColor('#5F6368').width('100%')
+
+              Row({ space: 8 }) {
+                Button('导入 Rime 配置（.custom.yaml）').fontSize(13).height(30)
+                  .backgroundColor('#E8EAED').fontColor('#3C4043')
+                  .onClick(() => { this.importRimeConfig(); })
+                Text('default.custom.yaml 等补丁；weasel/squirrel.custom.yaml 归皮肤')
+                  .fontSize(11).fontColor('#70757A').layoutWeight(1)
+              }.width('100%').margin({ top: 8 })
+              if (this.configHint.length > 0) {
+                Text(this.configHint).fontSize(11).fontColor('#5F6368').width('100%')
+              }
 
               Text('自定义短语').fontSize(13).fontColor('#5F6368').width('100%').margin({ top: 16, bottom: 4 })
               Text('每行一条：文字<Tab>编码[<Tab>权重]。例如「谢谢<Tab>shsh」；改完点下面按钮重新部署。')
