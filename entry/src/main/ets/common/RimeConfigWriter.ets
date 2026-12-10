@@ -17,6 +17,7 @@
  * 解析只覆盖我们需要的子集：顶层 `patch:` + 两空格缩进的 `key:` 块（值可多级嵌套）。
  */
 import { fileIo as fs } from '@kit.CoreFileKit';
+import { util } from '@kit.ArkTS';
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 
@@ -61,14 +62,67 @@ export function ensureDir(path: string): void {
   }
 }
 
+/**
+ * 读文本文件，失败返回空串。
+ *
+ * 两条路径都要走：`fs.readTextSync` 只认本地文件路径，而文件选择器给的是
+ * `file://docs/...` 这类 URI —— 对它 readTextSync 直接抛错，这就是"明明有内容却说
+ * 文件是空的"的根因（2026-12-10 真机反馈）。URI 只能 open 后按 fd 分块读；
+ * 且不能依赖 statSync 的 size（URI 的 stat 常返回 0），必须一直读到返回 0 为止。
+ */
 export function readTextOrEmpty(path: string): string {
+  let text: string = '';
   try {
-    const text: string = fs.readTextSync(path);
-    // Windows 上拷来的 yaml 带 BOM 很常见；不剥掉的话首行 `patch:` 匹配不上，
-    // 我们会在文件末尾再补一个 `patch:` —— 同一份文件两个 patch: 会被 librime 整份丢弃
-    return text.length > 0 && text.charCodeAt(0) === 0xFEFF ? text.substring(1) : text;
+    text = fs.readTextSync(path);
+  } catch (e) {
+    text = '';
+  }
+  if (text.length === 0) {
+    text = readByHandle(path);
+  }
+  // Windows 上拷来的 yaml 带 BOM 很常见；不剥掉的话首行 `patch:` 匹配不上，
+  // 我们会在文件末尾再补一个 `patch:` —— 同一份文件两个 patch: 会被 librime 整份丢弃
+  return text.length > 0 && text.charCodeAt(0) === 0xFEFF ? text.substring(1) : text;
+}
+
+const READ_CHUNK: number = 64 * 1024;
+
+/** 按 fd 分块读到 EOF，兼容 picker 给的 URI（stat 大小不可信）。 */
+function readByHandle(path: string): string {
+  let opened: fs.File | undefined = undefined;
+  try {
+    opened = fs.openSync(path, fs.OpenMode.READ_ONLY);
+    const chunks: Uint8Array[] = [];
+    let total: number = 0;
+    while (total < 16 * 1024 * 1024) {
+      const buf: ArrayBuffer = new ArrayBuffer(READ_CHUNK);
+      const n: number = fs.readSync(opened.fd, buf);
+      if (n <= 0) {
+        break;
+      }
+      chunks.push(new Uint8Array(buf.slice(0, n)));
+      total += n;
+    }
+    if (chunks.length === 0) {
+      return '';
+    }
+    const all: Uint8Array = new Uint8Array(total);
+    let at: number = 0;
+    for (const c of chunks) {
+      all.set(c, at);
+      at += c.length;
+    }
+    return util.TextDecoder.create('utf-8').decodeToString(all);
   } catch (e) {
     return '';
+  } finally {
+    if (opened !== undefined) {
+      try {
+        fs.closeSync(opened);
+      } catch (e) {
+        // 关闭失败不影响已读到的内容
+      }
+    }
   }
 }
 

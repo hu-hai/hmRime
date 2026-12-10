@@ -20,6 +20,7 @@ import { UserDictRequest, UserDictResult, writeRequest, readResult, saveImportTe
 import { scanSchemas, pickSchemeFiles, importSchemeFiles, ImportReport, SchemaEntry, removeSchema,
   friendlyImportError, pickConfigFile, importConfigFile, fileNameFromUri, ConfigImportResult } from '../common/SchemeImport';
 import { util } from '@kit.ArkTS';
+import { readTextOrEmpty } from '../common/RimeConfigWriter';
 import fs from '@ohos.file.fs';
 import { picker } from '@kit.CoreFileKit';
 import { promptAction } from '@kit.ArkUI';
@@ -450,19 +451,11 @@ struct Settings {
     let firstId: string = '';
     let lastError: string = '';
     for (const uri of uris) {
-      let text: string = '';
-      try {
-        const file = fs.openSync(uri, fs.OpenMode.READ_ONLY);
-        try {
-          const stat = fs.statSync(file.fd);
-          const buf = new ArrayBuffer(stat.size);
-          const read: number = fs.readSync(file.fd, buf);
-          text = util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(buf, 0, read));
-        } finally {
-          fs.closeSync(file.fd);
-        }
-      } catch (e) {
-        lastError = '文件读不出来（' + (e as Error).message + '）';
+      // picker 给的是 file://docs/... 这类 URI，fs.readTextSync 不认，stat 大小也可能为 0，
+      // 统一走 readTextOrEmpty（内部回退到按 fd 分块读）——否则会出现"明明有内容却说空文件"
+      const text: string = readTextOrEmpty(uri);
+      if (text.trim().length === 0) {
+        lastError = '文件读不出来或内容为空';
         continue;
       }
       const missing: string = missingSkinFields(text);
