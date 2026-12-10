@@ -11,6 +11,7 @@ import UIAbility from '@ohos.app.ability.UIAbility';
 import window from '@ohos.window';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { uidKitProbe } from '../common/UidKitProbe';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/Entry';
@@ -22,6 +23,7 @@ export default class EntryAbility extends UIAbility {
     // 那会在用户同意隐私政策之前就动引擎/落文件；现已移到 pages/Settings 的 startup()，
     // 由「同意并继续」触发。这里只留一条日志，首帧照常 loadContent → PrivacyGate。
     hilog.info(DOMAIN, TAG, 'onCreate (privacy-safe)');
+    hilog.info(DOMAIN, TAG, 'uidkit probe: %{public}s', uidKitProbe());
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {

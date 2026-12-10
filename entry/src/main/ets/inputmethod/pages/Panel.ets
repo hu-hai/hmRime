@@ -12,6 +12,7 @@
  * 与扩展写的是同一个实例，所以这里改为定时读 panelStorage 并写进 @State。
  */
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { getContext as rimeContextJson } from 'libhmrime.so';
 import { display } from '@kit.ArkUI';
 import measure, { MeasureOptions } from '@ohos.measure';
 import { common } from '@kit.AbilityKit';
@@ -27,6 +28,8 @@ import {
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/Panel';
 const TICK_MS = 80;
+/** 选择键轮询间隔（标签只影响显示，不需要每 tick 都读 context） */
+const ALT_KEYS_MS = 3000;
 const CHIP_W = 26;
 const CHIP_H = 20;
 const GAP = 8;
@@ -36,6 +39,37 @@ const ROW1_H = 22;
 const ROW2_H = 26;
 /** 竖排每一行候选的高度系数（字号 × 系数） */
 const ITEM_RATIO = 1.55;
+
+/**
+ * 从 librime 的 context JSON 里取「本页可用的选择键」。
+ *
+ * 引擎在 RimeContext.menu.select_keys 里回的是**已经生效**的候选选择键
+ * （用户配了 menu/alternative_select_keys 就是那份，没配则是 "12345..." 这类数字），
+ * 面板只做显示：取到几个显示几个，第 idx 个候选显示 keys[idx]，超出就用 1-9。
+ */
+export interface PanelSelectKeys {
+  selectKeys?: string;
+}
+
+export function selectKeysFromContextJson(json: string): string {
+  if (json.length === 0) {
+    return '';
+  }
+  try {
+    const parsed: PanelSelectKeys = JSON.parse(json) as PanelSelectKeys;
+    return parsed.selectKeys === undefined ? '' : parsed.selectKeys;
+  } catch (e) {
+    return '';
+  }
+}
+
+/** 把接口返回的字符串（RimeContext.selectKeys）拆成单个标签的数组 */
+export function splitSelectKeys(keys: string): string[] {
+  if (keys.length === 0) {
+    return [];
+  }
+  return keys.split('');
+}
 
 @Entry
 @Component
@@ -69,6 +103,9 @@ struct CandidatePanel {
   private reportedHeight: number = 0;
 
   @State view: string = 'input';
+  /** 候选选择键（Rime 的 menu/alternative_select_keys）；空数组 = 沿用 1-9 */
+  @State altKeys: string[] = [];
+  private altKeysAt: number = 0;
 
   aboutToAppear(): void {
     try {
@@ -100,6 +137,7 @@ struct CandidatePanel {
     } catch (e) {
       hilog.warn(DOMAIN, TAG, 'panel seed settings failed');
     }
+    this.refreshAltKeys(true);
     this.pull();
     this.timer = setInterval(() => this.pull(), TICK_MS);
     hilog.info(DOMAIN, TAG, 'panel page aboutToAppear');
@@ -133,6 +171,8 @@ struct CandidatePanel {
     if (this.tick % 8 === 0) {
       this.refreshDark();
     }
+    // 选择键与方案有关（切方案/改配置后要重读），3 秒一次、变了才重算宽度
+    this.refreshAltKeys(false);
     const p: string = panelStorage.get<string>(KEY_PREEDIT) ?? '';
     this.status = panelStorage.get<string>('rimeStatus') ?? '';
     const c: string = panelStorage.get<string>(KEY_CANDIDATES) ?? '[]';
@@ -297,6 +337,49 @@ struct CandidatePanel {
   }
 
   /**
+   * 重读候选选择键（menu/alternative_select_keys）。
+   *
+   * 来源是 librime 的 context：`RimeContext.menu.select_keys` 只在方案配置了
+   * `menu/alternative_select_keys` 时回填（否则是空串）。所以显示层只跟引擎走，
+   * 不自己解析配置——配置改了，下一次轮询自动跟上。
+   * 只影响标签文案，按键选中仍由 librime 内部按同一份配置处理。
+   */
+  private refreshAltKeys(force: boolean): void {
+    const now: number = Date.now();
+    if (!force && now - this.altKeysAt < ALT_KEYS_MS) {
+      return;
+    }
+    this.altKeysAt = now;
+    let keys: string[] = [];
+    try {
+      keys = splitSelectKeys(selectKeysFromContextJson(rimeContextJson()));
+    } catch (e) {
+      return;
+    }
+    const before: string = this.altKeys.join('');
+    const after: string = keys.join('');
+    if (before !== after) {
+      this.altKeys = keys;
+      hilog.info(DOMAIN, TAG, 'alt select keys "%{public}s" -> "%{public}s"', before, after);
+      // 横排宽度按标签实测，标签变宽后要重报一次窗口宽度
+      this.reportWidth();
+    }
+  }
+
+  /**
+   * 第 idx 个候选的显示标签：
+   * - 没配 alternative_select_keys → 1-9（与历史行为一致）；
+   * - 配了 → 用配置里的第 idx 个键；配置键数少于候选数时，多出来的候选不给标签
+   *   （它们本来就按不到，显示数字反而误导）。
+   */
+  private selectKeyLabel(idx: number): string {
+    if (this.altKeys.length === 0) {
+      return `${idx + 1}`;
+    }
+    return idx >= 0 && idx < this.altKeys.length ? this.altKeys[idx] : '';
+  }
+
+  /**
    * 量一段文字在给定字号下占多少 vp。
    *
    * `measure.measureTextSize` 返回的是 px，面板布局是 vp，所以按屏幕 density 换算。
@@ -337,7 +420,7 @@ struct CandidatePanel {
    * 横排把 n 个格子相加时漏掉这部分，窗口就比内容窄，最右边的翻页箭头被裁。
    */
   private candWidth(idx: number, text: string): number {
-    const labelW: number = this.measureVp('9', 9) + 4;
+    const labelW: number = this.measureVp(this.selectKeyLabel(idx), 9) + 4;
     // 左右 padding 12 + 序号 + 候选 + 右侧 2
     let w: number = 12 + labelW + this.measureVp(text, this.fontSize) + 2;
     if (this.showComment) {
@@ -881,10 +964,10 @@ struct CandidatePanel {
       } else {
         ForEach(this.visibleCandidates(), (text: string, idx: number) => {
           Row({ space: 4 }) {
-            Text(`${idx + 1}`)
+            Text(this.selectKeyLabel(idx))
               .fontSize(9)
               .fontColor(this.labelColor())
-              .width(this.measureVp('9', 9) + 4)
+              .width(this.measureVp(this.selectKeyLabel(idx), 9) + 4)
               .textAlign(TextAlign.End)
             Text(text)
               .fontSize(this.fontSize)
@@ -923,7 +1006,7 @@ struct CandidatePanel {
       } else {
         ForEach(this.visibleCandidates(), (text: string, idx: number) => {
           Row({ space: 3 }) {
-            Text(`${idx + 1}`).fontSize(9).fontColor(this.labelColor())
+            Text(this.selectKeyLabel(idx)).fontSize(9).fontColor(this.labelColor())
             Text(text).fontSize(this.fontSize).fontColor(this.mainColor())
             if (this.showComment && this.commentAt(idx).length > 0) {
               Text(this.commentAt(idx))

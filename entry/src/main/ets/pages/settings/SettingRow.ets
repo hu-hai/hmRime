@@ -1,7 +1,14 @@
-/**
+﻿/**
  * 设置页的 PC 化基础行组件：hover 背景 + 键盘焦点描边。
  * 只负责视觉与焦点，业务回调由调用方传入。
+ *
+ * 2026-12-10 对齐系统设置：hover 高亮块在卡片内四周留 4vp 内缩（不再贴满卡片边缘），
+ * 侧栏与行统一 6vp 圆角（无 6vp 的 token，按 40vp 高控件取小圆角），字号统一 14/16 两级。
  */
+
+/** 行内容与卡片边缘的内缩量：hover 块不贴边 */
+const ROW_INSET: number = 4;
+const NAV_RADIUS: number = 6;
 
 @Component
 export struct SettingsNavItem {
@@ -34,11 +41,12 @@ export struct SettingsNavItem {
     }
     .width('100%')
     .height(40)
-    .padding({ left: $r('sys.float.padding_level2'), right: $r('sys.float.padding_level6') })
-    .borderRadius($r('sys.float.corner_radius_level8'))
-    .backgroundColor(this.selected ? $r('sys.color.comp_background_secondary') :
+    .padding({ left: $r('sys.float.padding_level4'), right: $r('sys.float.padding_level6') })
+    .borderRadius(NAV_RADIUS)
+    .backgroundColor(this.selected ? $r('sys.color.comp_background_primary') :
       (this.hovered ? $r('sys.color.interactive_hover') : Color.Transparent))
-    .border({ width: this.focused ? 2 : 0, color: $r('sys.color.comp_background_emphasize'), radius: $r('sys.float.corner_radius_level8') })
+    .border({ width: this.focused ? 2 : 0, color: $r('sys.color.comp_background_emphasize'), radius: NAV_RADIUS })
+    .margin({ left: ROW_INSET, right: ROW_INSET })
     .onHover((isHover: boolean) => { this.hovered = isHover; })
     .focusable(true)
     .onFocus(() => { this.focused = true; })
@@ -58,31 +66,37 @@ export struct PcRow {
   @BuilderParam trailing: () => void;
 
   build() {
+    // 外层只负责内缩留白，hover/焦点背景落在内层，形成"卡片里浮一条高亮"
     Row() {
-      Text(this.label)
-        .fontSize($r('sys.float.ohos_id_text_size_body1'))
-        .fontColor(this.danger ? $r('sys.color.warning') : $r('sys.color.font_primary'))
-        .layoutWeight(1)
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-      if (this.hint.length > 0) {
-        Text(this.hint)
-          .fontSize($r('sys.float.ohos_id_text_size_caption'))
-          .fontColor($r('sys.color.font_secondary'))
-          .margin({ right: $r('sys.float.padding_level4') })
+      Row() {
+        Text(this.label)
+          .fontSize($r('sys.float.ohos_id_text_size_body1'))
+          .fontColor(this.danger ? $r('sys.color.warning') : $r('sys.color.font_primary'))
+          .layoutWeight(1)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        if (this.hint.length > 0) {
+          Text(this.hint)
+            .fontSize($r('sys.float.ohos_id_text_size_body2'))
+            .fontColor($r('sys.color.font_secondary'))
+            .margin({ right: $r('sys.float.padding_level4') })
+        }
+        this.trailing()
       }
-      this.trailing()
+      .width('100%')
+      .height(44)
+      .padding({ left: $r('sys.float.padding_level6'), right: $r('sys.float.padding_level6') })
+      .borderRadius($r('sys.float.corner_radius_level8'))
+      .backgroundColor(this.hovered ? $r('sys.color.interactive_hover') : Color.Transparent)
+      .border({ width: this.focused ? 2 : 0, color: $r('sys.color.comp_background_emphasize'), radius: $r('sys.float.corner_radius_level8') })
+      .onHover((isHover: boolean) => { this.hovered = isHover; })
+      .focusable(true)
+      .onFocus(() => { this.focused = true; })
+      .onBlur(() => { this.focused = false; })
     }
     .width('100%')
     .height(48)
-    .padding({ left: $r('sys.float.padding_level6'), right: $r('sys.float.padding_level6') })
-    .borderRadius($r('sys.float.corner_radius_level8'))
-    .backgroundColor(this.hovered ? $r('sys.color.interactive_hover') : Color.Transparent)
-    .border({ width: this.focused ? 2 : 0, color: $r('sys.color.comp_background_emphasize'), radius: $r('sys.float.corner_radius_level8') })
-    .onHover((isHover: boolean) => { this.hovered = isHover; })
-    .focusable(true)
-    .onFocus(() => { this.focused = true; })
-    .onBlur(() => { this.focused = false; })
+    .padding({ left: ROW_INSET, right: ROW_INSET, top: 2, bottom: 2 })
   }
 }
 
@@ -99,38 +113,43 @@ export struct PcLinkRow {
 
   build() {
     Row() {
-      Text(this.label)
-        .fontSize($r('sys.float.ohos_id_text_size_body1'))
-        .fontColor(this.danger ? $r('sys.color.warning') : $r('sys.color.font_primary'))
-        .layoutWeight(1)
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-      if (this.value.length > 0) {
-        Text(this.value)
-          .fontSize($r('sys.float.ohos_id_text_size_body2'))
-          .fontColor(this.danger ? $r('sys.color.warning') : $r('sys.color.font_secondary'))
+      Row() {
+        Text(this.label)
+          .fontSize($r('sys.float.ohos_id_text_size_body1'))
+          .fontColor(this.danger ? $r('sys.color.warning') : $r('sys.color.font_primary'))
+          .layoutWeight(1)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .margin({ left: $r('sys.float.padding_level4') })
+        if (this.value.length > 0) {
+          Text(this.value)
+            .fontSize($r('sys.float.ohos_id_text_size_body2'))
+            .fontColor(this.danger ? $r('sys.color.warning') : $r('sys.color.font_secondary'))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .margin({ left: $r('sys.float.padding_level4') })
+        }
+        if (this.chevron) {
+          SymbolGlyph($r('sys.symbol.chevron_right'))
+            .fontSize($r('sys.float.ohos_id_text_size_body2'))
+            .fontColor([$r('sys.color.font_tertiary')])
+            .margin({ left: $r('sys.float.padding_level2') })
+        }
       }
-      if (this.chevron) {
-        SymbolGlyph($r('sys.symbol.chevron_right'))
-          .fontSize($r('sys.float.ohos_id_text_size_body2'))
-          .fontColor([$r('sys.color.font_tertiary')])
-          .margin({ left: $r('sys.float.padding_level2') })
-      }
+      .width('100%')
+      .height(44)
+      .padding({ left: $r('sys.float.padding_level6'), right: $r('sys.float.padding_level6') })
+      .borderRadius($r('sys.float.corner_radius_level8'))
+      .backgroundColor(this.hovered ? $r('sys.color.interactive_hover') : Color.Transparent)
+      .border({ width: this.focused ? 2 : 0, color: $r('sys.color.comp_background_emphasize'), radius: $r('sys.float.corner_radius_level8') })
+      .onHover((isHover: boolean) => { this.hovered = isHover; })
+      .focusable(true)
+      .onFocus(() => { this.focused = true; })
+      .onBlur(() => { this.focused = false; })
+      .onClick(() => { this.onTap(); })
     }
     .width('100%')
     .height(48)
-    .padding({ left: $r('sys.float.padding_level6'), right: $r('sys.float.padding_level6') })
-    .borderRadius($r('sys.float.corner_radius_level8'))
-    .backgroundColor(this.hovered ? $r('sys.color.interactive_hover') : Color.Transparent)
-    .border({ width: this.focused ? 2 : 0, color: $r('sys.color.comp_background_emphasize'), radius: $r('sys.float.corner_radius_level8') })
-    .onHover((isHover: boolean) => { this.hovered = isHover; })
-    .focusable(true)
-    .onFocus(() => { this.focused = true; })
-    .onBlur(() => { this.focused = false; })
-    .onClick(() => { this.onTap(); })
+    .padding({ left: ROW_INSET, right: ROW_INSET, top: 2, bottom: 2 })
   }
 }
 
@@ -160,7 +179,7 @@ struct Chip {
 
   build() {
     Text(this.label)
-      .fontSize($r('sys.float.ohos_id_text_size_caption'))
+      .fontSize($r('sys.float.ohos_id_text_size_body2'))
       .fontColor(this.on ? $r('sys.color.font_on_primary') : $r('sys.color.font_secondary'))
       .height(28)
       .padding({ left: $r('sys.float.padding_level4'), right: $r('sys.float.padding_level4') })

@@ -122,6 +122,20 @@ const manifest = {
   dataHash,
   rimeVersion: readRimeVersion(),
   files,
+  // opencc 不进 files：opencc 目录要整份铺到 rime-shared/opencc，但它的
+  // 内容是第三方数据（随 librime 上游、OpenCC 1.4.x 的 darts 词典），不适合混在
+  // 「我们写的 yaml」清单里，这里单列一份带哈希的清单，供审计/同步核对。
+  opencc: fs.existsSync(openccDir)
+    ? fs.readdirSync(openccDir).filter((n) => fs.statSync(path.join(openccDir, n)).isFile())
+      .sort().map((name) => {
+        const full = path.join(openccDir, name);
+        return { name, size: fs.statSync(full).size, sha256: sha256(full) };
+      })
+    : [],
+  openccSource: 'OpenCC 1.4.2 (darts ocd2, OPENCC_ENABLE_DARTS); s2t/t2s 随 librime，' +
+    't2tw/t2hk 与其 Variants* 词典取自 python-opencc 1.4.2 wheel 的 share/opencc（同源同 build）。' +
+    'opencc 仅包含当前随包方案（luna_pinyin 等）实际引用的转换链：s2t.json 缺 ST* 三份（≈1MB）' +
+    '是因为没有方案引用它，不是缺失',
   prebuild,
 };
 fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');

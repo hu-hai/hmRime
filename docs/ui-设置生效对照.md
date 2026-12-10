@@ -4,7 +4,7 @@
 审计方式：只读代码，不跑构建、不用 hdc。行号以本次审计的工作区为准。
 
 **一句话结论**：字号/方案/明暗/排布/短语/用户词 六项是通的；**学习开关确认没生效**（只在初始化时设 option）；
-**候选数**只改得动 `menu/page_size`，面板从不按它裁候选、也没有越界拦截；**皮肤在面板侧单向断链**（面板切了会被设置文件弹回）。
+**候选数**自 2026-12-10 起改为「引擎页恒 9 + 显示层截断/缓冲分页」，1–9 全生效、改候选数不再部署；**皮肤在面板侧单向断链**（面板切了会被设置文件弹回）。
 
 ---
 
@@ -12,7 +12,7 @@
 
 | # | 设置项 | 写入哪里（settings 字段 / 引擎 option / 面板 key） | 谁消费 | 是否闭环 |
 |---|--------|--------------------------------------------------|--------|----------|
-| 1 | 候选数 3–9 | `hmrime.custom.yaml` 的 `menu/page_size`（夹取 `Settings.ets:322`；写入口 `Settings.ets:270` `next(0,…)`）；面板 key `KEY_LIMIT='rimeLimit'` | `RimeEngine.applyPageSize`（`RimeEngine.ets:1484`）→ `reconcilePageSize`（`RimeEngine.ets:1454`）改写 `rime-shared/default.custom.yaml` 并按需删除 `build/default.yaml`、`.deployed` 触发部署；`applyLiveSettings` 只设 `candidateLimit`（`RimeEngine.ets:1317`）；`Panel.ets:135/147` | **疑似断链**。证据：`Panel.visibleCandidates`（`Panel.ets:213`）直接返回 `candidates()` 不截断；`reportHeight`（`Panel.ets:370`）用实际候选数 `n` 算高度；全仓无按键侧越界拦截（`InputMethodExtAbility.ets:124` 的 `prevLimit` 只用来判断要不要 `applyPageSize`）。只有在 `reconcilePageSize` 部署完、librime 重新分页后候选条才会变，且候选条不会“只显示前 N 个”。 |
+| 1 | 候选数 1–9 | `hmrime/candidate_limit`（clamp 1–9、默认 5，`Settings.ets`）；`menu/page_size` 仅作旧配置兼容读取；面板 key `KEY_LIMIT='rimeLimit'` | `RimeEngine.setCandidateLimit` → `view()` 截断前 N 条推面板；`pageNext/pagePrev` 在 9 条引擎页内滑窗（`RimeEngine.ets`），`selectFromDigit` 按窗口序号选；`Panel.visibleCandidates` 按 `rimeLimit` 截 | **闭环（2026-12-10 改）**。引擎页恒 9（部署期常量，`ENGINE_PAGE_SIZE`），用户候选数只影响显示窗口，**改候选数不触发部署**；窗口不满 9 条显示更少属正常，翻页继续滑动。 |
 | 2 | 字号 12–24 | `style/hmrime_font_point`（`Settings.ets:323`）；key `KEY_FONT='rimeFont'` | `RimeEngine.pushPanelKeys`（`RimeEngine.ets:1369`）→ `Panel.ets:136/147`；渲染 `Panel.ets:844/881`，行高 `Panel.ets:370`，宽度测量 `Panel.ets:308-313` | **闭环**（证据最完整）。注：`Skin.SkinColors.fontPoint`（`Skin.ets:140-154`）有值但面板字号不读它，字号只走 settings。 |
 | 3 | 方案 | `hmrime/schema` | `RimeEngine.applyLiveSettings`（`RimeEngine.ets:1317-1366`，先查方案文件存在，切换失败回退 `luna_pinyin` 并回写 settings）；冷启动 `applySavedModes`（`RimeEngine.ets:1258`） | **闭环**。 |
 | 4 | 明暗 auto/浅/深 | `style/hmrime_dark_mode`；key `KEY_DARK='rimeDark'` | `Panel.applyDarkMode`（`Panel.ets:174-184`）；`auto` 走 `refreshDark`（`Panel.ets:187-205`），每 8 个 tick 读一次系统 `colorMode`（`Panel.ets:120`） | **闭环**。`auto` 对系统主题切换最多一个 8-tick 周期延迟。 |
@@ -65,9 +65,7 @@
    可照抄 `1265-1266` 的写法。改完设置页切学习即时生效，不必重启。（该文件属 board，请 board 动手。）
 2. **皮肤面板侧单向断链** —— `entry/src/main/ets/inputmethod/pages/Panel.ets:442-451`：`cycleSkin` 只写 `skin.txt`，不写 settings；
    任意后续 `pushPanelKeys` 会用 settings 旧值把面板皮肤弹回。建议面板切皮肤时也 `saveSettings(nextSettings(...))`。（ui 可自改。）
-3. **候选数 UI 不闭环** —— `entry/src/main/ets/inputmethod/pages/Panel.ets:213`：`visibleCandidates` 从不按 `candLimit` 截断，
-   而 `RimeEngine.ets:145-146` 注释承诺的“越界数字键拦截”在 `processKey` 里并不存在。
-   先定口径：UI 侧截断（ui 可改）还是按键侧拒绝（board 改 `processKey`）；建议两者都做，UI 截断保证视觉一致。
+3. ~~候选数 UI 不闭环~~ → 2026-12-10 已改：候选数改为显示层截断 + 缓冲分页（引擎页恒 9），`Panel.visibleCandidates` 按 `rimeLimit` 截、数字键走 `selectFromDigit` 窗口选。口径不再需要「UI 截断 vs 按键拒绝」二选一，两者都在 RimeEngine 内统一。
 
 顺带（低优先）：`InputMethodExtAbility.ets:842-847` 的 seq 基线 seed 会吞掉开机后第一次维护请求。
 
@@ -76,9 +74,9 @@
 ## 五、待办（交 device 代理，需真机日志）
 
 1. ~~设置页保存短语后判定扩展读哪一份 `rime-user`~~ → 2026-12-10 已统一为共享根（见 §三），此项作废；
-   改为验证：设置改候选数 7/8/9 后直接切回输入框，候选数应立刻为 7/8/9（无需开设置页或重启）。
+   改为验证：设置改候选数 1/5/9 后直接切回输入框，候选条立刻按新值截断（切换序号也按窗口走，无需部署/重启）。
 2. 切学习开关，抓扩展日志里 `user_dict` option 的 readback，确认“当次不生效、重启生效”。
-3. 改候选数 → 抓 `reconcilePageSize` / `page_size` 日志，确认部署后 librime 真的换了页大小。
+3. 改候选数：抓 `publish limit=N` 与面板实际条数，确认窗口滑动（第 10 条起翻页不跳词）；若引擎页不是 9，抓 `deploy: compile page_size=9` 兜底部署。
 4. 面板内切皮肤后观察是否被下一次按键弹回（复现 §四-2）。
 5. 导出一份大词库，确认 12s（24×500ms）轮询是否超时。
 ---
@@ -88,7 +86,7 @@
 | 审计项 | 结论 | 处理 |
 | --- | --- | --- |
 | 学习开关只 init 设 `user_dict` | 不闭环 | ✅ `applyLiveSettings` 后调 `setOption('user_dict')` |
-| 候选数只改 page_size、面板不裁 | 不闭环 | ✅ `visibleCandidates` 按 `candLimit` 截断 + 越界数字键吞掉 |
+| 候选数只改 page_size、面板不裁 | 不闭环 | ✅ 2026-12-10 改为显示层截断 + 窗口缓冲分页（引擎页恒 9，设置存 `hmrime/candidate_limit`，改候选数不部署） |
 | 皮肤面板侧单向断链 | 不闭环 | ✅ `cycleSkin` 同时 `saveSettings` |
 | 首次切输入法首帧高度错误 | 额外发现 | ✅ 统一 `panelVpHeight`，`aboutToAppear` 先读设置种值 |
 

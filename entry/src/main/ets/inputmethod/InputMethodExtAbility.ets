@@ -25,7 +25,7 @@ import { userDictExportTo, userDictImportFrom, userDictBackupNow, pushStatus } f
 import { getOption, setOption } from 'libhmrime.so';
 import { loadSettings, persistSettings, subscribeSettings, settingsVersion, RimeSettings, requestSettings, publishSnapshot, subscribeSettingsRequest } from '../common/Settings';
 import {
-  RimeEngine, initPanelState, panelStorage, KEY_STATUS,
+  RimeEngine, CandidatePage, initPanelState, panelStorage, KEY_STATUS,
   XK_BACKSPACE, XK_RETURN, XK_ESCAPE, XK_LEFT, XK_UP, XK_RIGHT, XK_DOWN, XK_PRIOR, XK_NEXT
 } from '../common/RimeEngine';
 
@@ -218,6 +218,8 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
         // 引擎里会残留上一段 preedit，面板就会"自己又冒出来"。
         // 这里主动清会话，保证新焦点是干净状态。
         RimeEngine.clear();
+        // 新焦点=新组合：上一个输入框的候选窗口缓冲不能带过来
+        RimeEngine.resetView();
         this.reloadIfRebuilt();
         this.refreshEditorPrivacy(textClient);
         this.refreshEditorAscii(textClient);
@@ -261,6 +263,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     ime.on('inputStop', () => {
       hilog.info(DOMAIN, TAG, 'inputStop');
       RimeEngine.clear();
+      RimeEngine.resetView();
       RimeEngine.clearPanelStorage();
       this.preeditLen = 0;
       this.clearLastCommit();
@@ -360,35 +363,66 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     if (event.action !== Action.DOWN) {
       return false;
     }
-    // 输入法自己的组合键：Ctrl+Shift+F 简繁 / J 全半角 / P 中英标点 / S 换方案
-    if (event.ctrlKey && event.shiftKey) {
-      const comboSym: number = this.toKeysym(event);
-      if (comboSym === 0x46 || comboSym === 0x66) {
-        hilog.info(DOMAIN, TAG, 'hotkey simplified=%{public}s', String(RimeEngine.toggleSimplified()));
-        return true;
-      }
-      if (comboSym === 0x4A || comboSym === 0x6A) {
-        hilog.info(DOMAIN, TAG, 'hotkey full_shape=%{public}s', String(RimeEngine.toggleFullShape()));
-        return true;
-      }
-      if (comboSym === 0x50 || comboSym === 0x70) {
-        hilog.info(DOMAIN, TAG, 'hotkey punct=%{public}s', String(RimeEngine.togglePunct()));
-        return true;
-      }
-      if (comboSym === 0x53 || comboSym === 0x73) {
-        // Ctrl+Shift+S：在已启用方案间循环（全拼 → 双拼 → 双拼辅助码 → 全拼）
-        this.cycleSchema();
-        return true;
-      }
-    }
+    // Ctrl / Alt 组合：先问引擎，引擎不认才交给宿主。
+    //
+    // 官方 key_binder 的价值全在修饰键上（default.yaml:41-47 导入 key_bindings.yaml）：
+    // emacs 编辑键 Control+a/e/b/f/n/p/d/k/h/g/y/v、翻页 Alt+v / Control+v、
+    // Control+Shift+1..5 的 numbered_mode_switch，以及 switcher 的 Control+grave。
+    // 以前这里对 ctrl/alt 一刀切 return false，等于把门焊死，引擎永远看不到它们。
+    //
+    // 修饰位按 librime 的 RimeModifier 传（third_party/src/librime-1.18.0/src/rime/key_table.h:14-46）：
+    // Shift=1<<0、Lock=1<<1、Control=1<<2、Alt=kMod1Mask=1<<3（注意 Alt 是 1<<3，不是 1<<5）。
     if (event.ctrlKey || event.altKey) {
-      // Ctrl/Alt 组合属于宿主快捷键（复制、切标签、Ctrl+Space…）：一律不消费。
-      // keyDown 通道拿不到修饰键状态，这里记下这个键，让 keyDown 也放行同一个键。
-      const s: number = this.toKeysym(event);
-      if (s >= 0) {
-        this.ctrlSuppressSym = s;
-        this.ctrlSuppressUntil = Date.now() + 80;
+      const combo: number = this.comboKeysym(event);
+      if (combo < 0) {
+        // 映射不出 keysym 的组合键（功能键等）：原样交给宿主
+        return false;
       }
+      // keyDown 通道拿不到修饰键状态，会把同一个物理键再当裸键送一遍。
+      // 无论引擎认不认，这里都记下 keysym，让 keyDown 直接放行（防 Ctrl+C 变 "c"）。
+      this.ctrlSuppressSym = combo;
+      this.ctrlSuppressUntil = Date.now() + 80;
+      // 密码框 / 地址栏：不把组合键喂给引擎（不组字、不弹方案菜单），照旧交宿主
+      if (this.privateMode || this.asciiField) {
+        return false;
+      }
+      // 跨应用肌肉记忆：Ctrl+C/V/X/Z 无条件让给宿主，即便官方 emacs_editing 在组合态
+      // 把 Control+v 绑成了 Page_Down（key_bindings.yaml:21）。粘贴语义优先于翻页语义。
+      if (event.ctrlKey && !event.shiftKey && !event.altKey &&
+        (combo === 0x63 || combo === 0x76 || combo === 0x78 || combo === 0x7a)) {
+        hilog.info(DOMAIN, TAG, 'host-reserved ctrl+%{public}s', String.fromCharCode(combo));
+        return false;
+      }
+      const comboMask: number = this.comboMask(event);
+      if (RimeEngine.isReady() && this.safeKey(combo, comboMask)) {
+        hilog.info(DOMAIN, TAG, 'combo consumed by engine sym=%{public}d mask=%{public}d',
+          combo, comboMask);
+        this.syncEditor(true);
+        this.updatePanelVisibility();
+        return true;
+      }
+      // 引擎不认：再跑我们自己的快捷功能。这些组合在官方 key_binder 里没有绑定，
+      // 所以官方 binding 永远优先；Ctrl+Shift+S/F/J/P 也还能用。
+      if (event.ctrlKey && event.shiftKey) {
+        if (combo === 0x66) {
+          hilog.info(DOMAIN, TAG, 'hotkey simplified=%{public}s', String(RimeEngine.toggleSimplified()));
+          return true;
+        }
+        if (combo === 0x6A) {
+          hilog.info(DOMAIN, TAG, 'hotkey full_shape=%{public}s', String(RimeEngine.toggleFullShape()));
+          return true;
+        }
+        if (combo === 0x70) {
+          hilog.info(DOMAIN, TAG, 'hotkey punct=%{public}s', String(RimeEngine.togglePunct()));
+          return true;
+        }
+        if (combo === 0x73) {
+          // Ctrl+Shift+S：在已启用方案间循环（全拼 → 双拼 → 双拼辅助码 → 全拼）
+          this.cycleSchema();
+          return true;
+        }
+      }
+      // 其余 Ctrl/Alt 组合是宿主快捷键（复制、粘贴、切标签、Ctrl+Space…）
       return false;
     }
     // 按住 Shift 打字母：直接上屏大写字母，不进引擎、也不切 ascii 模式。
@@ -423,26 +457,6 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     }
     return '';
   }
-  /**
-   * 数字键是否越过了「面板此刻显示的条数」。返回 >0 表示这个数字键（1–9）应当被吞掉。
-   *
-   * 显示条数 = min(候选数, 候选数设置)，与 Panel.visibleCandidates 同一规则；
-   * 这样「设置 5 条」时数字键 6–9 既选不到隐藏候选，也不会把数字打进输入框。
-   */
-  private blockedByLimit(sym: number): number {
-    if (sym < 0x31 || sym > 0x39) {
-      return 0;
-    }
-    const ctx = RimeEngine.context();
-    if (ctx.candidates.length === 0) {
-      return 0;
-    }
-    const limit: number = Math.max(1, Math.min(RimeEngine.limit(), 9));
-    const shown: number = Math.min(ctx.candidates.length, limit);
-    const idx: number = sym - 0x31;
-    return idx >= shown ? idx + 1 : 0;
-  }
-
   private processSymbol(sym: number): boolean {
     // 隐私模式（密码框）：不经过引擎，按键原样交给应用，既不组字也不学习
     if (this.privateMode) {
@@ -501,13 +515,42 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       hilog.debug(DOMAIN, TAG, 'delete without composition, pass through');
       return false;
     }
-    // 候选数上限：面板只显示 candLimit 条（见 Panel.visibleCandidates），
-    // 但 librime 一页仍是 9 条，数字键能选到屏幕上看不见的第 6–9 个。
-    // 这里把越界的数字键吃掉：既不能选中隐藏候选，也不能把 "7" 打进输入框。
-    const limSym: number = this.blockedByLimit(sym);
-    if (limSym > 0) {
-      hilog.info(DOMAIN, TAG, 'digit %{public}d beyond limit %{public}d, consumed', limSym, RimeEngine.limit());
+    // 翻页：走引擎的候选窗口缓冲，不再把 Prior/Next 直接塞给 processKey。
+    // 引擎一页固定 9 条、显示层按「每页候选数」切窗口，直接翻引擎页会整页跳，
+    // 把窗口里的第二屏漏掉。pageNext/pagePrev 返回 null = 没有更多，
+    // 这时**吞掉按键**（返回 true）：否则 PageUp/PageDown 会跑去滚宿主页面。
+    if (sym === XK_NEXT || sym === XK_PRIOR) {
+      const preedit: string = RimeEngine.context().preedit;
+      if (preedit.length === 0) {
+        // 非组合态：翻页键还给宿主（浏览器/编辑器靠它滚页）
+        this.recentResult.set(sym, false);
+        return false;
+      }
+      const page: CandidatePage | null = sym === XK_NEXT ? RimeEngine.pageNext() : RimeEngine.pagePrev();
+      hilog.info(DOMAIN, TAG, 'page %{public}s moved=%{public}s',
+        sym === XK_NEXT ? 'next' : 'prev', String(page !== null));
       this.recentResult.set(sym, true);
+      // 窗口内滑动这条路径 RimeEngine.pageNext/pagePrev 不 publish（只有引擎翻页才推），
+      // 这里补一次，否则面板还停在旧窗口上，按 PageDown 看着像没反应。
+      RimeEngine.publish();
+      this.syncEditor(true);
+      this.updatePanelVisibility();
+      return true;
+    }
+    // 数字键选词：用引擎的窗口换算（firstIndex + n - 1），不自己算 ——
+    // 翻到第 3 屏后按 1 必须是屏幕第 1 个，不能是候选 1。
+    // 越界（设置 5 条却按 7）返回 false，这里吞掉：既不选中看不见的候选，
+    // 也不把数字打进输入框。
+    if (sym >= 0x31 && sym <= 0x39 && RimeEngine.context().candidates.length > 0) {
+      const digit: number = sym - 0x30;
+      const picked: boolean = RimeEngine.selectFromDigit(digit);
+      hilog.info(DOMAIN, TAG, 'digit %{public}d picked=%{public}s', digit, String(picked));
+      this.recentResult.set(sym, true);
+      this.clearLastCommit();
+      // select() 内部已在选完后 resetView；越界（picked=false）时**不能**reset，
+      // 否则「按 7 无效」会把窗口弹回第一屏。
+      this.syncEditor(picked);
+      this.updatePanelVisibility();
       return true;
     }
     const consumed: boolean = this.safeKey(sym);
@@ -540,6 +583,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
         this.privateMode = sensitive;
         if (sensitive) {
           RimeEngine.clear();
+          RimeEngine.resetView();
           this.hidePanel();
         }
       })
@@ -601,9 +645,9 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     RimeEngine.retry(this.context);
   }
   /** 引擎调用边界：异常时降级为透传，并触发带退避的重建（M4-T4.3） */
-  private safeKey(sym: number): boolean {
+  private safeKey(sym: number, mask: number = 0): boolean {
     try {
-      return RimeEngine.key(sym, 0);
+      return RimeEngine.key(sym, mask);
     } catch (e) {
       hilog.error(DOMAIN, TAG, 'processKey threw, degrade to passthrough: %{public}s', String(e));
       this.degradeCount++;
@@ -614,6 +658,50 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       }
       return false;
     }
+  }
+
+  /**
+   * 带修饰键的组合键 → keysym。
+   *
+   * 不能用 toKeysym()：它的第一优先级是 unicodeChar，而部分客户端把 Ctrl+字母上报成
+   * 控制字符（Ctrl+A → 0x01），拿它当 keysym 会让 `accept: Control+a` 永远匹配不上。
+   * 所以字母一律按物理键位算成小写（key_binder 里写的也是 Control+a 这种小写形式），
+   * 其余可打印字符仍用 unicodeChar（Ctrl+grave → 0x60、Ctrl+[ → 0x5B、
+   * Ctrl+Shift+4 → '$' 正好命中 numbered_mode_switch 的 Control+Shift+dollar 别名）。
+   */
+  private comboKeysym(event: InputKeyEvent): number {
+    const code: number = event.key.code;
+    if (code >= KEYCODE_A && code <= KEYCODE_Z) {
+      return 97 + (code - KEYCODE_A);
+    }
+    if (event.unicodeChar !== undefined && event.unicodeChar >= 0x20 && event.unicodeChar <= 0x7e) {
+      return event.unicodeChar;
+    }
+    return this.keyCodeToSym(code);
+  }
+
+  /**
+   * 修饰位 → librime RimeModifier（key_table.h:14-46）：Shift=1、Control=4、Alt=8。
+   *
+   * TODO(Shift 透传，单独一轮)：这条只服务「Ctrl/Alt 组合」分支。无修饰键路径
+   * （`:414` 之后的 Shift+字母 / `processSymbol` 的 `safeKey(sym)`）仍按 mask=0 送引擎，
+   * 所以官方 `key_bindings.yaml:59/65` 的 `Shift+space`（windows_compatible_mode_switch
+   * 的 toggle full_shape / ascii_mode）目前**不生效** —— 引擎看到的是裸 space。
+   * 要做的话得让 `processSymbol` 也带 mask，但那会改变现有 Shift+符号 的行为，
+   * 需要和「Shift 单击切中英」「Shift+字母直接上屏」一起回归，别顺手改。
+   */
+  private comboMask(event: InputKeyEvent): number {
+    let m: number = 0;
+    if (event.shiftKey) {
+      m = m | 1;
+    }
+    if (event.ctrlKey) {
+      m = m | 4;
+    }
+    if (event.altKey) {
+      m = m | 8;
+    }
+    return m;
   }
 
   /** inputMethodEngine.KeyEvent.keyCode → X11 keysym */
@@ -744,6 +832,9 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     }
     // 记下「刚上屏的这一段」：组合态为空时按一次退格可以整段撤回
     this.rememberCommit(text);
+    // 上屏即组合结束：候选窗口状态（窗口偏移/引擎页）作废，否则下一段组合
+    // 会从上一次的「窗口第 2 屏」开始，出现「刚打完字第一页只有第 6 个候选」
+    RimeEngine.resetView();
     this.enqueueEditorOp(async () => {
       await this.deletePreeditAsync(client);
       // 先用同步接口；Web 类编辑框（浏览器地址栏）上同步接口会“返回成功但不写入”，

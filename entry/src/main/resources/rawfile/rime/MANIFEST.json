@@ -1,7 +1,7 @@
 {
-  "generated": "2026-12-10T04:33:25",
-  "dataVersion": "d2b83d319d94a",
-  "dataHash": "2b83d319d94a6cb2b765cb950afbe22db732d9e28714ba0aac67feb1e60ce407",
+  "generated": "2026-12-10T07:01:44",
+  "dataVersion": "d6ce670100ae8",
+  "dataHash": "6ce670100ae88eed05d136af4b880ad0f4f6d4ebfe97a3aef9f65af0d0153047",
   "rimeVersion": "1.18.0",
   "files": [
     "default.custom.yaml",
@@ -23,6 +23,69 @@
     "stroke.schema.yaml",
     "symbols.yaml"
   ],
+  "opencc": [
+    {
+      "name": "CJK_Compatibility_Ideographs.ocd2",
+      "size": 13843,
+      "sha256": "4b1faa6649012f524068ec18c0fb520ead343c11cbe0a8e4c8853ca61369d666"
+    },
+    {
+      "name": "HKVariants.ocd2",
+      "size": 4957,
+      "sha256": "b4be56685bddda964977bbd271f976df939d1f46a75332b8f9e793d0f06e6c7c"
+    },
+    {
+      "name": "HKVariantsPhrases.ocd2",
+      "size": 10522,
+      "sha256": "80c215b6bef0f324a71340bc21164d063c5540af6f50c07fd1c703af9c1207da"
+    },
+    {
+      "name": "TSCharacters.ocd2",
+      "size": 52410,
+      "sha256": "7a994de7900707925fac9c68728a6bb9cf3059870426f661cf31b601efbf5f2f"
+    },
+    {
+      "name": "TSCharactersExt.ocd2",
+      "size": 14362,
+      "sha256": "e2b0286801dcd1d26119d19ba8b8a35cde021ec173468255d117c4c0951b2906"
+    },
+    {
+      "name": "TSPhrases.ocd2",
+      "size": 13496,
+      "sha256": "2b722237cc00a4ac985790deb6a68c99f34de10e980a0029ac82c72b0f7ae22b"
+    },
+    {
+      "name": "TWVariants.ocd2",
+      "size": 4623,
+      "sha256": "ed89fe928857500a77cbb601be4a1769da34ce863875eaae18d1d50bd036db5e"
+    },
+    {
+      "name": "TWVariantsPhrases.ocd2",
+      "size": 4407,
+      "sha256": "a9c356943779f1d9af8b38751fe9222a02dc211a56c83f83871cfc8558afe178"
+    },
+    {
+      "name": "s2t.json",
+      "size": 797,
+      "sha256": "e62fd46b56bcc691c4e73f69dbb4dc407b3e470d7d78a2733541f6bb74809dfe"
+    },
+    {
+      "name": "t2hk.json",
+      "size": 501,
+      "sha256": "153f44d61297a22ba15ad64be6940c58b00ce9e93775936376c2d7b17c08a90e"
+    },
+    {
+      "name": "t2s.json",
+      "size": 708,
+      "sha256": "38086f7e401bff6f480f499896dcf5edf3dbeff3352c0e673f5e9672a6b2f499"
+    },
+    {
+      "name": "t2tw.json",
+      "size": 499,
+      "sha256": "0af904dd35b0d5a8aee8ea81e294b2e34f1f930c578236bf1be515274eee50dd"
+    }
+  ],
+  "openccSource": "OpenCC 1.4.2 (darts ocd2, OPENCC_ENABLE_DARTS); s2t/t2s 随 librime，t2tw/t2hk 与其 Variants* 词典取自 python-opencc 1.4.2 wheel 的 share/opencc（同源同 build）。opencc 仅包含当前随包方案（luna_pinyin 等）实际引用的转换链：s2t.json 缺 ST* 三份（≈1MB）是因为没有方案引用它，不是缺失",
   "prebuild": [
     {
       "name": "double_pinyin.prism.bin",

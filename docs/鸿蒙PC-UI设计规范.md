@@ -244,7 +244,55 @@ statusBarManager.removeFromStatusBar(context);             // 退出时移除
 
 ---
 
-## 11. 参考来源
+## 11. 与系统设置对齐（实测校准）
+
+拿系统「设置」逐条对比后确认的四条，属于**最容易做反**的地方，直接照抄：
+
+### 11.1 底色与卡片是反的（高频错误）
+
+| 层级 | 正确 token | 说明 |
+| --- | --- | --- |
+| 窗口/页面底色 | `sys.color.comp_background_secondary` | 浅色下是灰（约 `#F1F3F5`），深色下近黑 |
+| 分区卡片 | `sys.color.comp_background_primary` | 浅色下是白，深色下 `#1C1C1E` 一档 |
+| 侧栏选中项 | `comp_background_primary` + 3vp 强调条 | 灰底上白块才跳出来 |
+
+我们第一版把这两个 token 用反（白底灰卡），肉眼第一反应是"这不像系统应用"。**灰底白卡**才是系统设置的样子。
+
+### 11.2 行内 hover 必须内缩，不能铺满卡片
+
+系统的高亮块是"卡片里浮着一条"，四周有留白：
+
+```
+外层 Row: width 100%, height 48, padding { left: 4, right: 4, top: 2, bottom: 2 }
+内层 Row: height 44, borderRadius 8, backgroundColor(interactive_hover)
+          border { width: focused ? 2 : 0, radius: 8 }
+```
+
+铺满卡片的效果是"整块卡片变色"，跟系统差得很明显。
+
+### 11.3 圆角档位（40vp 高的行取 6–8vp）
+
+| 元素 | 值 |
+| --- | --- |
+| 卡片 | 12vp（`corner_radius_level12`） |
+| 行内 hover 块 / 侧栏项（40–44vp 高） | 6–8vp（**不要 12**，会成"药丸"） |
+| chips / 小控件 | 4vp（`corner_radius_level4`） |
+| 弹窗 | 32vp |
+
+### 11.4 字号只有四级，别混用
+
+| 角色 | 字号 token |
+| --- | --- |
+| 页头标题、行标题 | `ohos_id_text_size_body1`（16） |
+| 行右侧值、行内按钮、分区标题 | `ohos_id_text_size_body2`（14） |
+| 说明小字（"zip / yaml / txt" 这类提示） | `ohos_id_text_size_caption`（12） |
+| 侧栏分组标题 | `ohos_id_text_size_caption`（12） |
+
+最常见的错误：**按钮用 caption(12)、值用 body2(14)** → 同一行里两种字号；分区标题用 caption 则显得比正文弱。
+
+---
+
+## 12. 参考来源
 
 - [电脑 · HarmonyOS 设计规范（总入口）](https://developer.huawei.com/consumer/cn/doc/design-guides/2in1-0000001777531700)
 - [设计概述（键鼠优先）](https://developer.huawei.com/consumer/cn/doc/design-guides/concept-0000002353669657)

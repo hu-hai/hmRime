@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 独立设置窗口（普通 UIAbility 窗口，不依附输入框/宿主应用）。
  *
  * 注意：这里刻意不使用「带参数的 @Builder」来渲染可交互控件。
@@ -750,11 +750,11 @@ build() {
         .navDestination(this.pageMap)
         .layoutWeight(1)
         .width('100%')
-        .backgroundColor($r('sys.color.comp_background_primary'))
+        .backgroundColor($r('sys.color.comp_background_secondary'))
       }
       .width('100%')
       .height('100%')
-      .backgroundColor($r('sys.color.comp_background_primary'))
+      .backgroundColor($r('sys.color.comp_background_secondary'))
       .onAreaChange((oldValue: Area, newValue: Area) => {
         const w: number = Number(newValue.width);
         if (w > 0) {
@@ -783,7 +783,7 @@ build() {
     .width('100%')
     .height(52)
     .padding({ left: $r('sys.float.padding_level6'), right: $r('sys.float.padding_level6') })
-    .backgroundColor($r('sys.color.comp_background_primary'))
+    .backgroundColor($r('sys.color.comp_background_secondary'))
   }
 
   /** 侧边导航：240vp，分组标题 + 5 项，选中态左侧 3vp 强调条 */
@@ -814,7 +814,7 @@ build() {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor($r('sys.color.comp_background_primary'))
+    .backgroundColor($r('sys.color.comp_background_secondary'))
   }
 
   @Builder navGroupHeader(text: string) {
@@ -927,7 +927,7 @@ build() {
   /** 分区标题：独立一行，12fp、次要色，左边距 12vp，与卡片间距 8vp */
   @Builder sectionTitle(text: string) {
     Text(text)
-      .fontSize($r('sys.float.ohos_id_text_size_caption'))
+      .fontSize($r('sys.float.ohos_id_text_size_body2'))
       .fontColor($r('sys.color.font_secondary'))
       .width('100%')
       .padding({ left: 12 })
@@ -944,7 +944,7 @@ build() {
 
   /** 卡片外壳：12vp 圆角 + clip（官方控件规范「卡片 12vp」），左右 12vp 与标题对齐 */
   @Styles cardShell() {
-    .backgroundColor($r('sys.color.comp_background_secondary'))
+    .backgroundColor($r('sys.color.comp_background_primary'))
     .borderRadius($r('sys.float.corner_radius_level12'))
     .clip(true)
     .margin({ left: 12, right: 12 })
@@ -1026,7 +1026,7 @@ build() {
     .width('100%')
     .height('100%')
     .padding({ left: 4, right: 4, bottom: 16 })
-    .backgroundColor($r('sys.color.comp_background_primary'))
+    .backgroundColor($r('sys.color.comp_background_secondary'))
     .scrollBar(BarState.Auto)
   }
 
@@ -1105,7 +1105,7 @@ build() {
     .width('100%')
     .height('100%')
     .padding({ left: 4, right: 4, bottom: 16 })
-    .backgroundColor($r('sys.color.comp_background_primary'))
+    .backgroundColor($r('sys.color.comp_background_secondary'))
     .scrollBar(BarState.Auto)
   }
 
@@ -1181,7 +1181,7 @@ build() {
     .width('100%')
     .height('100%')
     .padding({ left: 4, right: 4, bottom: 16 })
-    .backgroundColor($r('sys.color.comp_background_primary'))
+    .backgroundColor($r('sys.color.comp_background_secondary'))
     .scrollBar(BarState.Auto)
   }
 
@@ -1270,7 +1270,7 @@ build() {
     .width('100%')
     .height('100%')
     .padding({ left: 4, right: 4, bottom: 16 })
-    .backgroundColor($r('sys.color.comp_background_primary'))
+    .backgroundColor($r('sys.color.comp_background_secondary'))
     .scrollBar(BarState.Auto)
   }
 
@@ -1319,7 +1319,7 @@ build() {
     .width('100%')
     .height('100%')
     .padding({ left: 4, right: 4, bottom: 16 })
-    .backgroundColor($r('sys.color.comp_background_primary'))
+    .backgroundColor($r('sys.color.comp_background_secondary'))
     .scrollBar(BarState.Auto)
   }
 
@@ -1362,11 +1362,11 @@ build() {
 
         Row({ space: $r('sys.float.padding_level2') }) {
           Button('导入皮肤')
-            .fontSize($r('sys.float.ohos_id_text_size_caption'))
+            .fontSize($r('sys.float.ohos_id_text_size_body2'))
             .height(32)
             .onClick(() => { this.importSkin(); })
           Button('复制为自定义')
-            .fontSize($r('sys.float.ohos_id_text_size_caption'))
+            .fontSize($r('sys.float.ohos_id_text_size_body2'))
             .height(32)
             .backgroundColor($r('sys.color.comp_background_tertiary'))
             .fontColor($r('sys.color.font_primary'))
@@ -1421,7 +1421,7 @@ build() {
               .onChange((v: string) => { this.editHilite = v; })
           }.width('100%')
           Button('保存颜色')
-            .fontSize($r('sys.float.ohos_id_text_size_caption'))
+            .fontSize($r('sys.float.ohos_id_text_size_body2'))
             .height(32)
             .width('100%')
             .onClick(() => { this.saveSkinEdit(); })
@@ -1443,7 +1443,7 @@ build() {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor($r('sys.color.comp_background_primary'))
+    .backgroundColor($r('sys.color.comp_background_secondary'))
     .scrollBar(BarState.Auto)
   }
 
@@ -1454,11 +1454,11 @@ build() {
       Column({ space: $r('sys.float.padding_level2') }) {
         Row({ space: $r('sys.float.padding_level2') }) {
           Button('导出官方文本')
-            .fontSize($r('sys.float.ohos_id_text_size_caption'))
+            .fontSize($r('sys.float.ohos_id_text_size_body2'))
             .height(32)
             .onClick(() => { this.requestUserDict('export'); })
           Button('备份快照')
-            .fontSize($r('sys.float.ohos_id_text_size_caption'))
+            .fontSize($r('sys.float.ohos_id_text_size_body2'))
             .height(32)
             .backgroundColor($r('sys.color.comp_background_tertiary'))
             .fontColor($r('sys.color.font_primary'))
@@ -1471,7 +1471,7 @@ build() {
           .onChange((v: string) => { this.importText = v; })
         Row({ space: $r('sys.float.padding_level2') }) {
           Button('导入（合并）')
-            .fontSize($r('sys.float.ohos_id_text_size_caption'))
+            .fontSize($r('sys.float.ohos_id_text_size_body2'))
             .height(32)
             .onClick(() => { this.requestUserDict('import'); })
           Text(this.userDictHint)
@@ -1493,7 +1493,7 @@ build() {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor($r('sys.color.comp_background_primary'))
+    .backgroundColor($r('sys.color.comp_background_secondary'))
   }
 
   // ================================================================ 子页：自定义短语
@@ -1512,11 +1512,11 @@ build() {
           .onChange((value: string) => { this.phrasesText = value; })
         Row({ space: $r('sys.float.padding_level2') }) {
           Button('保存并重新部署')
-            .fontSize($r('sys.float.ohos_id_text_size_caption'))
+            .fontSize($r('sys.float.ohos_id_text_size_body2'))
             .height(32)
             .onClick(() => { this.savePhrasesNow(); })
           Button('重新载入')
-            .fontSize($r('sys.float.ohos_id_text_size_caption'))
+            .fontSize($r('sys.float.ohos_id_text_size_body2'))
             .height(32)
             .backgroundColor($r('sys.color.comp_background_tertiary'))
             .fontColor($r('sys.color.font_primary'))
@@ -1532,7 +1532,7 @@ build() {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor($r('sys.color.comp_background_primary'))
+    .backgroundColor($r('sys.color.comp_background_secondary'))
   }
 
   // ================================================================ 子页：许可 / 隐私 / 协议
@@ -1547,7 +1547,7 @@ build() {
           .lineHeight(20)
         Row({ space: $r('sys.float.padding_level2') }) {
           Button('重新读取')
-            .fontSize($r('sys.float.ohos_id_text_size_caption'))
+            .fontSize($r('sys.float.ohos_id_text_size_body2'))
             .height(32)
             .backgroundColor($r('sys.color.comp_background_tertiary'))
             .fontColor($r('sys.color.font_primary'))
@@ -1563,11 +1563,11 @@ build() {
           .width('100%')
         Row({ space: $r('sys.float.padding_level2') }) {
           Button('隐私政策')
-            .fontSize($r('sys.float.ohos_id_text_size_caption'))
+            .fontSize($r('sys.float.ohos_id_text_size_body2'))
             .height(32)
             .onClick(() => { this.openUrl(PRIVACY_URL); })
           Button('用户协议')
-            .fontSize($r('sys.float.ohos_id_text_size_caption'))
+            .fontSize($r('sys.float.ohos_id_text_size_body2'))
             .height(32)
             .backgroundColor($r('sys.color.comp_background_tertiary'))
             .fontColor($r('sys.color.font_primary'))
@@ -1580,7 +1580,7 @@ build() {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor($r('sys.color.comp_background_primary'))
+    .backgroundColor($r('sys.color.comp_background_secondary'))
     .scrollBar(BarState.Auto)
   }
 
@@ -1620,7 +1620,7 @@ build() {
           }, (sc: SchemaEntry) => sc.id)
         }
         Button('导入方案')
-          .fontSize($r('sys.float.ohos_id_text_size_caption'))
+          .fontSize($r('sys.float.ohos_id_text_size_body2'))
           .height(32)
           .width('100%')
           .margin({ top: $r('sys.float.padding_level4') })
@@ -1632,7 +1632,7 @@ build() {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor($r('sys.color.comp_background_primary'))
+    .backgroundColor($r('sys.color.comp_background_secondary'))
     .scrollBar(BarState.Auto)
   }
 

@@ -50,8 +50,9 @@ speller:
   alphabet: "abcdefghijklmnopqrstuvwxyz"
   delimiter: " '"
 
-menu:
-  page_size: 9
+# 这里不写 menu/page_size：写死 9 会让「每页候选数」对本方案永久失效
+# （schema 内的 menu 段优先级高于 default.yaml），交给 librime 继承全局值（默认 5，
+# 用户在设置页改成 1–9 后部署即生效）。
 
 translator:
   dictionary: stroke

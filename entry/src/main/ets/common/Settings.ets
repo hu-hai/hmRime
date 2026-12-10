@@ -25,7 +25,7 @@ import { fileIo as fs } from '@kit.CoreFileKit';
 import { commonEventManager } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { DEFAULT_CUSTOM, PatchBlock, atomicWriteText, ensureDir, fileExists, mergeBlocks,
+import { DEFAULT_CUSTOM, ENGINE_PAGE_SIZE, PatchBlock, atomicWriteText, ensureDir, fileExists, mergeBlocks,
   patchUserDefault, readPatchBlocks, rimeFilesRoot, stripComment, unquote, userDefaultCustomPath,
   rimeUserDir, rimeSharedDir, readTextOrEmpty } from './RimeConfigWriter';
 
@@ -40,7 +40,7 @@ const LEGACY_FILE_NAME = 'hmrime.custom.yaml';
 const HEADER_LINES: string[] = [
   '# 鸿蒙 Rime 用户设置（官方 default.custom.yaml：可直接编辑，也可从 Rime 其它平台整份拷过来）',
   '# 改完在设置页点「重新部署」或重开设置窗口生效',
-  '# menu/page_size      每页候选数（3-9，同时决定数字键可选范围）',
+  '# hmrime/candidate_limit 每页候选数（1-9，显示层截断；menu/page_size 由引擎固定为 9）',
   '# style/color_scheme  配色方案 id（内置 light/dark/sepia/ink，或自定义方案 id）',
   '# hmrime/*            本输入法专用项（含 hmrime/ 前缀），librime 不读，只给面板用'
 ];
@@ -110,7 +110,7 @@ export interface RimeSettings {
 }
 
 export const DEFAULT_SETTINGS: RimeSettings = {
-  candidateLimit: 9,
+  candidateLimit: 5,
   fontSize: 17,
   darkMode: DARK_AUTO,
   showComment: false,
@@ -319,8 +319,14 @@ function indentOfLine(line: string): number {
 
 /** 把一个键值写进设置；key 已去掉 `patch/` 前缀（如 `menu/page_size`） */
 function applySettingValue(out: RimeSettings, key: string, value: string): void {
-  if (key === 'menu/page_size') {
-    out.candidateLimit = clampInt(Number(value), 3, 9, DEFAULT_SETTINGS.candidateLimit);
+  if (key === 'hmrime/candidate_limit') {
+    // 显示层上限（真正的用户设置）。1–9，与官方 menu/page_size 的取值范围一致
+    out.candidateLimit = clampInt(Number(value), 1, 9, DEFAULT_SETTINGS.candidateLimit);
+  } else if (key === 'menu/page_size') {
+    // 兼容：老版本把用户候选数写在 menu/page_size 里，现在这个键是「引擎页大小」
+    // （部署期固定 9，见 ENGINE_PAGE_SIZE）。若文件里还没有 hmrime/candidate_limit，
+    // 就把它当成用户的显示上限读进来；两键都在时以后者为准（写文件时也是后者命名的）。
+    out.candidateLimit = clampInt(Number(value), 1, 9, DEFAULT_SETTINGS.candidateLimit);
   } else if (key === 'style/hmrime_font_point') {
     out.fontSize = clampInt(Number(value), 12, 24, DEFAULT_SETTINGS.fontSize);
   } else if (key === 'style/hmrime_dark_mode') {
@@ -504,7 +510,9 @@ export function persistSettings(context: common.Context, next: RimeSettings): bo
 /** 把设置拆成 patch 块（每块 = 一行键 + 它的值，缩进两格） */
 function settingsBlocks(s: RimeSettings): PatchBlock[] {
   return [
-    { key: 'menu/page_size', lines: ['  menu/page_size: ' + s.candidateLimit] } as PatchBlock,
+    // 引擎页大小恒为 9（部署期固定）：用户的每页候选数是显示层的事，单独存一个键
+    { key: 'menu/page_size', lines: ['  menu/page_size: ' + ENGINE_PAGE_SIZE] } as PatchBlock,
+    { key: 'hmrime/candidate_limit', lines: ['  hmrime/candidate_limit: ' + s.candidateLimit] } as PatchBlock,
     { key: 'style/color_scheme', lines: ['  style/color_scheme: ' + s.skin] } as PatchBlock,
     { key: 'style/hmrime_font_point', lines: ['  style/hmrime_font_point: ' + s.fontSize] } as PatchBlock,
     { key: 'style/hmrime_dark_mode', lines: ['  style/hmrime_dark_mode: ' + s.darkMode] } as PatchBlock,
@@ -524,8 +532,13 @@ function settingsBlocks(s: RimeSettings): PatchBlock[] {
 
 /** 两份设置里同一个键的值是否相同（决定要不要写这个键） */
 function sameSetting(key: string, a: RimeSettings, b: RimeSettings): boolean {
-  if (key === 'menu/page_size') {
+  if (key === 'hmrime/candidate_limit') {
     return a.candidateLimit === b.candidateLimit;
+  }
+  if (key === 'menu/page_size') {
+    // 引擎页恒为 ENGINE_PAGE_SIZE：这个键每次保存都重写成 9，否则从别处导入的
+    // `menu/page_size: 7` 会一直留在文件里，下次部署又把引擎页编译回 7。
+    return false;
   }
   if (key === 'style/color_scheme') {
     return a.skin === b.skin;
@@ -574,7 +587,7 @@ function sameSetting(key: string, a: RimeSettings, b: RimeSettings): boolean {
 
 function writeSettings(context: common.Context, next: RimeSettings, broadcast: boolean): boolean {
   const clean: RimeSettings = {
-    candidateLimit: clampInt(next.candidateLimit, 3, 9, DEFAULT_SETTINGS.candidateLimit),
+    candidateLimit: clampInt(next.candidateLimit, 1, 9, DEFAULT_SETTINGS.candidateLimit),
     fontSize: clampInt(next.fontSize, 12, 24, DEFAULT_SETTINGS.fontSize),
     darkMode: normalize(next.darkMode),
     showComment: next.showComment,
@@ -658,11 +671,12 @@ export function resetSettings(context: common.Context): boolean {
 function serializeYaml(s: RimeSettings): string {
   const lines: string[] = [
     '# 鸿蒙 Rime 用户设置（可直接编辑，改完在设置页点「重新部署」或重开设置窗口生效）',
-    '# menu/page_size      每页候选数（3-9，同时决定数字键可选范围）',
+    '# hmrime/candidate_limit 每页候选数（1-9，显示层截断；menu/page_size 由引擎固定为 9）',
     '# style/color_scheme  配色方案 id（内置 light/dark/sepia/ink，或 style.custom.yaml 里的自定义方案）',
     '# style/hmrime_*      本输入法专用项，librime 不读，只给面板用',
     'patch:',
-    '  menu/page_size: ' + s.candidateLimit,
+    '  menu/page_size: ' + ENGINE_PAGE_SIZE,
+    '  hmrime/candidate_limit: ' + s.candidateLimit,
     '  style/color_scheme: ' + s.skin,
     '  style/hmrime_font_point: ' + s.fontSize,
     '  style/hmrime_dark_mode: ' + s.darkMode,

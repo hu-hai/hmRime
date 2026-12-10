@@ -27,6 +27,16 @@ const TAG = 'HmRime/ConfigWriter';
 /** 官方补丁文件名：librime 只认 `<被加载配置名>.custom.yaml` 这种命名 */
 export const DEFAULT_CUSTOM = 'default.custom.yaml';
 
+/**
+ * 引擎页大小（部署期固定值）：librime 的 menu/page_size 只决定「引擎一页给几个候选」，
+ * 而且改它必须重新部署。用户要的「每页候选数」是显示层的事，所以引擎侧永远按 9 部署
+ * （= 官方 luna_pinyin 的默认值，也是 librime 菜单的上限），显示层再按用户的
+ * candidateLimit 截断、用缓冲翻页（见 RimeEngine 的候选缓冲）。
+ * 固定 9 的好处：用户改候选数不再触发 1~3s 的配置重部署，也不需要和存量部署对账。
+ * 这里是叶子模块的常量，Settings/RimeEngine 共用，避免循环依赖。
+ */
+export const ENGINE_PAGE_SIZE = 9;
+
 /** 沙箱统一完成标记：放在共享根目录下，存在即不再迁移 */
 const UNIFIED_MARK = '.sandbox-unified';
 /** 每个进程只解析并迁移一次（getApplicationContext + 目录遍历都不便宜） */
