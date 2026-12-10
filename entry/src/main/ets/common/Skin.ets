@@ -867,8 +867,59 @@ export function loadCustomSkins(context: common.Context): number {
       hilog.warn(DOMAIN, TAG, 'seed read failed: %{public}s', (e as BusinessError).message);
     }
   }
+  // 很多用户把配色直接写在 rime-user/default.custom.yaml 里（官方补丁文件同样可以带
+  // preset_color_schemes/*），只认 weasel/squirrel 会表现为「导入了配色却没生效」。
+  // 它不参与 foundAny 判断：default.custom.yaml 本来就是我们自己的设置文件，永远存在。
+  const userDefault: string = `${context.filesDir}/rime-user/default.custom.yaml`;
+  let declaredDefault: string = '';
+  try {
+    if (fs.accessSync(userDefault)) {
+      const flat: Map<string, string> = flattenYaml(fs.readTextSync(userDefault));
+      const d: string = rawString(flat.get('style/color_scheme'));
+      if (d.length > 0) {
+        declaredDefault = d;
+      }
+      // 只在这个文件真的写了 preset_color_schemes/* 时才聚合：否则 schemesFromFlat 的
+      // 「单方案文件」兜底会把 default.custom.yaml 里零散的顶层标量误认成一个方案。
+      let hasPresets: boolean = false;
+      flat.forEach((v: string, k: string) => {
+        if (k.indexOf('preset_color_schemes/') === 0) {
+          hasPresets = true;
+        }
+      });
+      if (hasPresets) {
+        const fromDefault: Skin[] = schemesFromFlat(flat, true, true);
+        for (const s of fromDefault) {
+          collected.push(s);
+        }
+        hilog.info(DOMAIN, TAG, 'default.custom.yaml schemes=%{public}d', fromDefault.length);
+      }
+    }
+  } catch (e) {
+    hilog.warn(DOMAIN, TAG, 'read default.custom.yaml failed: %{public}s', (e as BusinessError).message);
+  }
+
   customSkins = collected;
-  // 只有在「我们还没记录过选择」时才采纳文件里的 style/color_scheme，
+  // 内置 / 随包 / 本次收集到的方案里能不能解析出这个 id
+  const known: (id: string) => boolean = (id: string): boolean => {
+    for (const s of collected) {
+      if (s.id === id) {
+        return true;
+      }
+    }
+    for (const s of BUILTIN) {
+      if (s.id === id) {
+        return true;
+      }
+    }
+    for (const s of bundledSkins) {
+      if (s.id === id) {
+        return true;
+      }
+    }
+    return false;
+  };
+  // 只有在「我们还没记录过选择」时才采纳 weasel/squirrel 文件里的 style/color_scheme，
   // 不覆盖用户在本设置页选过的皮肤（选择记在 skin.txt）。
   if (declared.length > 0 && !hasSavedChoice(context)) {
     for (const s of collected) {
@@ -878,6 +929,13 @@ export function loadCustomSkins(context: common.Context): number {
         break;
       }
     }
+  }
+  // default.custom.yaml 的 style/color_scheme 是设置页自己写的那份（改皮肤就会更新它），
+  // 它指向的方案只要存在就用：用户从别处导入一整套配色 + 改成 apathy_demo 时，
+  // 面板不需要重新选皮肤就能生效。指向不存在的 id 时保持原选择，不把界面切成「素白」。
+  if (declaredDefault.length > 0 && known(declaredDefault)) {
+    saveSkinId(context, declaredDefault);
+    hilog.info(DOMAIN, TAG, 'adopt style/color_scheme=%{public}s from default.custom.yaml', declaredDefault);
   }
   hilog.info(DOMAIN, TAG, 'custom skins loaded=%{public}d', customSkins.length);
   return customSkins.length;

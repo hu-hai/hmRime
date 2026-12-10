@@ -138,6 +138,8 @@ let cache: RimeSettings = {
   deploySeq: DEFAULT_SETTINGS.deploySeq
 };
 let version: number = 0;
+/** 最近一次 parse 里出现过的叶子键（写回时区分「文件里没有」与「值相同」） */
+let seenKeys: string[] = [];
 /** 上次读到的文件戳（mtime*1e3 + size），用来判断要不要重新解析 */
 let stamp: number = -1;
 let lastText: string = '';
@@ -266,28 +268,77 @@ function fileStamp(path: string): number {
   }
 }
 
+/** 一行开头的缩进宽度（tab 记 2；嵌套解析用） */
+function indentOfLine(line: string): number {
+  let n: number = 0;
+  while (n < line.length && (line.charAt(n) === ' ' || line.charAt(n) === '\t')) {
+    n += line.charAt(n) === '\t' ? 2 : 1;
+  }
+  return n;
+}
+
+/** 把一个键值写进设置；key 已去掉 `patch/` 前缀（如 `menu/page_size`） */
+function applySettingValue(out: RimeSettings, key: string, value: string): void {
+  if (key === 'menu/page_size') {
+    out.candidateLimit = clampInt(Number(value), 3, 9, DEFAULT_SETTINGS.candidateLimit);
+  } else if (key === 'style/hmrime_font_point') {
+    out.fontSize = clampInt(Number(value), 12, 24, DEFAULT_SETTINGS.fontSize);
+  } else if (key === 'style/hmrime_dark_mode') {
+    out.darkMode = normalize(value);
+  } else if (key === 'style/hmrime_layout') {
+    out.layout = value === LAYOUT_VERTICAL ? LAYOUT_VERTICAL : LAYOUT_HORIZONTAL;
+  } else if (key === 'style/color_scheme') {
+    if (value.length > 0) {
+      out.skin = value;
+    }
+  } else if (key === 'hmrime/simplified') {
+    out.simplified = value === 'true';
+  } else if (key === 'hmrime/punct') {
+    out.punct = value === 'true';
+  } else if (key === 'hmrime/ascii') {
+    out.ascii = value === 'true';
+  } else if (key === 'hmrime/comment') {
+    out.showComment = value === 'true';
+  } else if (key === 'hmrime/learn') {
+    out.learn = value === 'true';
+  } else if (key === 'hmrime/fuzzy') {
+    out.fuzzy = value === 'true';
+  } else if (key === 'hmrime/schema') {
+    if (value.length > 0) {
+      out.schema = value;
+    }
+  } else if (key === 'hmrime/deploy_seq') {
+    out.deploySeq = Number(value) || 0;
+  } else if (key === 'hmrime/reset_seq') {
+    out.resetSeq = Number(value) || 0;
+  } else if (key === 'hmrime/clear_seq') {
+    out.clearSeq = Number(value) || 0;
+  }
+}
+
 /**
  * 解析 `rime-user/default.custom.yaml`（官方补丁文件）里我们关心的键。
  *
- * 格式固定成 rime 的 patch 风格（扁平键 + 缩进两级），只支持本项目用到的子集，
- * 目的是让「设置窗口」和「配置文件」是同一份真相：用户手改这个文件，
- * 下次打开设置窗口 / 下次重新部署都按文件走。
+ * 格式固定成 rime 的 patch 风格，只支持本项目用到的子集，目的是让「设置窗口」和
+ * 「配置文件」是同一份真相：用户手改这个文件，下次打开设置窗口 / 下次重新部署都按文件走。
  *
- * 例：
+ * 两种常见写法都要认（用户从其它平台拷来的文件两种都有）：
+ *
+ *   # 扁平写法（本应用自己写出来的）
  *   patch:
  *     menu/page_size: 7
- *     style/hmrime_font_point: 17
- *     style/hmrime_dark_mode: auto
  *     style/hmrime_layout: vertical
- *     style/color_scheme: mochi
- *     hmrime/simplified: true
- *     hmrime/punct: true
- *     hmrime/ascii: false
- *     hmrime/fuzzy: false
- *     hmrime/schema: luna_pinyin
- *     hmrime/deploy_seq: 0
+ *
+ *   # 嵌套写法（Rime 官方示例/手动编辑常见）
+ *   patch:
+ *     menu:
+ *       page_size: 7
+ *     style:
+ *       hmrime_layout: vertical
  */
 function parse(text: string): RimeSettings {
+  // 本次解析到过哪些「叶子键」（patch/ 前缀已剥掉），写回时用来判断哪些键文件里根本没有
+  seenKeys = [];
   const out: RimeSettings = {
     candidateLimit: DEFAULT_SETTINGS.candidateLimit,
     fontSize: DEFAULT_SETTINGS.fontSize,
@@ -303,57 +354,44 @@ function parse(text: string): RimeSettings {
     layout: DEFAULT_SETTINGS.layout
   };
   const lines: string[] = text.split('\n');
+  const stack: string[] = [];
+  const indents: number[] = [];
   for (const raw of lines) {
-    // 只有「两空格缩进」的 patch 子项才是键：先剥注释、再剥引号，
-    // 这样 wiki 风格的 `"menu/page_size": 9  # 每页候选数` 也能读对。
-    if (raw.length === 0 || raw.charAt(0) === ' ' || raw.charAt(0) === '\t' || raw.charAt(0) === '-') {
-      const bare: string = stripComment(raw).replace('\r', '');
-      const t: string = bare.trim();
-      if (t.length === 0 || t.startsWith('-')) {
-        continue;
-      }
-      const colon: number = t.indexOf(':');
-      if (colon < 0) {
-        continue;
-      }
-      const key: string = unquote(t.substring(0, colon));
-      const value: string = unquote(t.substring(colon + 1));
-      if (key === 'menu/page_size') {
-        out.candidateLimit = clampInt(Number(value), 3, 9, DEFAULT_SETTINGS.candidateLimit);
-      } else if (key === 'style/hmrime_font_point') {
-        out.fontSize = clampInt(Number(value), 12, 24, DEFAULT_SETTINGS.fontSize);
-      } else if (key === 'style/hmrime_dark_mode') {
-        out.darkMode = normalize(value);
-      } else if (key === 'style/hmrime_layout') {
-        out.layout = value === LAYOUT_VERTICAL ? LAYOUT_VERTICAL : LAYOUT_HORIZONTAL;
-      } else if (key === 'style/color_scheme') {
-        if (value.length > 0) {
-          out.skin = value;
-        }
-      } else if (key === 'hmrime/simplified') {
-        out.simplified = value === 'true';
-      } else if (key === 'hmrime/punct') {
-        out.punct = value === 'true';
-      } else if (key === 'hmrime/ascii') {
-        out.ascii = value === 'true';
-      } else if (key === 'hmrime/comment') {
-        out.showComment = value === 'true';
-      } else if (key === 'hmrime/learn') {
-        out.learn = value === 'true';
-      } else if (key === 'hmrime/fuzzy') {
-        out.fuzzy = value === 'true';
-      } else if (key === 'hmrime/schema') {
-        if (value.length > 0) {
-          out.schema = value;
-        }
-      } else if (key === 'hmrime/deploy_seq') {
-        out.deploySeq = Number(value) || 0;
-      } else if (key === 'hmrime/reset_seq') {
-        out.resetSeq = Number(value) || 0;
-      } else if (key === 'hmrime/clear_seq') {
-        out.clearSeq = Number(value) || 0;
-      }
+    // 先剥注释、再剥引号，这样 wiki 风格的 `"menu/page_size": 9  # 每页候选数` 也能读对
+    const line: string = stripComment(raw.replace(/\r$/, ''));
+    const t: string = line.trim();
+    if (t.length === 0 || t.startsWith('#')) {
+      continue;
     }
+    // 列表项（`- {schema: x}`）不是键：schema_list 这类我们也不关心，直接跳过
+    if (t.charAt(0) === '-') {
+      continue;
+    }
+    const ind: number = indentOfLine(line);
+    // 回到同级或更浅：把更深的容器键弹出
+    while (indents.length > 0 && ind <= indents[indents.length - 1]) {
+      indents.pop();
+      stack.pop();
+    }
+    const colon: number = t.indexOf(':');
+    if (colon <= 0) {
+      continue;
+    }
+    const key: string = unquote(t.substring(0, colon));
+    const value: string = unquote(t.substring(colon + 1));
+    if (value.length === 0) {
+      // 容器键（patch: / menu: / style:）：压栈，子键拼成 menu/page_size
+      stack.push(key);
+      indents.push(ind);
+      continue;
+    }
+    let path: string = stack.length > 0 ? `${stack.join('/')}/${key}` : key;
+    // patch: 是透明层：patch/menu/page_size → menu/page_size
+    if (path.startsWith('patch/')) {
+      path = path.substring(6);
+    }
+    seenKeys.push(path);
+    applySettingValue(out, path, value);
   }
   return out;
 }
@@ -437,6 +475,56 @@ function settingsBlocks(s: RimeSettings): PatchBlock[] {
   ];
 }
 
+/** 两份设置里同一个键的值是否相同（决定要不要写这个键） */
+function sameSetting(key: string, a: RimeSettings, b: RimeSettings): boolean {
+  if (key === 'menu/page_size') {
+    return a.candidateLimit === b.candidateLimit;
+  }
+  if (key === 'style/color_scheme') {
+    return a.skin === b.skin;
+  }
+  if (key === 'style/hmrime_font_point') {
+    return a.fontSize === b.fontSize;
+  }
+  if (key === 'style/hmrime_dark_mode') {
+    return a.darkMode === b.darkMode;
+  }
+  if (key === 'style/hmrime_layout') {
+    return a.layout === b.layout;
+  }
+  if (key === 'hmrime/simplified') {
+    return a.simplified === b.simplified;
+  }
+  if (key === 'hmrime/punct') {
+    return a.punct === b.punct;
+  }
+  if (key === 'hmrime/ascii') {
+    return a.ascii === b.ascii;
+  }
+  if (key === 'hmrime/comment') {
+    return a.showComment === b.showComment;
+  }
+  if (key === 'hmrime/learn') {
+    return a.learn === b.learn;
+  }
+  if (key === 'hmrime/fuzzy') {
+    return (a.fuzzy === true) === (b.fuzzy === true);
+  }
+  if (key === 'hmrime/schema') {
+    return a.schema === b.schema;
+  }
+  if (key === 'hmrime/deploy_seq') {
+    return (a.deploySeq ?? 0) === (b.deploySeq ?? 0);
+  }
+  if (key === 'hmrime/reset_seq') {
+    return (a.resetSeq ?? 0) === (b.resetSeq ?? 0);
+  }
+  if (key === 'hmrime/clear_seq') {
+    return (a.clearSeq ?? 0) === (b.clearSeq ?? 0);
+  }
+  return true;
+}
+
 function writeSettings(context: common.Context, next: RimeSettings, broadcast: boolean): boolean {
   const clean: RimeSettings = {
     candidateLimit: clampInt(next.candidateLimit, 3, 9, DEFAULT_SETTINGS.candidateLimit),
@@ -456,12 +544,37 @@ function writeSettings(context: common.Context, next: RimeSettings, broadcast: b
     resetSeq: next.resetSeq ?? 0,
     clearSeq: next.clearSeq ?? 0
   };
+  // 基线 = 本进程上一次读到/写下的值。只写「本次真的变了」的键，不能整段重写：
+  // 真机 bug——用户导入 `menu/page_size: 5` 后，设置页 state 可能还是 9（比如旧版本
+  // parse 读不出嵌套写法），点一下字号就把 5 覆盖回 9。以文件现值为基准后，
+  // 没改过的键永远保留文件里的值，页面只负责它真正动过的那一个。
+  const base: RimeSettings = cache;
   cache = clean;
   version++;
   const path: string = userDefaultCustomPath(context);
-  // 合并式原子写：只替换我们的键，用户自己写的注释/其它补丁原样保留；
-  // 文件不存在时补注释头。
-  const ok: boolean = patchUserDefault(context, settingsBlocks(clean), HEADER_LINES);
+  const exists: boolean = fileExists(path);
+  const all: PatchBlock[] = settingsBlocks(clean);
+  // 文件里压根没有的键要补上：导入的 default.custom.yaml 可能只带 menu/page_size，
+  // 而 hmrime/* 默认值（简繁、标点…）只存在于文件里，缺了就会变成「界面显示简体、
+  // 输出繁体」。只补缺键，不动文件里已有的值。
+  let present: string[] = [];
+  if (exists) {
+    try {
+      parse(fs.readTextSync(path));
+      present = seenKeys;
+    } catch (e) {
+      present = [];
+    }
+  }
+  // 文件不存在时全量写（首启就要有全部键，否则面板/librime 各用各的默认值）；
+  // 文件存在时只写变化的键 + 文件里缺的键，其余键（含用户自己写的页面之外的补丁）原样保留。
+  const items: PatchBlock[] = exists
+    ? all.filter((b: PatchBlock) => present.indexOf(b.key) < 0 || !sameSetting(b.key, clean, base))
+    : all;
+  let ok: boolean = true;
+  if (!exists || items.length > 0) {
+    ok = patchUserDefault(context, items, HEADER_LINES);
+  }
   if (!ok) {
     hilog.error(DOMAIN, TAG, 'save failed: %{public}s', path);
     return false;

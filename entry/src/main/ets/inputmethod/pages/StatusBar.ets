@@ -7,10 +7,16 @@
  * 2026-12-10：符号入口从候选第一行挪到这里（候选行横向空间紧张，且符号属于低频功能）。
  * 点 Ω 后状态窗自己变宽变高、就地展开为符号面板；尺寸经 RimeEngine.requestStatusSize
  * 报给扩展进程 resize（窗口单位是 px，页面是 vp，换算在扩展侧做）。
+ *
+ * 2026-12-10（二）：收起态改成「槽位」结构：内置 toggle/symbol/settings 三个槽位，
+ * 扩展侧可用模块级 setExtraItems([{id,kind:'custom',text,onClick}]) 追加任意入口；
+ * 窗口宽度 = Σ槽位宽 + 间距 + 2×SIDE_PAD，并与 onAreaChange 实测内容宽取大者，
+ * 屏幕放不下时夹到「屏宽-48vp」。加新入口不需要改布局代码。
  */
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
+import { display } from '@kit.ArkUI';
 import {
   RimeEngine, panelStorage, commitTextDirect, KEY_ASCII
 } from '../../common/RimeEngine';
@@ -20,11 +26,94 @@ import { colorsOf, loadCustomSkins, loadSkinId, SkinColors } from '../../common/
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/StatusBar';
 
-/** 收起/展开后的窗口尺寸（vp） */
-const COLLAPSED_W = 84;
+/** 收起/展开后的窗口尺寸（vp）；收起态宽度由槽位内容动态计算（见 computeStatusWidth） */
+const MIN_COLLAPSED_W = 92;
 const COLLAPSED_H = 30;
 const EXPANDED_W = 360;
 const EXPANDED_H = 300;
+
+/** 槽位布局常量（vp） */
+const SLOT_GAP = 6;
+/** 内容左右各留的空白：窗口宽 = 内容宽 + 2×SIDE_PAD */
+const SIDE_PAD = 16;
+/** 单个槽位的默认宽（vp）：中/英、Ω、⚙ 这类固定小按钮 */
+const W_TOGGLE = 30;
+const W_ICON = 26;
+/** 自定义槽位：标签按字号估算，再留 16vp 内边距 */
+const CUSTOM_CHAR_W = 13;
+const CUSTOM_PAD = 16;
+
+/**
+ * 状态窗槽位：以后要往状态窗加「快捷设置 / 功能入口」，只需要
+ *   push 一个 StatusItem（kind='custom'）到 setExtraItems 的数组里，
+ * 宽度会自动重算，不需要改布局代码。
+ */
+export interface StatusItem {
+  /** 唯一 id（ForEach 的 key） */
+  id: string;
+  /** toggle=中/英符号按钮 symbol=符号面板 settings=设置 custom=自定义入口 */
+  kind: string;
+  /** 显示文字（toggle 为「中」/「英」，custom 为入口名） */
+  text: string;
+  /** custom 槽位点击回调（toggle/symbol/settings 由内置逻辑处理，可省略） */
+  onClick?: () => void;
+}
+
+/** 内部槽位：StatusItem + 计算出的宽度 */
+interface SlotSpec {
+  item: StatusItem;
+  w: number;
+}
+
+let extraItems: StatusItem[] = [];
+
+/**
+ * 扩展点：向状态窗追加自定义入口（模块级，和 panelStorage 同风格）。
+ * 传入会整体替换之前的附加项；传空数组即清空。
+ */
+export function setExtraItems(items: StatusItem[]): void {
+  extraItems = Array.isArray(items) ? items.slice(0) : [];
+  hilog.info(DOMAIN, TAG, 'extra status items=%{public}d', extraItems.length);
+}
+
+export function getExtraItems(): StatusItem[] {
+  return extraItems;
+}
+
+/** 单个槽位的宽度（纯函数，便于自测：不同字号/文字长度下不裁字） */
+export function slotWidthOf(item: StatusItem, fontScale: number = 1): number {
+  if (item.kind === 'custom') {
+    const n: number = item.text.length;
+    return Math.max(W_ICON, Math.round((n * CUSTOM_CHAR_W + CUSTOM_PAD) * fontScale));
+  }
+  if (item.kind === 'toggle') {
+    return W_TOGGLE;
+  }
+  return W_ICON;
+}
+
+/**
+ * 状态窗宽度（vp）：Σ槽位宽 + 间距 + 2×SIDE_PAD，夹在 [MIN_COLLAPSED_W, maxVp]。
+ * @param items 槽位（内置 + 附加）
+ * @param maxVp 屏幕可用宽度上限（留边），<=0 表示不设上限
+ */
+export function computeStatusWidth(items: StatusItem[], maxVp: number = 0, fontScale: number = 1): number {
+  if (items.length === 0) {
+    return MIN_COLLAPSED_W;
+  }
+  let sum: number = 0;
+  for (const it of items) {
+    sum += slotWidthOf(it, fontScale);
+  }
+  let w: number = sum + SLOT_GAP * (items.length - 1) + SIDE_PAD * 2;
+  if (w < MIN_COLLAPSED_W) {
+    w = MIN_COLLAPSED_W;
+  }
+  if (maxVp > 0 && w > maxVp) {
+    w = maxVp;
+  }
+  return Math.round(w);
+}
 
 /** 符号面板：每页 40 个（8 列 × 5 行），比候选窗里的 30 个更能一屏看全 */
 const SYM_PAGE = 40;
@@ -54,13 +143,32 @@ struct StatusBarPanel {
   @State fontSize: number = 17;
   @State dark: boolean = false;
   @State tabHint: boolean = false;
+  /** 扩展侧塞进来的入口数量（变化时触发重新计算宽度/重绘槽位） */
+  @State extraCount: number = 0;
+  /** 内容实测宽（vp），onAreaChange 回来后校准窗口宽 */
+  @State measuredW: number = 0;
+  /** 已请求的宽度，避免同一宽度反复 resize */
+  private reqW: number = 0;
   private timer: number = -1;
 
   aboutToAppear(): void {
     this.loadStyle();
     this.loadSymbols(false);
+    this.extraCount = getExtraItems().length;
     this.pull();
     this.timer = setInterval(() => this.pull(), 120);
+    // setUiContent 期间扩展还没注册 resize 回调（createStatusBarOnce 里在它之后注册），
+    // 立即发请求会被丢掉；等 250ms 再报宽度，1.6s 再做一次带 +4 的兜底（绕过 4vp 去重）。
+    setTimeout(() => {
+      if (!this.expanded) {
+        this.applyWidth();
+      }
+    }, 250);
+    setTimeout(() => {
+      if (!this.expanded) {
+        this.applyWidth(true);
+      }
+    }, 1600);
     hilog.info(DOMAIN, TAG, 'status bar page aboutToAppear');
   }
 
@@ -71,7 +179,8 @@ struct StatusBarPanel {
     }
     if (this.expanded) {
       this.expanded = false;
-      RimeEngine.requestStatusSize(COLLAPSED_W, COLLAPSED_H);
+      this.reqW = 0;
+      this.applyWidth();
     }
   }
 
@@ -99,10 +208,82 @@ struct StatusBarPanel {
     return colorsOf(this.skinId, this.dark);
   }
 
+  /** 内置槽位：中/英、符号、设置（扩展侧入口通过 setExtraItems 追加在后面） */
+  private builtinItems(): StatusItem[] {
+    const out: StatusItem[] = [];
+    out.push({ id: 'toggle', kind: 'toggle', text: this.ascii ? '英' : '中' });
+    out.push({ id: 'symbol', kind: 'symbol', text: 'Ω' });
+    out.push({ id: 'settings', kind: 'settings', text: '⚙' });
+    return out;
+  }
+
+  private slotList(): SlotSpec[] {
+    const items: StatusItem[] = this.builtinItems();
+    for (const it of getExtraItems()) {
+      if (it !== undefined && it.id !== undefined && it.id.length > 0) {
+        items.push(it);
+      }
+    }
+    const slots: SlotSpec[] = [];
+    for (const it of items) {
+      const s: SlotSpec = { item: it, w: slotWidthOf(it) };
+      slots.push(s);
+    }
+    return slots;
+  }
+
+  private maxWindowVp(): number {
+    try {
+      const d = display.getDefaultDisplaySync();
+      const density: number = d.densityPixels > 0 ? d.densityPixels : 1;
+      return Math.max(MIN_COLLAPSED_W, Math.round(d.width / density) - 48);
+    } catch (e) {
+      return 0;
+    }
+  }
+
+  /**
+ * 宽度 = Σ槽位 + 间距 + 2×SIDE_PAD，再与 onAreaChange 实测宽取大者。
+ * @param retry true = 兜底重报，宽度 +4vp 让扩展侧的 4vp 去重放行
+ */
+  private applyWidth(retry: boolean = false): void {
+    const items: StatusItem[] = [];
+    for (const s of this.slotList()) {
+      items.push(s.item);
+    }
+    const maxVp: number = this.maxWindowVp();
+    let w: number = computeStatusWidth(items, maxVp);
+    if (this.measuredW > 0) {
+      const measured: number = Math.round(this.measuredW + SIDE_PAD * 2);
+      if (measured > w) {
+        w = maxVp > 0 ? Math.min(measured, maxVp) : measured;
+      }
+    }
+    if (retry) {
+      w += 4;
+    }
+    if (retry || Math.abs(w - this.reqW) >= 2) {
+      this.reqW = w;
+      RimeEngine.requestStatusSize(w, COLLAPSED_H);
+      hilog.info(DOMAIN, TAG, 'status width=%{public}d vp slots=%{public}d measured=%{public}d retry=%{public}s',
+        w, items.length, this.measuredW, String(retry));
+    }
+  }
+
   private pull(): void {
     const a: boolean = panelStorage.get<boolean>(KEY_ASCII) ?? false;
+    let changed: boolean = false;
     if (a !== this.ascii) {
       this.ascii = a;
+      changed = true;
+    }
+    const n: number = getExtraItems().length;
+    if (n !== this.extraCount) {
+      this.extraCount = n;
+      changed = true;
+    }
+    if (changed) {
+      this.applyWidth();
     }
   }
 
@@ -131,13 +312,15 @@ struct StatusBarPanel {
     this.tab = 0;
     this.page = 0;
     this.tabHint = this.cats.length > TAB_HINT_FROM;
+    this.reqW = EXPANDED_W;
     RimeEngine.requestStatusSize(EXPANDED_W, EXPANDED_H);
     hilog.info(DOMAIN, TAG, 'symbols open cats=%{public}d', this.cats.length);
   }
 
   private closeSymbols(): void {
     this.expanded = false;
-    RimeEngine.requestStatusSize(COLLAPSED_W, COLLAPSED_H);
+    this.reqW = 0;
+    this.applyWidth();
     hilog.info(DOMAIN, TAG, 'symbols close');
   }
 
@@ -185,59 +368,99 @@ struct StatusBarPanel {
     }
   }
 
+  /** 单个槽位的渲染：新增入口只需要 push 一个 kind='custom' 的 StatusItem */
   @Builder
-  collapsedBar() {
-    Row({ space: 6 }) {
+  slotView(slot: SlotSpec) {
+    if (slot.item.kind === 'toggle') {
       // 中/英 状态：候选窗里不显示，只在这里显示；点击也可切换（轻按 Shift 同样有效）
       Text(this.ascii ? '英' : '中')
         .fontSize(11)
         .fontColor(Color.White)
         .backgroundColor(this.ascii ? '#9AA0A6' : '#1A73E8')
         .borderRadius(4)
-        .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+        .width(W_TOGGLE)
+        .height(20)
+        .textAlign(TextAlign.Center)
         .onClick(() => {
           hilog.info(DOMAIN, TAG, 'status bar toggle ascii');
           RimeEngine.toggleAscii();
           this.pull();
         })
-
+    } else if (slot.item.kind === 'symbol') {
       // 符号面板入口：就地展开这个状态窗（比候选行里的小 Ω 好点中）
       Text('Ω')
         .fontSize(13)
         .fontColor(this.colors().accent)
         .backgroundColor(this.dark ? '#3C4043' : '#FFFFFF')
         .borderRadius(4)
-        .width(24)
+        .width(W_ICON)
         .height(20)
         .textAlign(TextAlign.Center)
         .onClick(() => this.openSymbols())
-
+    } else if (slot.item.kind === 'settings') {
       // 设置入口：拉起独立的设置窗口（普通 UIAbility 窗口，不依附输入框）
       Text('⚙')
         .fontSize(13)
         .fontColor(this.colors().accent)
         .backgroundColor(this.dark ? '#3C4043' : '#FFFFFF')
         .borderRadius(4)
-        .width(24)
+        .width(W_ICON)
         .height(20)
         .textAlign(TextAlign.Center)
+        .onClick(() => this.openSettings())
+    } else {
+      // 扩展侧塞进来的自定义入口
+      Text(slot.item.text)
+        .fontSize(12)
+        .fontColor(this.colors().text)
+        .backgroundColor(this.dark ? '#3C4043' : '#FFFFFF')
+        .borderRadius(4)
+        .height(20)
+        .padding({ left: 6, right: 6 })
+        .textAlign(TextAlign.Center)
         .onClick(() => {
-          hilog.info(DOMAIN, TAG, 'status bar settings clicked');
-          try {
-            (getContext(this) as common.UIExtensionContext).startAbility({
-              bundleName: 'org.hmrime.ime',
-              abilityName: 'EntryAbility',
-            }, (err) => {
-              hilog.info(DOMAIN, TAG, 'open settings cb: %{public}s', String(err));
-            });
-          } catch (e) {
-            hilog.error(DOMAIN, TAG, 'open settings failed: %{public}s', JSON.stringify(e));
+          const cb = slot.item.onClick;
+          if (cb !== undefined) {
+            cb();
           }
         })
     }
+  }
+
+  private openSettings(): void {
+    hilog.info(DOMAIN, TAG, 'status bar settings clicked');
+    try {
+      (getContext(this) as common.UIExtensionContext).startAbility({
+        bundleName: 'org.hmrime.ime',
+        abilityName: 'EntryAbility',
+      }, (err) => {
+        hilog.info(DOMAIN, TAG, 'open settings cb: %{public}s', String(err));
+      });
+    } catch (e) {
+      hilog.error(DOMAIN, TAG, 'open settings failed: %{public}s', JSON.stringify(e));
+    }
+  }
+
+  @Builder
+  collapsedBar() {
+    Row() {
+      // 内容行不设宽度：由槽位撑开，onAreaChange 取到的就是真实内容宽
+      Row({ space: SLOT_GAP }) {
+        ForEach(this.slotList(), (slot: SlotSpec) => {
+          this.slotView(slot)
+        }, (slot: SlotSpec) => slot.item.id)
+      }
+      .onAreaChange((oldValue: Area, newValue: Area) => {
+        const w: number = Number(newValue.width);
+        if (!Number.isNaN(w) && w > 0 && Math.abs(w - this.measuredW) > 1) {
+          this.measuredW = w;
+          this.applyWidth();
+        }
+      })
+    }
     .width('100%')
     .height('100%')
-    .padding({ left: 6, right: 6 })
+    .padding({ left: SIDE_PAD, right: SIDE_PAD })
     .justifyContent(FlexAlign.Center)
     .alignItems(VerticalAlign.Center)
     .backgroundColor(this.dark ? '#E61E1E1E' : '#F7FFFFFF')
