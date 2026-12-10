@@ -573,6 +573,9 @@ function mergeIntoDefault(context: common.Context, text: string, name: string): 
   // 合并只写了导入文件里有的键；hmrime/* 这些「只对存在」的键由设置写入器补齐，
   // 否则会出现「界面显示简体、输出繁体」（文件里没有 hmrime/simplified，shared 版被遮蔽）。
   const first: RimeSettings = loadSettings(context, true);
+  // 合并进来的 menu/page_size、schema_list 只有经过一次部署才进 librime 的 build，
+  // 不 bump deploy_seq 就会出现「文件里是 5、候选还是 9」——真机就是这么卡住的。
+  first.deploySeq = (first.deploySeq ?? 0) + 1;
   saveSettings(context, first);
   const after: RimeSettings = loadSettings(context, true);
   hilog.info(DOMAIN, TAG, 'config merge %{public}s -> %{public}s (%{public}d keys, page_size=%{public}d)',
