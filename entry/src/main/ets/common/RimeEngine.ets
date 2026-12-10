@@ -15,7 +15,7 @@ import {
 } from './EngineData';
 import { syncFuzzyPatches, BUILTIN_SCHEMAS, SchemaEntry } from './SchemeImport';
 import { currentSettings, loadSettings, saveSettings, RimeSettings } from './Settings';
-import { PatchBlock, patchKeysAt } from './RimeConfigWriter';
+import { PatchBlock, patchKeysAt, rimeFilesRoot } from './RimeConfigWriter';
 import {
   initEngine, deployEngine, processKey, getContext, getCommit,
   selectCandidate, clearComposition, lastError, getOption, setOption, rimeVersion, selectSchema, schemaId,
@@ -183,6 +183,8 @@ class RimeEngineImpl {
   private sharedDir: string = '';
   /** 打包数据版本（清单指纹），升级应用后必然变化，用来触发重新部署 */
   private dataVersion: string = '';
+  /** 目录取证只在每个进程第一次初始化时打一次（真机排查用，别刷屏） */
+  private dirDiagDone: boolean = false;
   private appCtx: common.Context | undefined = undefined;
   /** 按键耗时（ms），只保留最近 200 次 */
   private latencies: number[] = [];
@@ -191,6 +193,8 @@ class RimeEngineImpl {
 
   /** 本次会话起点，用于统计首字延迟 */
   private sessionStart: number = 0;
+  /** 会话开始自愈正在进行（部署 1~3s，期间别再起第二次） */
+  private healing: boolean = false;
   private firstCandidateAt: number = 0;
   /** 本次会话第一次按键的时刻：首字延迟要从这里开始算，而不是从会话建立开始 */
   private firstKeyAt: number = 0;
@@ -233,6 +237,9 @@ class RimeEngineImpl {
    */
   ensureReady(context: common.Context): Promise<boolean> {
     if (this.ready) {
+      // 会话开始前自愈：设置页只改文件，已经编好的 build 不会自己变；这里比对一次
+      // 「部署期设置 vs 编译产物」，不一致就在后台补一次部署，不再要求用户去开设置页。
+      this.healSessionStart(context);
       return Promise.resolve(true);
     }
     const inflight = this.initializing;
@@ -293,6 +300,73 @@ class RimeEngineImpl {
     hilog.info(DOMAIN, TAG, 'stage=%{public}s ms=%{public}d total=%{public}d',
       name, now - mark, now - started);
     return now;
+  }
+
+  /**
+   * 目录取证（只读日志，不改任何状态）。
+   *
+   * 背景（真机 2026-12-10）：从 shell 看 App 目录下 `rime-user/` 有 default.custom.yaml 与
+   * settings 草稿，却没有 `build/`，日志也停在两天前；而扩展仍在正常出候选。这说明扩展
+   * 进程的 `context.filesDir` 和 UIAbility 的不是同一份（鸿蒙 2in1 上扩展可能挂独立沙箱），
+   * 双写导致「设置写进 A、引擎部署在 B」。这里把两侧路径、进程名、真实的 build 状态打全，
+   * 用一行日志证明扩展到底读哪个目录，再谈怎么统一。
+   */
+  private logDirDiagnostics(context: common.Context, userDir: string): void {
+    if (this.dirDiagDone) {
+      return;
+    }
+    this.dirDiagDone = true;
+    let filesDir: string = 'unknown';
+    let appFilesDir: string = 'unavailable';
+    let processName: string = 'unknown';
+    try {
+      filesDir = context.filesDir;
+    } catch (e) {
+      filesDir = 'unknown';
+    }
+    try {
+      processName = context.processName;
+    } catch (e) {
+      processName = 'unknown';
+    }
+    try {
+      // 应用级沙箱：与 ability 级 filesDir 不同才说明扩展跑在自己的 storage 域
+      appFilesDir = context.getApplicationContext().filesDir;
+    } catch (e) {
+      appFilesDir = 'unavailable';
+    }
+    let userList: string = 'unreadable';
+    let hasBuild: boolean = false;
+    try {
+      const names: string[] = fs.listFileSync(userDir);
+      userList = names.sort().join(',');
+      hasBuild = names.includes('build');
+    } catch (e) {
+      userList = 'unreadable';
+    }
+    let buildYaml: string = 'missing';
+    try {
+      const st: fs.Stat = fs.statSync(`${userDir}/build/default.yaml`);
+      buildYaml = `${st.size}B/mtime=${st.mtime}`;
+    } catch (e) {
+      buildYaml = 'missing';
+    }
+    let settings: RimeSettings = currentSettings();
+    try {
+      settings = loadSettings(context);
+    } catch (e) {
+      settings = currentSettings();
+    }
+    hilog.info(DOMAIN, TAG,
+      'dirs filesDir=%{public}s appFiles=%{public}s proc=%{public}s user=%{public}s',
+      filesDir, appFilesDir, processName, userDir);
+    hilog.info(DOMAIN, TAG,
+      'dirs userList=%{public}s hasBuild=%{public}s buildYaml=%{public}s',
+      userList, String(hasBuild), buildYaml);
+    hilog.info(DOMAIN, TAG,
+      'dirs menu/page_size=%{public}s settings.limit=%{public}d layout=%{public}s schema=%{public}s',
+      this.compiledPageSize(userDir), settings.candidateLimit, settings.layout, settings.schema);
+    this.diag(`dirs fs=${filesDir} app=${appFilesDir} build=${hasBuild} ps=${this.compiledPageSize(userDir)} set=${settings.candidateLimit}`);
   }
 
   private async doInit(context: common.Context): Promise<boolean> {
@@ -392,13 +466,40 @@ class RimeEngineImpl {
       } catch (e) {
         hilog.warn(DOMAIN, TAG, 'probe lua failed');
       }
+      // 目录取证：真机 2026-12-10 发现「App 进程与扩展进程看到的 rime-user 不是同一份」
+      // （App 目录里有 default.custom.yaml/settings 草稿却没有 build，扩展日志却照写）。
+      // 这段只打日志、不改行为，一行里给出三件可互相印证的事实：
+      //   filesDir / appFilesDir / processName —— 前两个不同或带 hab/extension 字样，
+      //     就证明扩展跑在独立沙箱，必须统一到一个双方都能写的路径；
+      //   rime-user 的目录清单 + build/default.yaml 的 size/mtime + 编译进去的 page_size
+      //     —— 目录清单里没有 build 说明「这份目录根本没部署过」，而真有 build 且
+      //     page_size 是旧值时，问题才在部署链路上，两者能直接分开；
+      //   设置侧 candidateLimit —— 和上面两项对照，才分得清「读错目录」和「设置没写进去」。
+      this.logDirDiagnostics(context, userDir);
+      // 部署期设置在**部署前**对齐（page_size / 模糊音）：
+      // 设置页写的是用户目录 default.custom.yaml，而候选数/模糊变体只有部署时才会编进
+      // build/；不一致时必须以设置文件为准——先写补丁并作废编译产物，让下面这次
+      // deployIfChanged 顺带编进去。放在部署之后对账会多部署一次（首次启用多等 1~3s），
+      // 而且旧逻辑此刻的 this.candidateLimit 还是字段默认值 9，比到的永远是 9。
+      // 这就是「候选 9 个、设置页 5、开一次设置页才变 5」的根因（真机 2026-12-10）。
+      let bootSettings: RimeSettings = currentSettings();
+      try {
+        bootSettings = loadSettings(context);
+      } catch (e) {
+        hilog.warn(DOMAIN, TAG, 'boot settings read failed: %{public}s', (e as Error).message);
+      }
+      this.candidateLimit = bootSettings.candidateLimit;
+      this.syncDeployTimeSettings(context, userDir, bootSettings);
       const deployed: boolean = await this.deployIfChanged(userDir);
       hilog.info(DOMAIN, TAG, 'deployEngine=%{public}s %{public}dms err=%{public}s',
         String(deployed), Date.now() - started, lastError());
       mark = this.stage('deploy', mark, started);
-      // 每个进程启动时都把 page_size 对齐一次：设置事件可能只被另一份扩展进程收到，
-      // 本进程的 build 就还停在旧值（真机现象：设置 4 仍返回 5 个候选）。
-      await this.reconcilePageSize(context, userDir);
+      // 每个进程启动时再把 page_size 对一次：上面是部署前对账，这里是部署后的兜底
+      // （比如本次部署失败回滚到旧 build，编译产物会重新变回旧值）。部署已经失败时
+      // 不再追加重部署：失败原因与「重试」入口优先，别用第二次部署把它盖掉。
+      if (this.errorText.length === 0) {
+        await this.reconcilePageSize(context, userDir);
+      }
       // 诊断（用 error 级 + 唯一数字，避免 hilog 丢弃/去重）：shared 里方案是否带 lua、lua 目录内容
       try {
         const uniq: string = String(Date.now());
@@ -524,7 +625,8 @@ class RimeEngineImpl {
       if (ctx === undefined) {
         return;
       }
-      const p: string = `${ctx.filesDir}/diag.log`;
+      // 诊断文件放共享根：设置页/扩展两个进程都能读到同一份（filesDir 已不是同一目录）
+      const p: string = `${rimeFilesRoot(ctx)}/diag.log`;
       let prev: string = '';
       try {
         if (fs.statSync(p).size < 65536) {
@@ -544,7 +646,7 @@ class RimeEngineImpl {
   }
 
   private fingerprint(userDir: string): string {
-    const head: string = `${rimeVersion()}:d${this.dataVersion}`;
+    const head: string = `${rimeVersion()}:d${this.dataVersion}:u${this.userPatchStamp(userDir)}`;
     let names: string[] = [];
     try {
       names = fs.listFileSync(this.sharedDir);
@@ -738,6 +840,20 @@ class RimeEngineImpl {
     }
     // 成功：删 marker 与 bak，当前 build 成为下次的「上次可用版本」
     commitDeployGuard(userDir);
+    // 部署结果同样取证：编进去的 page_size 与设置值是否一致，是「候选数被截」问题的
+    // 第一现场证据（不一致说明补丁没进 build，一致说明问题在候选过滤/面板）。
+    hilog.info(DOMAIN, TAG, 'deploy page_size compiled=%{public}s want=%{public}d',
+      this.compiledPageSize(userDir), currentSettings().candidateLimit);
+    // 记下本次部署真正编进去的模糊音状态：会话开始前的自愈检查要便宜，不能每次都读
+    // 几百 KB 的 build/<方案>.schema.yaml。这个标记是「已部署的事实」，不是「期望值」。
+    try {
+      const f = fs.openSync(userDir + '/.deployed-fuzzy',
+        fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+      fs.writeSync(f.fd, String(currentSettings().fuzzy === true));
+      fs.closeSync(f);
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'write fuzzy state failed');
+    }
     this.errorText = '';
     panelStorage.setOrCreate<string>(KEY_ERROR, '');
     panelStorage.setOrCreate(KEY_STATUS, '部署完成');
@@ -1649,6 +1765,104 @@ class RimeEngineImpl {
    * 词典索引不动，所以 1–3 秒即可生效，不需要重跑几分钟的建表。
    */
   /** 读编译产物里的 menu/page_size；读不到返回 'unreadable'，没有该字段返回 'none' */
+  /**
+   * 编译产物里的模糊音状态：build/luna_pinyin.schema.yaml 的 speller/algebra 里有没有
+   * `fuzz/` 规则。模糊音是**部署期**配置（speller/algebra 补丁），运行期没有对应 option
+   * ——settings 里的 fuzzy 只能靠重新部署生效，所以拿编译产物比对。
+   */
+  private compiledFuzzy(userDir: string): string {
+    // 首选部署时写下的标记（几字节）；老 build 没有标记时回退读方案文件。
+    try {
+      const mark: string = fs.readTextSync(userDir + '/.deployed-fuzzy').trim();
+      if (mark === 'true' || mark === 'false') {
+        return mark;
+      }
+    } catch (e) {
+      // 没有标记：老版本部署的 build，走下面的文件判断
+    }
+    try {
+      const text: string = fs.readTextSync(userDir + '/build/luna_pinyin.schema.yaml');
+      return text.indexOf('fuzz/') >= 0 ? 'true' : 'false';
+    } catch (e) {
+      return 'unreadable';
+    }
+  }
+
+  /**
+   * 把「设置文件里的部署期配置」和编译产物对齐；不一致就写补丁 + 作废编译产物，
+   * 让调用方紧随其后的 deployIfChanged 在同一次部署里编进去。
+   *
+   * 覆盖两类：
+   *  - menu/page_size：候选数。设置页写 5、编译产物还是 9 时，引擎只会按 9 出候选。
+   *  - 模糊音（hmrime/fuzzy）：speller/algebra 补丁，必须部署；不是 setOption 能解决的。
+   *
+   * 不做「每会话触发」：比对的是编译产物里的实际值，一致就什么都不做；只有真不一致
+   * （刚改过设置/补丁被覆盖）才会作废 .deployed 触发一次部署，成功后自然一致，不会抖动。
+   */
+  private syncDeployTimeSettings(context: common.Context, userDir: string, s: RimeSettings): boolean {
+    let dirty: boolean = false;
+    const compiledLimit: string = this.compiledPageSize(userDir);
+    if (compiledLimit !== String(s.candidateLimit)) {
+      if (this.writePageSizePatch(s.candidateLimit)) {
+        dirty = true;
+        hilog.info(DOMAIN, TAG, 'page_size sync %{public}d (compiled=%{public}s) before deploy',
+          s.candidateLimit, compiledLimit);
+      }
+    }
+    const wantFuzzy: string = String(s.fuzzy === true);
+    const gotFuzzy: string = this.compiledFuzzy(userDir);
+    if (gotFuzzy !== wantFuzzy) {
+      try {
+        syncFuzzyPatches(context);
+        dirty = true;
+        hilog.info(DOMAIN, TAG, 'fuzzy sync want=%{public}s compiled=%{public}s before deploy',
+          wantFuzzy, gotFuzzy);
+      } catch (e) {
+        hilog.warn(DOMAIN, TAG, 'fuzzy sync failed: %{public}s', (e as Error).message);
+      }
+    }
+    if (!dirty) {
+      return false;
+    }
+    // 只作废「编译后的配置」与部署戳：词典索引（13MB）保持复用，部署 1~3s 即可
+    try {
+      fs.unlinkSync(userDir + '/build/default.yaml');
+    } catch (e) {
+      // 不存在就算了
+    }
+    try {
+      fs.unlinkSync(userDir + '/.deployed');
+    } catch (e) {
+      // 同上
+    }
+    return true;
+  }
+
+  /**
+   * 用户补丁文件里「影响部署产物」的键的指纹（page_size / 模糊音 / schema_list）。
+   * 整文件的 mtime 每次存设置都会变（字号也会），那些键不动就没必要重部署，
+   * 所以只摘相关行的内容参与部署指纹：用户手改或导入方案后能自动重新部署一次。
+   */
+  private userPatchStamp(userDir: string): string {
+    try {
+      const text: string = fs.readTextSync(userDir + '/default.custom.yaml');
+      const keep: string[] = [];
+      for (const raw of text.split('\n')) {
+        const line: string = raw.trim();
+        if (line.length === 0 || line.startsWith('#')) {
+          continue;
+        }
+        if (line.indexOf('page_size') >= 0 || line.indexOf('hmrime/fuzzy') >= 0 ||
+          line.indexOf('schema_list') >= 0) {
+          keep.push(line);
+        }
+      }
+      return keep.join('|');
+    } catch (e) {
+      return '';
+    }
+  }
+
   private compiledPageSize(userDir: string): string {
     try {
       const text: string = fs.readTextSync(userDir + '/build/default.yaml');
@@ -1667,8 +1881,13 @@ class RimeEngineImpl {
    * 用户自己的 schema_list、模糊音、注释都不会被冲掉（RimeConfigWriter.patchKeysAt）。
    */
   private writePageSizePatch(n: number): boolean {
-    const ok: boolean = patchKeysAt(this.userDefaultCustom(),
+    // 落盘路径也打进日志：真机排查「设置写了但引擎没变」时，先要确认写的是不是
+    // 扩展真正在用的那份文件（App 与扩展可能是两个沙箱，见 logDirDiagnostics）。
+    const target: string = this.userDefaultCustom();
+    const ok: boolean = patchKeysAt(target,
       [{ key: 'menu/page_size', lines: ['  menu/page_size: ' + n] } as PatchBlock]);
+    hilog.info(DOMAIN, TAG, 'page_size patch -> %{public}s = %{public}d ok=%{public}s',
+      target, n, String(ok));
     if (!ok) {
       hilog.error(DOMAIN, TAG, 'write page_size failed: %{public}d', n);
     }
@@ -1683,16 +1902,82 @@ class RimeEngineImpl {
    */
   /** 对外暴露的部署对账：让扩展在会话开始/维护结束后都能把编译产物拉回设置值 */
   async reconcilePageSize(context: common.Context, userDir: string): Promise<void> {
-    const want: number = this.candidateLimit;
-    const got: string = this.compiledPageSize(userDir);
-    hilog.info(DOMAIN, TAG, 'page_size want=%{public}d compiled=%{public}s', want, got);
-    if (got === String(want)) {
+    // 引擎没初始化时不能部署（deployEngine 会被引擎拒绝，反而把「部署失败」写到面板上）。
+    // 扩展在 inputStart 里会在 ensureReady 之前调一次这里，先返回；ensureReady 部署前会
+    // 用 syncDeployTimeSettings 自己对齐。
+    if (!this.ready) {
       return;
     }
-    if (!this.writePageSizePatch(want)) {
+    const s: RimeSettings = loadSettings(context);
+    this.candidateLimit = s.candidateLimit;
+    if (!this.syncDeployTimeSettings(context, userDir, s)) {
+      hilog.info(DOMAIN, TAG, 'page_size want=%{public}d compiled=%{public}s (in sync)',
+        s.candidateLimit, this.compiledPageSize(userDir));
       return;
     }
-    // 只作废「编译后的配置」与部署戳，词典索引保持复用，避免重跑建表
+    const ok: boolean = await this.deployIfChanged(userDir);
+    hilog.info(DOMAIN, TAG, 'deploy-time settings redeploy done=%{public}s page_size=%{public}s fuzzy=%{public}s',
+      String(ok), this.compiledPageSize(userDir), this.compiledFuzzy(userDir));
+  }
+
+  /**
+   * 会话开始前的自愈入口（ensureReady 的快路径调用）。
+   *
+   * 只做两件便宜的事：读 build/default.yaml 里编好的 page_size、读 `.deployed-fuzzy` 标记，
+   * 与设置文件比对；一致就立刻返回（不读方案大文件、不触部署）。不一致才在后台补一次
+   * 部署——用户不必再「打开设置页再关掉」才能让候选数生效。
+   */
+  private healSessionStart(context: common.Context): void {
+    if (this.errorText.length > 0 || this.healing) {
+      // 上次部署失败：面板已经给了「重试」，别反复重部署把错误刷掉；
+      // 已在自愈中也别再起一次（部署 1~3s）。
+      return;
+    }
+    try {
+      const userDir: string = prepareUserData(context);
+      const s: RimeSettings = loadSettings(context);
+      this.candidateLimit = s.candidateLimit;
+      const wantLimit: string = String(s.candidateLimit);
+      const gotLimit: string = this.compiledPageSize(userDir);
+      const wantFuzzy: string = String(s.fuzzy === true);
+      const gotFuzzy: string = this.compiledFuzzy(userDir);
+      // 编译产物还不存在（首次启动/刚被清空）交给正常部署流程，不在这里抢跑
+      if (gotLimit === 'unreadable') {
+        return;
+      }
+      if (gotLimit === wantLimit && gotFuzzy === wantFuzzy) {
+        return;
+      }
+      this.healing = true;
+      hilog.info(DOMAIN, TAG, 'session-start self-heal page_size=%{public}s/%{public}s fuzzy=%{public}s/%{public}s',
+        gotLimit, wantLimit, gotFuzzy, wantFuzzy);
+      this.reconcilePageSize(context, userDir)
+        .catch((err: Error) => {
+          hilog.error(DOMAIN, TAG, 'session-start self-heal failed: %{public}s', err.message);
+        })
+        .finally(() => {
+          this.healing = false;
+        });
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'session-start self-heal skipped: %{public}s', (e as Error).message);
+    }
+  }
+
+  /**
+   * 设置页改了每页候选数后调用：写补丁 → 只重编译配置 → 校验编译产物。
+   * 不重建词典索引（那要几分钟），所以 1–3 秒内生效。
+   */
+  async applyPageSize(context: common.Context, n: number): Promise<void> {
+    this.candidateLimit = n;
+    const userDir: string = prepareUserData(context);
+    // 用显式值 n：这是设置事件刚推过来的值，此刻本进程的设置文件可能还没落盘
+    // （跨进程、persistSettings 失败或时序在后），读文件会把旧值又写回补丁里。
+    if (!this.writePageSizePatch(n)) {
+      return;
+    }
+    if (!this.ready) {
+      return;
+    }
     try {
       fs.unlinkSync(userDir + '/build/default.yaml');
     } catch (e) {
@@ -1704,19 +1989,8 @@ class RimeEngineImpl {
       // 同上
     }
     const ok: boolean = await this.deployIfChanged(userDir);
-    hilog.info(DOMAIN, TAG, 'page_size redeploy done=%{public}s compiled=%{public}s',
-      String(ok), this.compiledPageSize(userDir));
-  }
-
-  /**
-   * 设置页改了每页候选数后调用：写补丁 → 只重编译配置 → 校验编译产物。
-   * 不重建词典索引（那要几分钟），所以 1–3 秒内生效。
-   */
-  async applyPageSize(context: common.Context, n: number): Promise<void> {
-    this.candidateLimit = n;
-    const userDir: string = prepareUserData(context);
-    await this.reconcilePageSize(context, userDir);
-    hilog.info(DOMAIN, TAG, 'page_size %{public}d applied, compiled=%{public}s', n, this.compiledPageSize(userDir));
+    hilog.info(DOMAIN, TAG, 'page_size %{public}d redeploy=%{public}s compiled=%{public}s',
+      n, String(ok), this.compiledPageSize(userDir));
   }
 
   async runResetAll(context: common.Context): Promise<void> {

@@ -13,6 +13,7 @@
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { rimeFilesRoot } from './RimeConfigWriter';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/UserDict';
@@ -37,20 +38,22 @@ export class UserDictResult {
   path: string = '';
 }
 
+// 请求/结果文件是**跨进程**协议（设置页写请求、扩展读并写结果），必须放共享根：
+// 扩展与 App 的 context.filesDir 不是同一份（见 RimeConfigWriter.rimeFilesRoot）。
 function requestPath(context: common.Context): string {
-  return `${context.filesDir}/userdict-request.json`;
+  return `${rimeFilesRoot(context)}/userdict-request.json`;
 }
 
 function resultPath(context: common.Context): string {
-  return `${context.filesDir}/userdict-result.json`;
+  return `${rimeFilesRoot(context)}/userdict-result.json`;
 }
 
 export function exportDir(context: common.Context): string {
-  return `${context.filesDir}/export`;
+  return `${rimeFilesRoot(context)}/export`;
 }
 
 export function importDir(context: common.Context): string {
-  return `${context.filesDir}/import`;
+  return `${rimeFilesRoot(context)}/import`;
 }
 
 function ensureDir(dir: string): void {

@@ -9,8 +9,10 @@
  *
  * 为什么不用 preferences：鸿蒙的 preferences 是按进程缓存的，设置页（UIAbility 进程）
  * 写进去的值，输入法扩展进程（另一个进程）读不到——真机实测扩展侧一直读到默认值
- * （hilog 里反复出现 loaded limit=5，而设置页已经存了 3）。filesDir 是同一应用所有
- * 进程共享的，所以用普通文件 + 内容比对做变更检测。
+ * （hilog 里反复出现 loaded limit=5，而设置页已经存了 3）。所以用普通文件 +
+ * 内容比对做变更检测；**目录必须取 RimeConfigWriter.rimeFilesRoot（应用级 filesDir）**：
+ * 两个进程的 `context.filesDir` 在真机上并不相同（扩展是 .../haps/entry/files，
+ * 应用级是 .../base/files），直接用它就是两份账。
  *
  * 兼容：老版本把设置写在 `<filesDir>/hmrime.custom.yaml`（不是 librime 认识的名字），
  * 首次读取时做一次迁移：合并 shared 版 patch 与旧文件 patch（旧值优先）写进新文件，
@@ -24,8 +26,7 @@ import { commonEventManager } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { DEFAULT_CUSTOM, PatchBlock, atomicWriteText, ensureDir, fileExists, mergeBlocks,
-  patchUserDefault, readPatchBlocks, stripComment, unquote, userDefaultCustomPath,
-  
+  patchUserDefault, readPatchBlocks, rimeFilesRoot, stripComment, unquote, userDefaultCustomPath,
   rimeUserDir, rimeSharedDir, readTextOrEmpty } from './RimeConfigWriter';
 
 const DOMAIN = 0x0A21;
@@ -157,24 +158,18 @@ export function settingsVersion(): number {
 }
 
 function appLevelFilesDir(context: common.Context): string {
-  // 应用级目录（/data/storage/el2/base/files）：同应用的所有进程映射到同一个物理目录，
-  // 扩展与设置窗口共用这一份，用户不先打开设置窗口也能读到已保存的设置。
-  try {
-    const app: common.ApplicationContext = context.getApplicationContext();
-    if (app !== undefined && app !== null && app.filesDir !== undefined && app.filesDir.length > 0) {
-      return app.filesDir;
-    }
-  } catch (e) {
-    // 拿不到应用级上下文时退回模块级
-  }
-  return context.filesDir;
+  // 应用级目录（/data/storage/el2/base/files）：同应用的所有进程映射到同一个物理目录。
+  // 真机 2026-12-10 实测扩展的 context.filesDir 是 .../haps/entry/files，与它差一层，
+  // 所以「哪个目录是共享的」这件事只能在 RimeConfigWriter.rimeFilesRoot 里定义一次，
+  // 这里和 rimeUserDir/rimeSharedDir 复用同一个结果。
+  return rimeFilesRoot(context);
 }
 
 function settingsPath(context: common.Context): string {
   // 设置文件必须和 librime 的 user_data_dir **同一个目录**，否则会出现"两本账"：
-  // 原生层读模块级 <filesDir>/rime-user/default.custom.yaml 并据此编译 page_size，
-  // 而设置页读应用级 <app>/rime-user/... —— 用户在一边改、另一边不生效。
-  // 2026-12-10 真机：导入后 menu/page_size 已经是 5，引擎日志仍是 limit=9，就是这个分裂。
+  // 这里和 rimeUserDir() 都走 rimeFilesRoot（应用级 filesDir），扩展部署与设置页
+  // 读写才是同一份文件。2026-12-10 真机：扩展与 UIAbility 的 context.filesDir
+  // 差一层 haps/entry，导致「设置 7/8/9 实际永远只出 6 个候选」。
   return rimeUserDir(context) + '/' + FILE_NAME;
 }
 

@@ -27,14 +27,181 @@ const TAG = 'HmRime/ConfigWriter';
 /** 官方补丁文件名：librime 只认 `<被加载配置名>.custom.yaml` 这种命名 */
 export const DEFAULT_CUSTOM = 'default.custom.yaml';
 
+/** 沙箱统一完成标记：放在共享根目录下，存在即不再迁移 */
+const UNIFIED_MARK = '.sandbox-unified';
+/** 每个进程只解析并迁移一次（getApplicationContext + 目录遍历都不便宜） */
+let rootCache: string = '';
+
+/**
+ * 全应用共享的数据根目录（所有 rime 数据都在这下面）。
+ *
+ * 为什么不能直接用 `context.filesDir`：真机 2026-12-10 实测，
+ * 扩展进程（InputMethodExtensionAbility）的 `context.filesDir` 是
+ * `/data/storage/el2/base/haps/entry/files`，而 `getApplicationContext().filesDir`
+ * 是 `/data/storage/el2/base/files` —— 差一层 `haps/entry`。于是设置页与扩展各写一份：
+ * 扩展那份有 build/userdb（活），另一份只有 default.custom.yaml 草稿（死），
+ * 用户改候选数永远只改到死的那份，表现为「设置 7/8/9 实际永远 6」。
+ *
+ * 应用级目录是整个应用（含扩展）共享的物理目录，所以统一以它为根；拿不到应用级
+ * 上下文时退回模块级（老行为，至少不会把路径写坏）。首次解析时顺带做一次性迁移，
+ * 以**原地那份为准**：新根缺什么补什么、两边都有时取 mtime 新的，用户词库整份搬。
+ */
+export function rimeFilesRoot(context: common.Context): string {
+  if (rootCache.length > 0) {
+    return rootCache;
+  }
+  let root: string = '';
+  let moduleDir: string = '';
+  try {
+    moduleDir = context.filesDir;
+  } catch (e) {
+    moduleDir = '';
+  }
+  try {
+    const app: common.ApplicationContext = context.getApplicationContext();
+    if (app !== undefined && app !== null && app.filesDir !== undefined && app.filesDir.length > 0) {
+      root = app.filesDir;
+    }
+  } catch (e) {
+    root = '';
+  }
+  if (root.length === 0) {
+    root = moduleDir;
+  }
+  if (root.length === 0) {
+    // 连 filesDir 都读不到：返回空串，调用方各自会退化成相对路径并报错，但不会崩溃
+    return '';
+  }
+  if (moduleDir.length > 0 && root !== moduleDir) {
+    unifySandbox(root, moduleDir);
+  }
+  rootCache = root;
+  return root;
+}
+
+/** 迁移标记：一个进程迁过之后，其它进程再调也只会走 mergeTree 的「缺什么补什么」 */
+function sandboxUnified(root: string): boolean {
+  try {
+    return fs.accessSync(`${root}/${UNIFIED_MARK}`);
+  } catch (e) {
+    return false;
+  }
+}
+
+/**
+ * 一次性把模块级沙箱（扩展真正在用的那份）合并进共享根。
+ *
+ * 以旧目录为准而不是反向：旧目录里有 build、用户词库、学习词典，丢了就是用户数据事故；
+ * 新根里可能只有设置页写下的 default.custom.yaml，按 mtime 规则自然留下较新的那份。
+ * 目录整树用 rename（同一文件系统、原子且保留 inode，引擎即使还开着 fd 也不会读坏），
+ * 搬不动再退回逐文件拷。
+ */
+function unifySandbox(root: string, legacy: string): void {
+  if (sandboxUnified(root)) {
+    return;
+  }
+  try {
+    ensureDir(root);
+    moveOrMerge(`${legacy}/rime-shared`, `${root}/rime-shared`);
+    moveOrMerge(`${legacy}/rime-user`, `${root}/rime-user`);
+    moveOrMerge(`${legacy}/custom`, `${root}/custom`);
+    // 根目录散文件（老设置、导出目录等）不整体搬，避免把无关的临时文件带进来
+    try {
+      const f = fs.openSync(`${root}/${UNIFIED_MARK}`,
+        fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+      fs.writeSync(f.fd, String(Date.now()));
+      fs.closeSync(f);
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'write unified mark failed');
+    }
+    hilog.info(DOMAIN, TAG, 'sandbox unified root=%{public}s from=%{public}s', root, legacy);
+  } catch (e) {
+    hilog.error(DOMAIN, TAG, 'sandbox unify failed: %{public}s', (e as Error).message);
+  }
+}
+
+/** 目标不存在就整树 rename；存在则逐文件合并 */
+function moveOrMerge(src: string, dst: string): void {
+  let srcExists: boolean = false;
+  try {
+    srcExists = fs.accessSync(src);
+  } catch (e) {
+    srcExists = false;
+  }
+  if (!srcExists) {
+    return;
+  }
+  let dstExists: boolean = false;
+  try {
+    dstExists = fs.accessSync(dst);
+  } catch (e) {
+    dstExists = false;
+  }
+  if (!dstExists) {
+    try {
+      fs.renameSync(src, dst);
+      return;
+    } catch (e) {
+      // 跨设备/权限：退回拷
+    }
+  }
+  mergeTree(src, dst);
+}
+
+/** 递归合并：缺的补上，两边都有时以 mtime 新的为准（*.userdb 也是这样整份保留较新那份） */
+function mergeTree(src: string, dst: string): void {
+  let names: string[] = [];
+  try {
+    names = fs.listFileSync(src);
+  } catch (e) {
+    return;
+  }
+  ensureDir(dst);
+  for (const n of names) {
+    const s: string = `${src}/${n}`;
+    const d: string = `${dst}/${n}`;
+    let isDir: boolean = false;
+    let sMtime: number = 0;
+    try {
+      const st = fs.statSync(s);
+      isDir = st.isDirectory();
+      sMtime = st.mtime;
+    } catch (e) {
+      continue;
+    }
+    if (isDir) {
+      mergeTree(s, d);
+      continue;
+    }
+    let dMtime: number = -1;
+    try {
+      const dt = fs.statSync(d);
+      if (dt.isDirectory()) {
+        continue;
+      }
+      dMtime = dt.mtime;
+    } catch (e) {
+      dMtime = -1;
+    }
+    if (dMtime >= sMtime) {
+      continue;
+    }
+    try {
+      fs.copyFileSync(s, d);
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'merge copy failed: %{public}s', n);
+    }
+  }
+}
+
 /** 用户目录（librime user_data_dir）：设置文件与用户补丁的落点 */
 export function rimeUserDir(context: common.Context): string {
-  return `${context.filesDir}/rime-user`;
+  return `${rimeFilesRoot(context)}/rime-user`;
 }
 
 /** 随包数据目录（librime shared_data_dir） */
 export function rimeSharedDir(context: common.Context): string {
-  return `${context.filesDir}/rime-shared`;
+  return `${rimeFilesRoot(context)}/rime-shared`;
 }
 
 export function userDefaultCustomPath(context: common.Context): string {

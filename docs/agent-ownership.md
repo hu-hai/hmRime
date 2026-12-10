@@ -51,7 +51,10 @@ powershell -ExecutionPolicy Bypass -File scripts\build-serialized.ps1
 - 安装：`hdc -t <dev> install -r <hap>`
 - 设备侧抓日志：`hdc shell 'nohup sh -c "hilog | grep HmRime > /data/local/tmp/hm.log" &'`，取回用 `hdc file recv`，用完 `pkill -f "grep HmRime"`。
 - 读日志必须 `Get-Content -Encoding UTF8`（默认 GBK 会乱码）。
-- 扩展的 `filesDir` 与 app 共享（`/data/storage/el2/base/haps/entry/files` 映射），hdc 只能从 `/data/app/el2/100/base/org.hmrime.ime/...` 读。
+- 扩展与 App 的 `context.filesDir` **不是同一份**（实测：扩展 `/data/storage/el2/base/haps/entry/files`，App `/data/storage/el2/base/files`）。
+  2026-12-10 起 rime 数据统一以 `RimeConfigWriter.rimeFilesRoot(context)`（= 应用级 `filesDir`）为根，
+  所有模块不得再用各自的 `context.filesDir` 拼 `rime-user` / `rime-shared`；首次调用会一次性把扩展那份迁进共享根。
+  hdc 只能从 `/data/app/el2/100/base/org.hmrime.ime/...` 读。
 
 ## 6. 交接口径（每人回报格式）
 

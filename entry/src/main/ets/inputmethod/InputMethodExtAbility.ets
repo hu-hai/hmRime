@@ -16,6 +16,8 @@ import { hilog, hidebug } from '@kit.PerformanceAnalysisKit';
 import { Want } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { prepareUserData } from '../common/EngineData';
+// rime 数据目录统一走共享根（扩展与 App 的 context.filesDir 不是同一份）
+import { rimeFilesRoot, rimeUserDir } from '../common/RimeConfigWriter';
 import { readRequest, writeResult, exportDir, UserDictRequest, UserDictResult } from '../common/UserDict';
 import { userDictExportTo, userDictImportFrom, userDictBackupNow, pushStatus } from '../common/RimeEngine';
 // 学习开关（user_dict）只在 RimeEngine 初始化时设过一次，运行期切不动；
@@ -567,10 +569,10 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       });
   }
 
-  /** 部署戳：<filesDir>/rime-user/.deployed 的 mtime+size，变了说明 build 被重建过 */
+  /** 部署戳：<rime-user>/.deployed 的 mtime+size，变了说明 build 被重建过 */
   private deployedStamp(): string {
     try {
-      const p: string = `${this.context.filesDir}/rime-user/.deployed`;
+      const p: string = `${rimeUserDir(this.context)}/.deployed`;
       const st = fs.statSync(p);
       return `${st.mtime}:${st.size}`;
     } catch (e) {
@@ -816,9 +818,32 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       return false;
     }
     const n: number = this.lastCommitText.length;
+    const text: string = this.lastCommitText;
     this.clearLastCommit();
-    hilog.info(DOMAIN, TAG, 'undo last commit, deleteBackwardSync n=%{public}d', n);
+    // 日志只打长度，不打用户刚上屏的原文（隐私）
+    hilog.info(DOMAIN, TAG, 'undo last commit n=%{public}d', n);
+    // 代理对（emoji 等）时 JS 长度与 getTextIndexAtCursor 的单位可能不一致，
+    // start=cur-n 会算偏并误删已有文字；这种情况直接走 deleteBackwardSync。
+    const asciiSafe: boolean = !/[\uD800-\uDFFF]/.test(text);
     this.enqueueEditorOp(async () => {
+      let undone: boolean = false;
+      try {
+        if (asciiSafe) {
+          const cur: number = await client.getTextIndexAtCursor();
+          const start: number = cur - n >= 0 ? cur - n : 0;
+          await client.selectByRange({ start: start, end: cur });
+          client.insertTextSync('');
+          const after: number = await client.getTextIndexAtCursor();
+          undone = after === start;
+          hilog.info(DOMAIN, TAG, 'undo via select+insert: cur=%{public}d start=%{public}d after=%{public}d ok=%{public}s',
+            cur, start, after, undone ? 'true' : 'false');
+        }
+      } catch (e) {
+        hilog.warn(DOMAIN, TAG, 'undo select+insert failed: %{public}s', (e as Error).message);
+      }
+      if (undone) {
+        return;
+      }
       try {
         client.deleteBackwardSync(n);
         hilog.info(DOMAIN, TAG, 'undo commit deleted n=%{public}d', n);
@@ -1340,7 +1365,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
 
   private writeDiag(): void {
     try {
-      const dir: string = this.context.filesDir;
+      const dir: string = rimeFilesRoot(this.context);
       const entries: string[] = [];
       try {
         for (const n of fs.listFileSync(dir)) {

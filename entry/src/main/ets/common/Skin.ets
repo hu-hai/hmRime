@@ -36,7 +36,7 @@ import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { util } from '@kit.ArkTS';
 import type { BusinessError } from '@kit.BasicServicesKit';
-import { stripComment, unquote } from './RimeConfigWriter';
+import { rimeFilesRoot, rimeUserDir, stripComment, unquote } from './RimeConfigWriter';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/Skin';
@@ -204,7 +204,7 @@ export function colorsOf(id: string, dark: boolean): SkinColors {
 }
 
 function skinPath(context: common.Context): string {
-  return `${context.filesDir}/${FILE_NAME}`;
+  return `${rimeFilesRoot(context)}/${FILE_NAME}`;
 }
 
 export function loadSkinId(context: common.Context): string {
@@ -505,7 +505,7 @@ function seedIfMissing(path: string): void {
 
 /** 用户自建/导入的皮肤目录（每文件一个方案） */
 export function skinDir(context: common.Context): string {
-  return `${context.filesDir}/rime-user/skin`;
+  return `${rimeUserDir(context)}/skin`;
 }
 
 function ensureDir(dir: string): void {
@@ -756,7 +756,7 @@ function loadSkinDir(context: common.Context): Skin[] {
  * 前两个是「用户把 Rime 配置直接放进用户目录」的官方用法；后三个是应用自己维护/兼容的位置。
  */
 function customCandidates(context: common.Context): string[] {
-  const user: string = `${context.filesDir}/rime-user`;
+  const user: string = `${rimeUserDir(context)}`;
   const out: string[] = [];
   for (const n of CUSTOM_NAMES) {
     out.push(`${user}/${n}`);
@@ -765,9 +765,9 @@ function customCandidates(context: common.Context): string[] {
   // 所以用户目录也要认；读取优先级 = 用户目录 > 文件根目录。
   out.push(`${user}/${LEGACY_CUSTOM_NAME}`);
   for (const n of CUSTOM_NAMES) {
-    out.push(`${context.filesDir}/${n}`);
+    out.push(`${rimeFilesRoot(context)}/${n}`);
   }
-  out.push(`${context.filesDir}/${LEGACY_CUSTOM_NAME}`);
+  out.push(`${rimeFilesRoot(context)}/${LEGACY_CUSTOM_NAME}`);
   return out;
 }
 
@@ -777,7 +777,7 @@ function customCandidates(context: common.Context): string[] {
  * 放 weasel.custom.yaml 会生成无害但吵闹的部署告警。
  */
 function customWritePath(context: common.Context): string {
-  return `${context.filesDir}/${CUSTOM_WRITE_NAME}`;
+  return `${rimeFilesRoot(context)}/${CUSTOM_WRITE_NAME}`;
 }
 
 /** style/ 段的全局默认（兼容 patch 前缀），只覆盖文件里真的写了的字段 */
@@ -873,7 +873,7 @@ export function loadCustomSkins(context: common.Context): number {
   // 很多用户把配色直接写在 rime-user/default.custom.yaml 里（官方补丁文件同样可以带
   // preset_color_schemes/*），只认 weasel/squirrel 会表现为「导入了配色却没生效」。
   // 它不参与 foundAny 判断：default.custom.yaml 本来就是我们自己的设置文件，永远存在。
-  const userDefault: string = `${context.filesDir}/rime-user/default.custom.yaml`;
+  const userDefault: string = `${rimeUserDir(context)}/default.custom.yaml`;
   let declaredDefault: string = '';
   try {
     if (fs.accessSync(userDefault)) {

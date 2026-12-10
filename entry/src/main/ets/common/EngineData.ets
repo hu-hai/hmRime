@@ -11,6 +11,8 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { restoreImportedSchemas, registerAllBuiltins, BUILTIN_SCHEMA_IDS } from './SchemeImport';
+// 所有 rime 数据路径统一从共享根派生（扩展与 App 的 filesDir 不是同一份，见 rimeFilesRoot）
+import { rimeFilesRoot, rimeSharedDir, rimeUserDir } from './RimeConfigWriter';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/EngineData';
@@ -566,7 +568,10 @@ function healSchemeFiles(context: common.Context, sharedDir: string): number {
 }
 
 export function prepareRimeData(context: common.Context): string {
-  const sharedDir = `${context.filesDir}/rime-shared`;
+  // 必须走 rimeFilesRoot：扩展与 UIAbility 的 context.filesDir 不是同一份
+  // （真机 2026-12-10：前者 .../haps/entry/files，后者 .../base/files），
+  // rime-shared / rime-user 一旦按各自 filesDir 派生就是两份账。
+  const sharedDir = rimeSharedDir(context);
   const stamp = `${sharedDir}/.data-version`;
   // 版本取自 MANIFEST.json 的数据指纹：数据一变就重建沙箱数据目录，不用手改常量
   const version: string = packagedDataVersion(context);
@@ -713,7 +718,7 @@ export function prepareRimeData(context: common.Context): string {
   fs.closeSync(file);
 
   // 方案数据变了就必须作废已编译产物，否则 librime 会继续用旧 table/prism（候选顺序、简繁都还是旧的）。
-  const userBuild = `${context.filesDir}/rime-user/build`;
+  const userBuild = `${rimeUserDir(context)}/build`;
   try {
     if (fs.accessSync(userBuild)) {
       removeTree(userBuild);
@@ -727,7 +732,7 @@ export function prepareRimeData(context: common.Context): string {
 }
 /** 用户数据目录（可写）：librime 放 user dict、编译产物与日志 */
 export function prepareUserData(context: common.Context): string {
-  const userDir = `${context.filesDir}/rime-user`;
+  const userDir = rimeUserDir(context);
   ensureDir(userDir);
   return userDir;
 }
@@ -746,9 +751,9 @@ export function prepareUserData(context: common.Context): string {
  * 只要用户改了定制文件，就会自动重新部署一次（复用 Rime 自己的部署逻辑）。
  */
 export function prepareCustomData(context: common.Context): string {
-  const customDir = `${context.filesDir}/custom`;
+  const customDir = `${rimeFilesRoot(context)}/custom`;
   ensureDir(customDir);
-  const userDir = `${context.filesDir}/rime-user`;
+  const userDir = rimeUserDir(context);
   ensureDir(userDir);
   let names: string[] = [];
   try {

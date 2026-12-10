@@ -5,7 +5,8 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { util } from '@kit.ArkTS';
 import { loadSettings, saveSettings, RimeSettings } from './Settings';
 import { DEFAULT_CUSTOM, PatchBlock, atomicWriteText, ensureDir, patchKeysAt, readPatchBlocks,
-  readTextOrEmpty, stripComment, unquote, userDefaultCustomPath } from './RimeConfigWriter';
+  readTextOrEmpty, rimeFilesRoot, rimeSharedDir, rimeUserDir, stripComment, unquote,
+  userDefaultCustomPath } from './RimeConfigWriter';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/Scheme';
@@ -52,7 +53,7 @@ export interface ImportReport {
 }
 
 export function sharedDir(context: common.Context): string {
-  return `${context.filesDir}/rime-shared`;
+  return rimeSharedDir(context);
 }
 
 /**
@@ -70,7 +71,7 @@ export function sharedDir(context: common.Context): string {
  * 而且是用户目录优先——这本来就是 rime「用户自装方案」的标准位置。
  */
 export function userDir(context: common.Context): string {
-  return `${context.filesDir}/rime-user`;
+  return rimeUserDir(context);
 }
 
 /**
@@ -795,8 +796,10 @@ interface PkgEntry {
  * 与内置方案同名的 `*.schema.yaml` 不覆盖（会把内置方案顶掉），记进 conflicts 由调用方提示。
  */
 async function extractZip(context: common.Context, uri: string): Promise<ExtractResult> {
-  const tmpZip = `${context.filesDir}/import.zip`;
-  const tmpDir = `${context.filesDir}/import-unzip`;
+  // 临时解压目录也放共享根：App 与扩展两个进程都能清理同一处残留
+  const tmpRoot: string = rimeFilesRoot(context);
+  const tmpZip = `${tmpRoot}/import.zip`;
+  const tmpDir = `${tmpRoot}/import-unzip`;
   copyUri(uri, tmpZip);
   try {
     fs.rmdirSync(tmpDir);

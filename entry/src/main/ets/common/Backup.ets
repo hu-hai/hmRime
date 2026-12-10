@@ -14,6 +14,7 @@ import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { prepareUserData } from './EngineData';
+import { rimeFilesRoot } from './RimeConfigWriter';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/Backup';
@@ -61,7 +62,7 @@ function copyDir(src: string, dst: string): number {
  */
 export function exportUserDict(context: common.Context): string {
   const userDir: string = prepareUserData(context);
-  const dst: string = `${context.filesDir}/export/userdb-${stamp()}`;
+  const dst: string = `${rimeFilesRoot(context)}/export/userdb-${stamp()}`;
   let names: string[] = [];
   try {
     names = fs.listFileSync(userDir);

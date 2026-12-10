@@ -41,15 +41,19 @@
 
 ---
 
-## 三、沙箱与“两个 filesDir”
+## 三、沙箱与“两个 filesDir”（2026-12-10 已统一）
 
-- **设置文件这一路是自洽的**：`appLevelFilesDir()`（`Settings.ets:117-129`，优先 `getApplicationContext().filesDir`）为唯一主路径，
-  写时双写模块级 legacy（`302-318`），读时主路径缺失回退 legacy 并迁移（`248-272`）。
-- **另一路不是**：`Skin`（`skin.txt`、`style.custom.yaml`）、`Phrases`（`rime-user`）、`UserDict`（request/result/export/import）
-  全部用模块级 `context.filesDir`，与设置文件的 `getApplicationContext().filesDir` 可能是两个目录
-  （`/data/storage/el2/base/files` 对 `/data/storage/el2/base/haps/entry/files`）。
-- 口径冲突：`docs/agent-ownership.md:54` 说“扩展的 filesDir 与 app 共享（…/haps/entry/files 映射）”；
-  `Settings.ets:5-9`、`InputMethodExtAbility.ets:817` 则说“跨进程各有一份沙箱”。**需要设备实测**（见 §五）。
+- **真机实测（2026-12-10）**：扩展进程的 `context.filesDir` 是 `/data/storage/el2/base/haps/entry/files`，
+  `getApplicationContext().filesDir` 是 `/data/storage/el2/base/files` —— 差一层 `haps/entry`，**不是同一个物理目录**。
+  `docs/agent-ownership.md` 里“扩展的 filesDir 与 app 共享”的说法按实测是错的，已改正。
+- **现在全应用只有一个 rime 数据根**：`RimeConfigWriter.rimeFilesRoot(context)`（优先应用级 filesDir，拿不到退回模块级）。
+  `rimeUserDir` / `rimeSharedDir` / `Skin` / `Phrases` / `UserDict` / `Backup` / `Settings` / `EngineData` / `SchemeImport`，
+  以及扩展的部署戳（`.deployed`）与诊断目录全部从它派生；设置页（App 进程）与输入法（扩展进程）读写同一份
+  `rime-user/default.custom.yaml`、同一份 build 与用户词库。
+- **一次性迁移**（`unifySandbox`，每进程首次解析根目录时执行，标记文件 `.sandbox-unified`）：以扩展那份为准，
+  `rime-shared` / `rime-user` / `custom` 整树 `rename` 进共享根；搬不动（跨设备/权限）就逐文件合并 —— 缺的补上，
+  两边都有取 mtime 新的（`*.userdb` 因此整份保留较新那份）。迁完写标记，之后不再搬。
+- `rime-user/.deployed` 戳现在两边同源，设置页点「重新部署」后扩展 `reloadIfRebuilt` 能正确发现 build 变化。
 - 面板 key 重推这个已知坑**已修**：`RimeEngine.ets:371-375`，`doInit` 里 `ready=true` 后立刻 `pushPanelKeys(loadSettings(context))`。
   但 `pushPanelKeys` 只推 limit/font/dark/skin/layout，**不推 `KEY_SHOW_COMMENT`**，面板初始 `showComment=false` 与设置里的 `true` 会不一致，直到第一次 `publish`。
 
@@ -71,8 +75,8 @@
 
 ## 五、待办（交 device 代理，需真机日志）
 
-1. 在设置页保存一条短语后，`hdc shell ls` 分别看 `/data/storage/el2/base/files/rime-user/custom_phrase.txt`
-   与 `/data/storage/el2/base/haps/entry/files/rime-user/custom_phrase.txt` 哪一份被写、扩展读到哪一份 → 判定 §三 的口径。
+1. ~~设置页保存短语后判定扩展读哪一份 `rime-user`~~ → 2026-12-10 已统一为共享根（见 §三），此项作废；
+   改为验证：设置改候选数 7/8/9 后直接切回输入框，候选数应立刻为 7/8/9（无需开设置页或重启）。
 2. 切学习开关，抓扩展日志里 `user_dict` option 的 readback，确认“当次不生效、重启生效”。
 3. 改候选数 → 抓 `reconcilePageSize` / `page_size` 日志，确认部署后 librime 真的换了页大小。
 4. 面板内切皮肤后观察是否被下一次按键弹回（复现 §四-2）。
