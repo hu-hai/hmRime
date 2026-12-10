@@ -41,7 +41,13 @@ const PANEL_HEIGHT = 72;
 const STATUS_BAR_PANEL_ENABLED = true;
 
 /** @ohos.multimodalInput.keyCode 常用值 */
+const KEYCODE_A = 2017;
+const KEYCODE_Z = 2042;
+const KEYCODE_COMMA = 2043;
+const KEYCODE_PERIOD = 2044;
 const KEYCODE_DEL = 2055;
+const KEYCODE_MINUS = 2057;
+const KEYCODE_EQUALS = 2058;
 const KEYCODE_FORWARD_DEL = 2071;
 const KEYCODE_ENTER = 2054;
 const KEYCODE_ESCAPE = 2070;
@@ -54,6 +60,24 @@ const KEYCODE_PAGE_UP = 2068;
 const KEYCODE_PAGE_DOWN = 2069;
 const KEYCODE_SHIFT_LEFT = 2047;
 const KEYCODE_SHIFT_RIGHT = 2048;
+
+/**
+ * X11 keysym：Delete（删除光标后一个字符）。
+ *
+ * RimeEngine 只导出了 XK_BACKSPACE…XK_NEXT 这几个常用键，Delete 没导出，
+ * 这里补一个本地常量（与 librime 的 XK_Delete 一致）。
+ * 之前 KEYCODE_DEL 和 KEYCODE_FORWARD_DEL 都被映射成 XK_BACKSPACE，
+ * 于是「Delete」的表现和退格一样（组合态删前一个字而不是后一个字）。
+ */
+const XK_DELETE = 0xFFFF;
+
+/** 上屏后回删的时间窗：超过这么久再按退格就是普通删字 */
+const UNDO_COMMIT_WINDOW_MS = 5000;
+/**
+ * 上屏刚结束时宿主自己也会发一次光标变化；这段时间内的光标事件不算「用户动了光标」，
+ * 否则撤销永远不生效。（取 600ms：人手挪光标远大于这个间隔）
+ */
+const UNDO_COMMIT_CURSOR_GRACE_MS = 600;
 
 export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   private client: inputMethodEngine.InputClient | undefined = undefined;
@@ -79,6 +103,12 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   /** Shift 单独按一下 = 中英切换 */
   private shiftDownAt: number = 0;
   private otherKeyDuringShift: boolean = false;
+  /**
+   * 刚上屏的整段文字与时刻：组合态为空时按一次退格整段撤回（Rime/微信同款），
+   * 期间只要有新输入或光标变化就清掉，避免误删用户自己打的字。
+   */
+  private lastCommitText: string = '';
+  private lastCommitAt: number = 0;
   /** 组合态回车被消费的时刻：用于连 keyUp 一起吃掉，避免浏览器地址栏拿 keyUp 去导航 */
   private enterConsumedAt: number = 0;
   /** 上一次「组合态提交」按键的真实 keyCode（回车与空格同码 2050 时靠它配对 keyUp） */
@@ -176,6 +206,10 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
         this.controller = kbController;
         this.client = textClient;
         this.preeditLen = 0;
+        // 换输入框了：上一段上屏的撤销记录不能再跨框生效
+        this.clearLastCommit();
+        this.shiftDownAt = 0;
+        this.otherKeyDuringShift = false;
         // 诊断：扩展进程的 filesDir 到底是什么（app 与扩展可能不是同一个沙箱）
         hilog.info(DOMAIN, TAG, 'ext filesDir=%{public}s', this.context.filesDir);
         // 切窗口/换输入框时上一个会话可能没有 inputStop（实测切窗不触发），
@@ -227,6 +261,10 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       RimeEngine.clear();
       RimeEngine.clearPanelStorage();
       this.preeditLen = 0;
+      this.clearLastCommit();
+      // 切走时可能还按着 Shift（keyUp 收不到）：复位，否则回来以后字母全变大写直上屏
+      this.shiftDownAt = 0;
+      this.otherKeyDuringShift = false;
       this.client = undefined;
       this.forceHidePanel();
       this.hideStatusBar();
@@ -289,6 +327,14 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       this.caretX = x;
       this.caretY = y;
       this.caretH = height;
+      // 用户自己挪了光标（或在别处编辑过）：上屏撤销记录作废。
+      // 刚上屏那一瞬间宿主也会发一次光标变化，所以留一个宽限窗，
+      // 否则「上屏后按退格整段撤回」永远进不去。
+      if (this.lastCommitText.length > 0
+        && Date.now() - this.lastCommitAt > UNDO_COMMIT_CURSOR_GRACE_MS) {
+        hilog.debug(DOMAIN, TAG, 'caret moved after commit, undo record dropped');
+        this.clearLastCommit();
+      }
       if (this.panelVisible) {
         this.placePanel();
       }
@@ -305,8 +351,9 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   }
 
   private handleKeyEvent(event: InputKeyEvent): boolean {
-    hilog.debug(DOMAIN, TAG, 'ev action=%{public}d uni=%{public}d code=%{public}d ctrl=%{public}s alt=%{public}s',
-      event.action, event.unicodeChar, event.key.code, String(event.ctrlKey), String(event.altKey));
+    hilog.debug(DOMAIN, TAG, 'ev action=%{public}d uni=%{public}d code=%{public}d ctrl=%{public}s alt=%{public}s shift=%{public}s',
+      event.action, event.unicodeChar, event.key.code, String(event.ctrlKey), String(event.altKey),
+      String(event.shiftKey));
     // 按下与抬起各来一次，只处理按下，否则字符会重复、退格会删两次
     if (event.action !== Action.DOWN) {
       return false;
@@ -341,6 +388,20 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
         this.ctrlSuppressUntil = Date.now() + 80;
       }
       return false;
+    }
+    // 按住 Shift 打字母：直接上屏大写字母，不进引擎、也不切 ascii 模式。
+    // 与「Shift 单击切中英」不冲突：那种情况下期间没有任何字母键，
+    // keyUp 里靠 otherKeyDuringShift 区分（这里置位）。
+    // 密码框 / 地址栏这类字段不接管：那边 insertTextSync 不可靠，交给宿主自己插入。
+    if (!this.privateMode && !this.asciiField && this.isShiftHeld(event)) {
+      const upper: string = this.shiftLetter(event);
+      if (upper.length > 0) {
+        if (this.shiftDownAt > 0) {
+          this.otherKeyDuringShift = true;
+        }
+        this.commitDirect(upper);
+        return true;
+      }
     }
     const sym: number = this.toKeysym(event);
     if (sym < 0) {
@@ -425,6 +486,19 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       this.recentResult.clear();
       this.recentKeys.set(sym, now);
     }
+    // 退格：组合态为空、且 5s 内刚上屏过一整段 → 把那一整段撤回（Rime/微信同款）。
+    // 按住 Shift 时的退格不进这条分支，照旧交给引擎/宿主删一个字。
+    if (sym === XK_BACKSPACE && this.shiftDownAt === 0 && this.undoLastCommit()) {
+      this.recentResult.set(sym, true);
+      return true;
+    }
+    // Delete = 删光标后一个字符：组合态交给引擎处理，非组合态还给宿主自己删。
+    if (sym === XK_DELETE && RimeEngine.context().preedit.length === 0) {
+      this.clearLastCommit();
+      this.recentResult.set(sym, false);
+      hilog.debug(DOMAIN, TAG, 'delete without composition, pass through');
+      return false;
+    }
     // 候选数上限：面板只显示 candLimit 条（见 Panel.visibleCandidates），
     // 但 librime 一页仍是 9 条，数字键能选到屏幕上看不见的第 6–9 个。
     // 这里把越界的数字键吃掉：既不能选中隐藏候选，也不能把 "7" 打进输入框。
@@ -437,6 +511,10 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     const consumed: boolean = this.safeKey(sym);
     this.recentResult.set(sym, consumed);
     this.syncEditor(consumed);
+    // 组合态里又有了编码：用户已经在输入下一段，上屏撤销记录作废
+    if (RimeEngine.context().preedit.length > 0) {
+      this.clearLastCommit();
+    }
     this.updatePanelVisibility();
     return consumed;
   }
@@ -541,8 +619,28 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     if (code === KEYCODE_SPACE) {
       return 0x20;
     }
-    if (code === KEYCODE_DEL || code === KEYCODE_FORWARD_DEL) {
+    if (code === KEYCODE_DEL) {
       return XK_BACKSPACE;
+    }
+    if (code === KEYCODE_FORWARD_DEL) {
+      // Delete（删光标后一个字符）≠ 退格，keysym 也不同（XK_Delete = 0xFFFF）
+      return XK_DELETE;
+    }
+    // Rime 官方 key_binder：- / , 上一页，= / . 下一页。
+    // 这里把**真实标点 keysym** 交给引擎，由 key_binder 与 punctuator 决定：
+    //   - 有候选时 -/= 翻页，,/. 按 page 状态翻页（首页的 , 仍是标点，与官方一致）
+    //   - 无候选时按标点规则上屏（, → ，  . → 。），不必在 ArkTS 里硬编码
+    if (code === KEYCODE_MINUS) {
+      return 0x2D;
+    }
+    if (code === KEYCODE_EQUALS) {
+      return 0x3D;
+    }
+    if (code === KEYCODE_COMMA) {
+      return 0x2C;
+    }
+    if (code === KEYCODE_PERIOD) {
+      return 0x2E;
     }
     if (code === KEYCODE_ENTER) {
       return XK_RETURN;
@@ -577,8 +675,24 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       return event.unicodeChar;
     }
     const code: number = event.key.code;
-    if (code === KEYCODE_DEL || code === KEYCODE_FORWARD_DEL) {
+    if (code === KEYCODE_DEL) {
       return XK_BACKSPACE;
+    }
+    if (code === KEYCODE_FORWARD_DEL) {
+      return XK_DELETE;
+    }
+    // 标点：正常情况下 unicodeChar 已经给出同样的 keysym，这里兜住 unicodeChar 为空的事件
+    if (code === KEYCODE_MINUS) {
+      return 0x2D;
+    }
+    if (code === KEYCODE_EQUALS) {
+      return 0x3D;
+    }
+    if (code === KEYCODE_COMMA) {
+      return 0x2C;
+    }
+    if (code === KEYCODE_PERIOD) {
+      return 0x2E;
     }
     if (code === KEYCODE_ENTER) {
       return XK_RETURN;
@@ -626,6 +740,8 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     if (client === undefined) {
       return;
     }
+    // 记下「刚上屏的这一段」：组合态为空时按一次退格可以整段撤回
+    this.rememberCommit(text);
     this.enqueueEditorOp(async () => {
       await this.deletePreeditAsync(client);
       // 先用同步接口；Web 类编辑框（浏览器地址栏）上同步接口会“返回成功但不写入”，
@@ -650,6 +766,99 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
         } catch (e) {
           hilog.error(DOMAIN, TAG, 'insertText async threw: %{public}s', (e as Error).message);
         }
+      }
+      this.updatePanelVisibility();
+    });
+  }
+
+  /** 记一段「刚上屏」的文字，供退格整段撤回（只记长度有意义的整段，不记空串） */
+  private rememberCommit(text: string): void {
+    if (text.length === 0) {
+      return;
+    }
+    this.lastCommitText = text;
+    this.lastCommitAt = Date.now();
+  }
+
+  private clearLastCommit(): void {
+    this.lastCommitText = '';
+    this.lastCommitAt = 0;
+  }
+
+  /**
+   * 上屏后回删：组合态为空时按一次退格，把「刚上屏的那一段」整段撤掉。
+   *
+   * 语义与 Rime/微信输入法一致：撤回的是**一段**，不是删一个字。
+   * 生效条件：5s 内、组合态为空、没有候选、期间没有新输入或光标变化
+   * （那些动作在上面各处 clearLastCommit）。
+   * 返回 true 表示这次退格已被处理，调用方**不要**再把 BackSpace 送给引擎或宿主，
+   * 否则会删两次。
+   *
+   * 真机风险：客户端的 deleteBackwardSync 可能是「假删除」（AirNotePad 已证实
+   * 返回成功但一个字都不删）。那种情况下用户第一次按「没反应」，第二次按就走普通
+   * 删字——因为记录在这里已经清空，所以不会删两次。
+   */
+  private undoLastCommit(): boolean {
+    if (this.lastCommitText.length === 0) {
+      return false;
+    }
+    if (Date.now() - this.lastCommitAt > UNDO_COMMIT_WINDOW_MS) {
+      this.clearLastCommit();
+      return false;
+    }
+    const ctx = RimeEngine.context();
+    if (ctx.preedit.length > 0 || ctx.candidates.length > 0) {
+      return false;
+    }
+    const client = this.client;
+    if (client === undefined) {
+      this.clearLastCommit();
+      return false;
+    }
+    const n: number = this.lastCommitText.length;
+    this.clearLastCommit();
+    hilog.info(DOMAIN, TAG, 'undo last commit, deleteBackwardSync n=%{public}d', n);
+    this.enqueueEditorOp(async () => {
+      try {
+        client.deleteBackwardSync(n);
+        hilog.info(DOMAIN, TAG, 'undo commit deleted n=%{public}d', n);
+      } catch (e) {
+        hilog.warn(DOMAIN, TAG, 'undo commit delete failed: %{public}s', (e as Error).message);
+      }
+    });
+    return true;
+  }
+
+  /** 按住 Shift 时的字母键：keyCode → 大写字母；不是 A–Z 返回空串 */
+  private shiftLetter(event: InputKeyEvent): string {
+    const code: number = event.key.code;
+    if (code < KEYCODE_A || code > KEYCODE_Z) {
+      return '';
+    }
+    return String.fromCharCode(97 + (code - KEYCODE_A)).toUpperCase();
+  }
+
+  /**
+   * Shift 是否按住：keyEvent 通道的修饰键最准；keyDown 记下的 shiftDownAt 作兜底
+   * （keyUp / inputStart / inputStop 都会复位，避免按住 Shift 切窗导致状态卡住）。
+   */
+  private isShiftHeld(event: InputKeyEvent): boolean {
+    return event.shiftKey || this.shiftDownAt > 0;
+  }
+
+  /** 不经引擎直接写一段文本到宿主（Shift+字母的临时英文直上屏） */
+  private commitDirect(text: string): void {
+    const client = this.client;
+    if (client === undefined || text.length === 0) {
+      return;
+    }
+    this.rememberCommit(text);
+    this.enqueueEditorOp(async () => {
+      try {
+        client.insertTextSync(text);
+        hilog.debug(DOMAIN, TAG, 'insertTextSync direct len=%{public}d', text.length);
+      } catch (e) {
+        hilog.warn(DOMAIN, TAG, 'insertTextSync direct failed: %{public}s', (e as Error).message);
       }
       this.updatePanelVisibility();
     });

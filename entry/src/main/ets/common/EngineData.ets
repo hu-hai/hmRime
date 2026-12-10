@@ -196,6 +196,142 @@ function ensureDir(path: string): void {
   }
 }
 
+// ------------------------------------------------ 部署保护带：build.bak + .deploy-marker
+
+/**
+ * 部署期间的保护带。
+ *
+ * 为什么需要：librime 的部署在后台线程里改 build/，而输入法扩展进程会随会话结束
+ * 被系统杀掉（用户切走、内存回收）。部署跑到一半被杀，build/ 里就留着「一半产物」：
+ * 有词典表没有编译好的 <schema>.schema.yaml，表现是「有拼音没候选」或方案退化成
+ * .default。这种现场以前只能整目录清空重来，白等一次 10 秒级部署。
+ *
+ * 约定（三条，别拆开看）：
+ *   1. 备份是**复制** build/ → build.bak，不是改名。改名后新 build 是空目录，
+ *      librime 会把 13MB 的 luna_pinyin.table.bin 全部重建（40~60s）；
+ *      复制保留索引表，部署只做配置编译（1~3s）。
+ *   2. marker 写在 build/ 里面，部署成功才删。marker 还在 = 上次部署没走完，
+ *      启动时据此自愈，不必依赖 .session 那种「整个进程崩溃」的粗粒度判断。
+ *   3. 回滚顺序必须是「先删半成品、再改名」：rename 不能覆盖非空目录，
+ *      而且 librime 增量部署看到残留文件会误判 checksum，反而继续用坏表。
+ *
+ * 没有 bak（首次部署）时回滚 = 清空 build，让下一次部署从 yaml 重建；
+ * 预编译索引由 seedPrebuild 在启动时重新铺，不会因此丢表。
+ */
+export const DEPLOY_MARKER = '.deploy-marker';
+
+export function buildBackupDir(userDir: string): string {
+  return `${userDir}/build.bak`;
+}
+
+export function deployMarkerPath(userDir: string): string {
+  return `${userDir}/build/${DEPLOY_MARKER}`;
+}
+
+function pathExists(path: string): boolean {
+  try {
+    return fs.accessSync(path);
+  } catch (e) {
+    return false;
+  }
+}
+
+/** 递归复制目录（备份用；rename 跨目录不保证原子，且 build 得留在原地继续部署） */
+function copyTree(src: string, dst: string): void {
+  ensureDir(dst);
+  let names: string[] = [];
+  try {
+    names = fs.listFileSync(src);
+  } catch (e) {
+    return;
+  }
+  for (const name of names) {
+    const from: string = `${src}/${name}`;
+    const to: string = `${dst}/${name}`;
+    let st: fs.Stat | null = null;
+    try {
+      st = fs.statSync(from);
+    } catch (e) {
+      continue;
+    }
+    if (st.isDirectory()) {
+      copyTree(from, to);
+      continue;
+    }
+    try {
+      fs.copyFileSync(from, to);
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'backup copy %{public}s failed', from);
+    }
+  }
+}
+
+/** 部署前：备份现有 build 并打 marker。返回是否做了备份（首次部署没有旧 build）。 */
+export function beginDeployGuard(userDir: string): boolean {
+  const build: string = `${userDir}/build`;
+  let made: boolean = false;
+  if (pathExists(build)) {
+    removeTree(buildBackupDir(userDir));
+    copyTree(build, buildBackupDir(userDir));
+    made = true;
+  } else {
+    ensureDir(build);
+  }
+  try {
+    const file = fs.openSync(deployMarkerPath(userDir), fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+    fs.writeSync(file.fd, `${Date.now()}`);
+    fs.closeSync(file);
+  } catch (e) {
+    hilog.warn(DOMAIN, TAG, 'write deploy marker failed');
+  }
+  return made;
+}
+
+/** 部署成功：删 marker 与备份，当前 build 成为下次的「上次可用版本」 */
+export function commitDeployGuard(userDir: string): void {
+  try {
+    fs.unlinkSync(deployMarkerPath(userDir));
+  } catch (e) {
+    // 没有就算了
+  }
+  removeTree(buildBackupDir(userDir));
+}
+
+/** 部署失败：有备份就回滚，否则清空半成品。返回是否真的回滚成功。 */
+export function rollbackDeployGuard(userDir: string): boolean {
+  try {
+    fs.unlinkSync(deployMarkerPath(userDir));
+  } catch (e) {
+    // 同上
+  }
+  const build: string = `${userDir}/build`;
+  const bak: string = buildBackupDir(userDir);
+  if (!pathExists(bak)) {
+    removeTree(build);
+    return false;
+  }
+  removeTree(build);
+  try {
+    fs.renameSync(bak, build);
+    return true;
+  } catch (e) {
+    hilog.error(DOMAIN, TAG, 'rollback rename failed: %{public}s', (e as BusinessError).message);
+    return false;
+  }
+}
+
+/**
+ * 启动自愈：marker 残留说明上次部署被打断。
+ * 有备份 → 回滚到上次可用的 build；没有 → 清空半成品，让本次部署从头编。
+ * 返回 'none' | 'restored' | 'cleared'。
+ */
+export function healInterruptedDeploy(userDir: string): string {
+  if (!pathExists(deployMarkerPath(userDir))) {
+    return 'none';
+  }
+  return rollbackDeployGuard(userDir) ? 'restored' : 'cleared';
+}
+
 /**
  * 返回 sharedDataDir；重复调用时仅在缺失文件或版本变化时重新拷贝。
  */

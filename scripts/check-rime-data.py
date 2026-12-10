@@ -140,8 +140,11 @@ def check_encodings():
 
 
 def check_sizes():
+    # 上界只防「被整体重写/截断」，不是精确值，留够正常补词的空间：
+    # luna_pinyin.dict.yaml 在 f055ad7 补了词频权重（每行末尾多一个 \t权重），
+    # 体积从 ~0.9MB 长到 1.14MB，属正常；再用旧阈值会误报。
     expect = {
-        'luna_pinyin.dict.yaml': (800_000, 950_000),
+        'luna_pinyin.dict.yaml': (800_000, 1_400_000),
         'essay.txt': (5_000_000, 6_500_000),
     }
     for name, (low, high) in expect.items():

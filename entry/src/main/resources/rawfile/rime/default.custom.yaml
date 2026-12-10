@@ -1,5 +1,5 @@
 patch:
   schema_list:
-    - {schema: double_pinyin}
     - {schema: luna_pinyin}
+    - {schema: double_pinyin}
     - {schema: double_pinyin_fuzhu}

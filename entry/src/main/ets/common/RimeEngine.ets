@@ -9,7 +9,10 @@
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
-import { prepareRimeData, prepareUserData, prepareCustomData, packagedDataVersion, seedPrebuild } from './EngineData';
+import {
+  prepareRimeData, prepareUserData, prepareCustomData, packagedDataVersion, seedPrebuild,
+  beginDeployGuard, commitDeployGuard, rollbackDeployGuard, healInterruptedDeploy
+} from './EngineData';
 import { syncFuzzyPatches, BUILTIN_SCHEMAS, SchemaEntry } from './SchemeImport';
 import { currentSettings, loadSettings, saveSettings, RimeSettings } from './Settings';
 import { PatchBlock, patchKeysAt } from './RimeConfigWriter';
@@ -303,6 +306,13 @@ class RimeEngineImpl {
       const sharedDir = prepareRimeData(context);
       this.sharedDir = sharedDir;
       const userDirForLog: string = prepareUserData(context);
+      // 上次部署被打断（进程在写 build 时被杀）：有 bak 就回滚到上次可用版本，
+      // 没有就清空半成品。放在 seedPrebuild 之前，回滚出来的 build 还能被补齐索引。
+      const healed: string = healInterruptedDeploy(userDirForLog);
+      if (healed !== 'none') {
+        hilog.warn(DOMAIN, TAG, 'interrupted deploy healed: %{public}s', healed);
+        this.diag(`deploy healed ${healed}`);
+      }
       // 诊断：数据版本 / 戳 / lua 目录 / build 内容，四个值能区分"没铺数据"和"没部署"
       try {
         const ver: string = packagedDataVersion(context);
@@ -370,6 +380,9 @@ class RimeEngineImpl {
       if (!ok) {
         this.errorText = '引擎初始化失败：' + lastError();
         this.initializing = undefined;
+        // 面板按 KEY_ERROR 非空显示「重试」；没有按键事件时 publish 不会跑，必须主动推一次
+        panelStorage.setOrCreate(KEY_STATUS, this.errorText);
+        panelStorage.setOrCreate<string>(KEY_ERROR, this.errorText);
         return false;
       }
       // lua 插件是否编进引擎（registry 只在 RimeSetup 之后才有组件）
@@ -434,7 +447,14 @@ class RimeEngineImpl {
           String(Date.now()), (e as Error).message);
       }
       this.ready = true;
-      this.errorText = '';
+      if (this.errorText.length > 0) {
+        // 部署失败但已回滚到上次可用的 build：会话仍能打字，错误文案要留着——
+        // 面板靠 KEY_ERROR 显示「重试」，清掉就等于把唯一的恢复入口藏起来。
+        panelStorage.setOrCreate<string>(KEY_ERROR, this.errorText);
+        panelStorage.setOrCreate(KEY_STATUS, this.errorText);
+      } else {
+        this.errorText = '';
+      }
       // 恢复上次的输入状态（相当于 Rime 里「配置改完重新部署后按配置生效」）
       this.applySavedModes();
       this.pushPanelKeys(loadSettings(context));
@@ -451,6 +471,8 @@ class RimeEngineImpl {
       hilog.error(DOMAIN, TAG, 'init failed: %{public}s', (e as Error).message);
       this.errorText = '引擎初始化异常：' + (e as Error).message;
       this.initializing = undefined;
+      panelStorage.setOrCreate(KEY_STATUS, this.errorText);
+      panelStorage.setOrCreate<string>(KEY_ERROR, this.errorText);
       return false;
     }
   }
@@ -694,16 +716,17 @@ class RimeEngineImpl {
     this.ensureUserSchemaList();
     const missing: string[] = this.checkSchemaList();
     if (missing.length > 0) {
-      hilog.error(DOMAIN, TAG, 'deploy aborted, missing schemas: %{public}s', missing.join(','));
-      panelStorage.setOrCreate(KEY_STATUS, '部署失败：缺少方案 ' + missing.join('/'));
-      return false;
+      // 部署还没开始，build 一个字节都没动：不用备份/回滚，直接给可重试的失败
+      return this.deployFailed(userDir, '部署失败：缺少方案 ' + missing.join('/'), false);
     }
+    // 保护带：先备份上次可用的 build 并打 marker。失败或被打断都能回到可用状态，
+    // 不再出现「部署失败 → 停在半成品 build → 打字没候选 → 只能重启碰运气」。
+    beginDeployGuard(userDir);
     panelStorage.setOrCreate(KEY_STATUS, '部署中…（首次约需 2 分钟）');
     const started: boolean = await deployEngine();
     if (!started) {
-      panelStorage.setOrCreate(KEY_STATUS, '部署失败：引擎未接受部署请求');
       hilog.error(DOMAIN, TAG, 'deployEngine refused');
-      return false;
+      return this.deployFailed(userDir, '部署失败：引擎未接受部署请求', true);
     }
     // librime 的部署在后台线程里跑，JS 的 promise 会提前 resolve，
     // 必须等它自己报「finished updating schemas: N success, M failure」。
@@ -711,11 +734,12 @@ class RimeEngineImpl {
     hilog.info(DOMAIN, TAG, 'deploy build done=%{public}s', String(built));
     if (!built) {
       // 失败原因必须一眼能看到，不要再让人翻日志
-      const reason: string = this.deployErrorText(userDir);
-      panelStorage.setOrCreate(KEY_STATUS, '部署失败：' + reason);
-      hilog.error(DOMAIN, TAG, 'deploy failed: %{public}s', reason);
-      return false;
+      return this.deployFailed(userDir, '部署失败：' + this.deployErrorText(userDir), true);
     }
+    // 成功：删 marker 与 bak，当前 build 成为下次的「上次可用版本」
+    commitDeployGuard(userDir);
+    this.errorText = '';
+    panelStorage.setOrCreate<string>(KEY_ERROR, '');
     panelStorage.setOrCreate(KEY_STATUS, '部署完成');
     // 状态文字只做一次性提示，8 秒后自动消失，避免残留在空候选框里。
     setTimeout(() => {
@@ -730,6 +754,31 @@ class RimeEngineImpl {
       hilog.warn(DOMAIN, TAG, 'write deploy stamp failed');
     }
     return true;
+  }
+
+  /**
+   * 部署失败统一出口。
+   *
+   * 三个动作必须一起做，缺一个用户就卡死：
+   *   1. 写 KEY_STATUS 与 KEY_ERROR —— 面板的「重试」按钮是按 KEY_ERROR 非空显示的，
+   *      只写 status 的话按钮永远不出现；重试本身走 RimeEngine.requestRetry() → retry()。
+   *   2. 有备份就回滚（删半成品、bak 改名回来），保证失败之后引擎仍能加载上次的方案。
+   *   3. 把原因写进 hilog，方便从日志还原。
+   */
+  private deployFailed(userDir: string, message: string, guarded: boolean): boolean {
+    let text: string = message;
+    if (guarded) {
+      const restored: boolean = rollbackDeployGuard(userDir);
+      if (restored) {
+        text = message + '（已回滚到上次可用版本）';
+      }
+      hilog.warn(DOMAIN, TAG, 'deploy rollback restored=%{public}s', String(restored));
+    }
+    this.errorText = text;
+    panelStorage.setOrCreate(KEY_STATUS, text);
+    panelStorage.setOrCreate<string>(KEY_ERROR, text);
+    hilog.error(DOMAIN, TAG, 'deploy failed: %{public}s', text);
+    return false;
   }
 
   private async deployIfChanged(userDir: string): Promise<boolean> {
@@ -1088,8 +1137,16 @@ class RimeEngineImpl {
   retry(context: common.Context): void {
     hilog.info(DOMAIN, TAG, 'retry requested');
     this.errorText = '';
+    panelStorage.setOrCreate<string>(KEY_ERROR, '');
     this.ready = false;
     this.initializing = undefined;
+    // 重试必须真的重部署一次：若上次失败后 build 已回滚，指纹和 .deployed 戳可能
+    // 又对上了，deployIfChanged 会直接跳过，用户点「重试」看起来什么都没发生。
+    try {
+      fs.unlinkSync(prepareUserData(context) + '/.deployed');
+    } catch (e) {
+      // 没有戳更好：本来就会部署
+    }
     initPanelState();
     this.ensureReady(context)
       .then((ok: boolean) => {
