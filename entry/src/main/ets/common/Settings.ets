@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 用户设置（候选数 / 字号 / 深浅色 / 注释）。
  *
  * 存储：`<应用级 filesDir>/rime-user/default.custom.yaml` —— **就是 librime 官方的补丁文件**
@@ -26,7 +26,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { DEFAULT_CUSTOM, PatchBlock, atomicWriteText, ensureDir, fileExists, mergeBlocks,
   patchUserDefault, readPatchBlocks, stripComment, unquote, userDefaultCustomPath,
   
-  rimeUserDir } from './RimeConfigWriter';
+  rimeUserDir, rimeSharedDir, readTextOrEmpty } from './RimeConfigWriter';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/Settings';
@@ -197,7 +197,47 @@ function legacySettingsPaths(context: common.Context): string[] {
 
 /** 随包 shared 数据里的同名补丁（schema_list 与 menu/page_size 在这里被登记） */
 function sharedDefaultCustomPath(context: common.Context): string {
-  return appLevelFilesDir(context) + '/rime-shared/' + FILE_NAME;
+  return rimeSharedDir(context) + '/' + FILE_NAME;
+}
+
+/**
+ * 从 shared 版 default.custom.yaml 里抠出 `schema_list:` 段，作为用户文件缺失时的兜底。
+ * 取不到（shared 被删/被改坏）就退回内置三方案：宁可少一个方案，也不能让部署整体失败。
+ */
+function schemaListBlock(context: common.Context): PatchBlock | null {
+  const text: string = readTextOrEmpty(sharedDefaultCustomPath(context));
+  if (text.length > 0) {
+    const lines: string[] = text.split('\n');
+    let start: number = -1;
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].replace(/\s+$/, '') === '  schema_list:') {
+        start = i;
+        break;
+      }
+    }
+    if (start >= 0) {
+      const block: string[] = [lines[start]];
+      for (let j = start + 1; j < lines.length; j++) {
+        const line: string = lines[j];
+        if (line.trim().length === 0) {
+          continue;
+        }
+        // 只收属于本段的子行（4 空格缩进的列表项/属性）
+        if (!line.startsWith('    ')) {
+          break;
+        }
+        block.push(line.replace(/\s+$/, ''));
+      }
+      if (block.length > 1) {
+        return { key: 'schema_list', lines: block } as PatchBlock;
+      }
+    }
+  }
+  return {
+    key: 'schema_list',
+    lines: ['  schema_list:', '    - schema: luna_pinyin', '    - schema: double_pinyin',
+      '    - schema: double_pinyin_fuzhu']
+  } as PatchBlock;
 }
 
 /** 迁移后旧文件的留档名（不删，便于用户回滚/对照） */
@@ -443,6 +483,13 @@ export function loadSettings(context: common.Context, force: boolean = false): R
     version++;
     hilog.info(DOMAIN, TAG, 'loaded limit=%{public}d size=%{public}d dark=%{public}s comment=%{public}s',
       cache.candidateLimit, cache.fontSize, cache.darkMode, String(cache.showComment));
+    // 自愈：用户目录的 default.custom.yaml 遮蔽了 shared 版，一旦它没有 schema_list，
+    // librime 就回落到上游 default.yaml（bopomofo/cangjie5/…）→ `missing input schema`。
+    // 只落盘不广播（persistSettings），避免「写盘→广播→再进来」的自我循环。
+    if (seenKeys.indexOf('schema_list') < 0) {
+      hilog.warn(DOMAIN, TAG, 'schema_list missing in user patch, restoring');
+      persistSettings(context, cache);
+    }
   } catch (e) {
     hilog.warn(DOMAIN, TAG, 'read failed: %{public}s', String(e));
   }
@@ -576,6 +623,16 @@ function writeSettings(context: common.Context, next: RimeSettings, broadcast: b
   const items: PatchBlock[] = exists
     ? all.filter((b: PatchBlock) => present.indexOf(b.key) < 0 || !sameSetting(b.key, clean, base))
     : all;
+  // schema_list 必须留在用户文件里：librime 只认 user 目录那一份 default.custom.yaml，
+  // 它覆盖掉 shared 版之后，共享版里的 schema_list 就一起被遮蔽，回落到上游 default.yaml
+  // 的 bopomofo / cangjie5 / … → 部署 4 个 failure 并报 `missing input schema: bopomofo`。
+  // 真机 2026-12-10：导入只带 menu/page_size 的配置后正是这个现象。缺就补回。
+  if (items.length === 0 || present.indexOf('schema_list') < 0) {
+    const listBlock: PatchBlock | null = schemaListBlock(context);
+    if (listBlock !== null) {
+      items.push(listBlock);
+    }
+  }
   let ok: boolean = true;
   if (!exists || items.length > 0) {
     ok = patchUserDefault(context, items, HEADER_LINES);

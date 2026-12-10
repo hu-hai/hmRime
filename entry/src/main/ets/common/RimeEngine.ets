@@ -571,6 +571,64 @@ class RimeEngineImpl {
    * 注意不能只看「用户文件存在」：设置页在用户文件里只写 hmrime/* 键时，
    * schema_list 仍来自 shared，直接用用户文件会把列表读空。
    */
+  /**
+   * 部署前把 schema_list 补回用户目录的 default.custom.yaml（若缺失）。
+   *
+   * librime 复刻了 Rime 的 patch 语义：同一个配置名只吃**一份** `.custom.yaml`，
+   * 用户目录那份存在时 shared 版被整体遮蔽。用户从别的平台导入一份只带
+   * `menu/page_size` 的配置后，schema_list 就回到上游 `default.yaml` 的
+   * bopomofo/cangjie5/…，部署以 `missing input schema: bopomofo` 失败。
+   */
+  private ensureUserSchemaList(): void {
+    const path: string = this.userDefaultCustom();
+    let text: string = '';
+    try {
+      text = fs.readTextSync(path);
+    } catch (e) {
+      return;
+    }
+    if (text.length === 0 || text.indexOf('schema_list:') >= 0) {
+      return;
+    }
+    let listText: string = '';
+    try {
+      const shared: string = fs.readTextSync(`${this.sharedDir}/default.custom.yaml`);
+      const lines: string[] = shared.split('\n');
+      let start: number = -1;
+      for (let i = 0; i < lines.length; i++) {
+        if (lines[i].replace(/\s+$/, '') === '  schema_list:') {
+          start = i;
+          break;
+        }
+      }
+      if (start >= 0) {
+        const block: string[] = [];
+        for (let j = start; j < lines.length; j++) {
+          if (j > start && lines[j].trim().length > 0 && !lines[j].startsWith('    ')) {
+            break;
+          }
+          block.push(lines[j].replace(/\s+$/, ''));
+        }
+        listText = block.join('\n');
+      }
+    } catch (e) {
+      listText = '';
+    }
+    if (listText.length === 0) {
+      listText = '  schema_list:\n    - schema: luna_pinyin\n    - schema: double_pinyin\n'
+        + '    - schema: double_pinyin_fuzhu';
+    }
+    try {
+      const sep: string = text.endsWith('\n') ? '' : '\n';
+      const file = fs.openSync(path, fs.OpenMode.WRITE_ONLY | fs.OpenMode.APPEND);
+      fs.writeSync(file.fd, sep + listText + '\n');
+      fs.closeSync(file);
+      hilog.warn(DOMAIN, TAG, 'schema_list restored into user patch');
+    } catch (e) {
+      hilog.error(DOMAIN, TAG, 'restore schema_list failed');
+    }
+  }
+
   private effectiveSchemaListText(): string {
     const shared: string = `${this.sharedDir}/default.custom.yaml`;
     const candidates: string[] = [this.userDefaultCustom(), shared, `${this.sharedDir}/default.yaml`];
@@ -629,6 +687,11 @@ class RimeEngineImpl {
    * 部署/等待/失败原因这三步以前散落在三处，改一处漏一处，现在只留这一份。
    */
   private async runDeploy(userDir: string): Promise<boolean> {
+    // 用户目录的 default.custom.yaml 会**整体遮蔽** shared 版：它一旦不含 schema_list，
+    // librime 就回落到上游 default.yaml 的 bopomofo/cangjie5/…，整次部署报
+    // `missing input schema`（真机 2026-12-10 导入只带 menu/page_size 的配置后复现）。
+    // 部署前先把它补回用户文件，是这条链路唯一可靠的自愈点。
+    this.ensureUserSchemaList();
     const missing: string[] = this.checkSchemaList();
     if (missing.length > 0) {
       hilog.error(DOMAIN, TAG, 'deploy aborted, missing schemas: %{public}s', missing.join(','));
