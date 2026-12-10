@@ -15,7 +15,7 @@ export interface SizeVp {
   h: number;
 }
 
-export type StatusDragPhase = 'start' | 'move' | 'end' | 'reset';
+export type StatusDragPhase = 'start' | 'move' | 'end' | 'reset' | 'toggleKeyboard';
 
 let handler: ((dx: number, dy: number, phase: StatusDragPhase) => void) | undefined = undefined;
 

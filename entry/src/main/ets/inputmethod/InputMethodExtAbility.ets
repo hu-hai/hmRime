@@ -21,6 +21,9 @@ import { rimeFilesRoot, rimeUserDir } from '../common/RimeConfigWriter';
 import { readRequest, writeResult, exportDir, UserDictRequest, UserDictResult } from '../common/UserDict';
 import { userDictExportTo, userDictImportFrom, userDictBackupNow, pushStatus } from '../common/RimeEngine';
 import { onStatusDrag, PointVp, SizeVp, StatusDragPhase } from '../common/StatusBarBus';
+import { registerHideKeyboard, registerSoftKeyHandler } from '../common/KeyboardBus';
+import { keyboardHeightVp } from '../common/KeyboardLayout';
+import type { KeyDef } from '../common/KeyboardLayout';
 // 学习开关（user_dict）只在 RimeEngine 初始化时设过一次，运行期切不动；
 // RimeEngine 归 engine-data 所有，这里直接调原生 option 接口补上 live 路径。
 import { getOption, setOption } from 'libhmrime.so';
@@ -94,6 +97,9 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   private statusPanel: inputMethodEngine.Panel | undefined = undefined;
   /** 状态浮窗左上角（vp）；undefined = 还没拖动过，用默认右上角 */
   private statusPosVp: PointVp | undefined = undefined;
+  private keyboardPanel: inputMethodEngine.Panel | undefined = undefined;
+  private keyboardVisible: boolean = false;
+  private readonly keyboardStorage: LocalStorage = new LocalStorage();
   private statusDragAt: number = 0;
   /** 拖动起点（px）：页面报的是相对起点的累计位移，用「起点+累计」算绝对位置 */
   private statusDragBase: PointVp = { x: 0, y: 0 };
@@ -290,26 +296,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
         this.otherKeyDuringShift = false;
         return false;
       }
-      // 空格/回车/退格/ESC 不走 keyEvent 通道（真机实测），这里补一条通路。
-      const sym: number = this.keyCodeToSym(code);
-      if (sym < 0) {
-        return false;
-      }
-      // 该键刚被识别为 Ctrl/Alt 组合（keyEvent 通道先到），这里放行给宿主
-      if (sym === this.ctrlSuppressSym && Date.now() < this.ctrlSuppressUntil) {
-        return false;
-      }
-      const consumed: boolean = this.processSymbol(sym);
-      if (sym === XK_RETURN || code === KEYCODE_SPACE) {
-        // 浏览器地址栏：真机日志里「回车」上报的 keyCode 是 2050（与空格同码），
-        // 而 keyUp 时浏览器自己会拿它去导航。所以组合态下按下的
-        // 「回车/空格」都要记下**实际的 keyCode**，keyUp 才能配对吃掉。
-        this.enterConsumedAt = consumed ? Date.now() : 0;
-        this.enterCode = consumed ? code : 0;
-        hilog.info(DOMAIN, TAG, 'enter keyDown code=%{public}d consumed=%{public}s preedit=%{public}d',
-          code, String(consumed), RimeEngine.preeditLength());
-      }
-      return consumed;
+      return this.processThinKey(code);
     });
 
     kb.on('keyUp', (event: inputMethodEngine.KeyEvent) => {
@@ -330,6 +317,14 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
         return true;
       }
       return false;
+    });
+
+    // 屏幕键盘（SOFT_KEYBOARD 面板）→ 扩展：字符走引擎 key(sym,mask)，功能键走裸键通路
+    registerSoftKeyHandler((key: KeyDef, shift: boolean) => {
+      this.handleSoftKey(key, shift);
+    });
+    registerHideKeyboard(() => {
+      this.hideKeyboardPanel();
     });
 
     kb.on('keyEvent', (event: InputKeyEvent) => {
@@ -354,7 +349,123 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     });
   }
 
+  /**
+   * 裸键码处理通路（keyDown 通道 + 屏幕键盘共用）。
+   * 真机实测：空格/回车/退格/ESC 不走 keyEvent 通道，只能从这里进引擎。
+   */
+  private processThinKey(code: number): boolean {
+        // 空格/回车/退格/ESC 不走 keyEvent 通道（真机实测），这里补一条通路。
+        const sym: number = this.keyCodeToSym(code);
+        if (sym < 0) {
+          return false;
+        }
+        // 该键刚被识别为 Ctrl/Alt 组合（keyEvent 通道先到），这里放行给宿主
+        if (sym === this.ctrlSuppressSym && Date.now() < this.ctrlSuppressUntil) {
+          return false;
+        }
+        const consumed: boolean = this.processSymbol(sym);
+        if (sym === XK_RETURN || code === KEYCODE_SPACE) {
+          // 浏览器地址栏：真机日志里「回车」上报的 keyCode 是 2050（与空格同码），
+          // 而 keyUp 时浏览器自己会拿它去导航。所以组合态下按下的
+          // 「回车/空格」都要记下**实际的 keyCode**，keyUp 才能配对吃掉。
+          this.enterConsumedAt = consumed ? Date.now() : 0;
+          this.enterCode = consumed ? code : 0;
+          hilog.info(DOMAIN, TAG, 'enter keyDown code=%{public}d consumed=%{public}s preedit=%{public}d',
+            code, String(consumed), RimeEngine.preeditLength());
+        }
+    return consumed;
+  }
+
   // ---------------------------------------------------------------- 按键
+
+  // ---------------------------------------------------------------- 屏幕键盘
+
+  /** 屏幕键盘按键：字符走引擎 key(sym, mask)，功能键复用 processThinKey 的裸键通路 */
+  private handleSoftKey(key: KeyDef, shift: boolean): void {
+    const code: number = key.code;
+    const action: string = key.action;
+    hilog.debug(DOMAIN, TAG, 'soft key label=%{public}s action=%{public}s code=%{public}d shift=%{public}s',
+      key.label, action, code, String(shift));
+
+    if (action === 'ime') {
+      hilog.info(DOMAIN, TAG, 'soft key ime -> ascii_mode=%{public}s', String(RimeEngine.toggleAscii()));
+      RimeEngine.publish();
+      return;
+    }
+    if (code <= 0) {
+      return;
+    }
+    if (action !== '' && action !== 'space') {
+      // 退格/回车/Tab/方向键/ESC：与硬件裸键同一套处理
+      this.processThinKey(code);
+      return;
+    }
+    if (!RimeEngine.isReady()) {
+      return;
+    }
+    const base: string = key.base === undefined || key.base === '' ? key.label : key.base;
+    const sym: number = base.toLowerCase().charCodeAt(0);
+    // Shift 传 kShiftMask(=1)，由 librime 自己决定大小写，避免两层都转一次
+    if (sym > 0 && this.safeKey(sym, shift ? 1 : 0)) {
+      this.syncEditor(true);
+      this.updatePanelVisibility();
+    }
+  }
+
+  /** 屏幕键盘面板：SOFT_KEYBOARD + FLG_FIXED（系统负责贴底），按会话创建/复用 */
+  private async ensureKeyboardPanel(): Promise<boolean> {
+    const existing = this.keyboardPanel;
+    if (existing !== undefined) {
+      try {
+        await existing.show();
+        return true;
+      } catch (e) {
+        hilog.warn(DOMAIN, TAG, 'keyboard re-show failed');
+      }
+    }
+    try {
+      const info: inputMethodEngine.PanelInfo = {
+        type: inputMethodEngine.PanelType.SOFT_KEYBOARD,
+        flag: inputMethodEngine.PanelFlag.FLG_FIXED
+      };
+      const panel = await inputMethodEngine.getInputMethodAbility().createPanel(this.context, info);
+      const d = display.getDefaultDisplaySync();
+      const density: number = d.densityPixels > 0 ? d.densityPixels : 1;
+      const widthPx: number = Math.round(d.width * 0.98);
+      const heightPx: number = Math.round(keyboardHeightVp(true) * density);
+      await panel.setUiContent('inputmethod/pages/Keyboard', this.keyboardStorage);
+      await panel.resize(widthPx, heightPx);
+      await panel.moveTo(Math.round((d.width - widthPx) / 2),
+        Math.max(0, d.height - heightPx - Math.round(8 * density)));
+      await panel.show();
+      this.keyboardPanel = panel;
+      this.keyboardVisible = true;
+      hilog.info(DOMAIN, TAG, 'keyboard panel created %{public}dx%{public}d', widthPx, heightPx);
+      return true;
+    } catch (e) {
+      const err = e as BusinessError;
+      hilog.error(DOMAIN, TAG, 'create keyboard panel failed code=%{public}d', err.code);
+      return false;
+    }
+  }
+
+  private showKeyboardPanel(): void {
+    this.ensureKeyboardPanel().catch((e: BusinessError) => {
+      hilog.warn(DOMAIN, TAG, 'show keyboard failed code=%{public}d', e.code);
+    });
+  }
+
+  private hideKeyboardPanel(): void {
+    const panel = this.keyboardPanel;
+    if (panel === undefined) {
+      return;
+    }
+    panel.hide().catch((e: BusinessError) => {
+      hilog.warn(DOMAIN, TAG, 'hide keyboard failed code=%{public}d', e.code);
+    });
+    this.keyboardVisible = false;
+  }
+
 
   /** 在启用的方案之间循环切换（复用引擎侧的 cycleSchema，它会把新方案写回设置） */
   private cycleSchema(): void {
@@ -1116,6 +1227,16 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     const density: number = d.densityPixels > 0 ? d.densityPixels : 1;
     const w: number = Math.round(this.statusSizeVp.w * density);
     const h: number = Math.round(this.statusSizeVp.h * density);
+
+    if (phase === 'toggleKeyboard') {
+      // 长按状态浮窗：召唤/收起屏幕键盘（平板模式没有物理键盘时用）
+      if (this.keyboardVisible) {
+        this.hideKeyboardPanel();
+      } else {
+        this.showKeyboardPanel();
+      }
+      return;
+    }
 
     if (phase === 'reset') {
       // 双击回到右上角默认位：必须用真实尺寸，否则 w/h 传 0 会把窗口推到屏幕右外侧

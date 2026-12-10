@@ -394,6 +394,13 @@ struct StatusBarPanel {
         .width(W_TOGGLE)
         .height(20)
         .textAlign(TextAlign.Center)
+        .gesture(
+          LongPressGesture({ repeat: false })
+            .onAction(() => {
+              // 长按中/英：召唤/收起屏幕键盘（PC 平板模式没有物理键盘时用）
+              emitStatusDrag(0, 0, 'toggleKeyboard');
+            })
+        )
         .onClick(() => {
           hilog.info(DOMAIN, TAG, 'status bar toggle ascii');
           RimeEngine.toggleAscii();
