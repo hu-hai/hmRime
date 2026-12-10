@@ -20,6 +20,7 @@ import { prepareUserData } from '../common/EngineData';
 import { rimeFilesRoot, rimeUserDir } from '../common/RimeConfigWriter';
 import { readRequest, writeResult, exportDir, UserDictRequest, UserDictResult } from '../common/UserDict';
 import { userDictExportTo, userDictImportFrom, userDictBackupNow, pushStatus } from '../common/RimeEngine';
+import { onStatusDrag, PointVp, SizeVp, StatusDragPhase } from '../common/StatusBarBus';
 // 学习开关（user_dict）只在 RimeEngine 初始化时设过一次，运行期切不动；
 // RimeEngine 归 engine-data 所有，这里直接调原生 option 接口补上 live 路径。
 import { getOption, setOption } from 'libhmrime.so';
@@ -91,6 +92,13 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   private readyTimer: number = -1;
   private panel: inputMethodEngine.Panel | undefined = undefined;
   private statusPanel: inputMethodEngine.Panel | undefined = undefined;
+  /** 状态浮窗左上角（vp）；undefined = 还没拖动过，用默认右上角 */
+  private statusPosVp: PointVp | undefined = undefined;
+  private statusDragAt: number = 0;
+  /** 拖动起点（px）：页面报的是相对起点的累计位移，用「起点+累计」算绝对位置 */
+  private statusDragBase: PointVp = { x: 0, y: 0 };
+  /** 当前状态窗尺寸（vp），拖动钳制边界用 */
+  private statusSizeVp: SizeVp = { w: 84, h: 30 };
   private statusReady: boolean = false;
   private panelReady: boolean = false;
   /** 空面板看门狗：面板可见但引擎上下文为空时强制收起 */
@@ -1041,6 +1049,123 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
    * 状态栏常驻小面板（spike）：只显示中/英。
    * 目的是验证 2in1 上第三方输入法能否创建并常驻 STATUS_BAR 面板。
    */
+  // ------------------------------------------------ 状态浮窗位置
+
+  /** 位置文件：只放状态浮窗坐标，避免和 settings-v2.json 的多进程写冲突 */
+  private statusPosFile(): string {
+    return `${this.context.filesDir}/statusbar-pos.json`;
+  }
+
+  private loadStatusPos(): void {
+    try {
+      const raw: string = fs.readTextSync(this.statusPosFile()).trim();
+      const parts: string[] = raw.split(' ');
+      if (parts.length < 2) {
+        return;
+      }
+      const x: number = Number(parts[0]);
+      const y: number = Number(parts[1]);
+      if (!Number.isNaN(x) && !Number.isNaN(y)) {
+        this.statusPosVp = { x: x, y: y };
+      }
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'status pos load failed');
+    }
+  }
+
+  /** 纯文本落盘（"x y"，单位 vp）：避免 JSON 解析与多进程写 settings 的冲突 */
+  private saveStatusPos(): void {
+    const pos: PointVp | undefined = this.statusPosVp;
+    if (pos === undefined) {
+      return;
+    }
+    try {
+      const file = fs.openSync(this.statusPosFile(), fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE
+        | fs.OpenMode.TRUNC);
+      fs.writeSync(file.fd, `${pos.x} ${pos.y}`);
+      fs.closeSync(file);
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'status pos save failed');
+    }
+  }
+
+  /** 当前锚点（px）：记忆位置优先，否则右上角默认位；总是钳制在屏内 */
+  private statusAnchorPx(w: number, h: number, density: number): PointVp {
+    const d = display.getDefaultDisplaySync();
+    const maxX: number = Math.max(0, d.width - w);
+    const maxY: number = Math.max(0, d.height - h);
+    const pos: PointVp | undefined = this.statusPosVp;
+    if (pos === undefined) {
+      return {
+        x: Math.max(0, d.width - w - Math.round(16 * density)),
+        y: Math.round(16 * density)
+      };
+    }
+    return {
+      x: Math.min(maxX, Math.max(0, Math.round(pos.x * density))),
+      y: Math.min(maxY, Math.max(0, Math.round(pos.y * density)))
+    };
+  }
+
+  private handleStatusDrag(dx: number, dy: number, phase: StatusDragPhase): void {
+    const panel = this.statusPanel;
+    if (panel === undefined) {
+      return;
+    }
+    const d = display.getDefaultDisplaySync();
+    const density: number = d.densityPixels > 0 ? d.densityPixels : 1;
+    const w: number = Math.round(this.statusSizeVp.w * density);
+    const h: number = Math.round(this.statusSizeVp.h * density);
+
+    if (phase === 'reset') {
+      // 双击回到右上角默认位：必须用真实尺寸，否则 w/h 传 0 会把窗口推到屏幕右外侧
+      this.statusPosVp = undefined;
+      try {
+        fs.unlinkSync(this.statusPosFile());
+      } catch (e) {
+        // 文件不存在就算了
+      }
+      const def: PointVp = this.statusAnchorPx(w, h, density);
+      panel.moveTo(def.x, def.y).catch((e: BusinessError) => {
+        hilog.warn(DOMAIN, TAG, 'status reset moveTo failed code=%{public}d', e.code);
+      });
+      hilog.info(DOMAIN, TAG, 'status pos reset to default %{public}d,%{public}d', def.x, def.y);
+      return;
+    }
+
+    if (phase === 'start') {
+      this.statusDragBase = this.statusAnchorPx(w, h, density);
+      this.statusDragAt = 0;
+      return;
+    }
+
+    if (phase === 'move') {
+      // 16ms 节流：约 60fps，moveTo 太密会积压
+      const now: number = Date.now();
+      if (now - this.statusDragAt < 16) {
+        return;
+      }
+      this.statusDragAt = now;
+      const maxX: number = Math.max(0, d.width - w);
+      const maxY: number = Math.max(0, d.height - h);
+      const nx: number = Math.min(maxX, Math.max(0, this.statusDragBase.x + Math.round(dx * density)));
+      const ny: number = Math.min(maxY, Math.max(0, this.statusDragBase.y + Math.round(dy * density)));
+      this.statusPosVp = { x: nx / density, y: ny / density };
+      panel.moveTo(nx, ny).catch((e: BusinessError) => {
+        hilog.warn(DOMAIN, TAG, 'status drag moveTo failed code=%{public}d', e.code);
+      });
+      return;
+    }
+
+    // end：落盘
+    this.saveStatusPos();
+    const pos: PointVp | undefined = this.statusPosVp;
+    if (pos !== undefined) {
+      hilog.info(DOMAIN, TAG, 'status pos saved %{public}s,%{public}s', String(Math.round(pos.x)),
+        String(Math.round(pos.y)));
+    }
+  }
+
   private async createStatusBarOnce(): Promise<void> {
     if (this.statusReady) {
       // 会话重新开始：面板已建好，直接再显示一次
@@ -1064,13 +1189,20 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       const density: number = d.densityPixels > 0 ? d.densityPixels : 1;
       await panel.setUiContent('inputmethod/pages/StatusBar', panelStorage);
       await panel.resize(Math.round(84 * density), Math.round(30 * density));
-      // 状态栏面板放右上角，避开候选窗（候选窗在光标附近）
-      await panel.moveTo(d.width - Math.round(100 * density), Math.round(16 * density));
+      // 位置：有记忆位置就恢复（钳制在屏内），否则默认右上角，避开候选窗
+      this.loadStatusPos();
+      const start: PointVp = this.statusAnchorPx(Math.round(84 * density),
+        Math.round(30 * density), density);
+      await panel.moveTo(start.x, start.y);
       await panel.show();
       this.statusPanel = panel;
       this.statusReady = true;
       // 状态窗口自己算展开/收起的尺寸（符号面板），这里只负责 resize + 右上角锚定
       RimeEngine.setStatusResizeSink((w: number, h: number) => this.applyStatusSize(w, h));
+      // 拖动通道：页面只报增量(vp)，这里换算成 px 并 moveTo；松手时钳制 + 落盘
+      onStatusDrag((dx: number, dy: number, phase: StatusDragPhase) => {
+        this.handleStatusDrag(dx, dy, phase);
+      });
       hilog.info(DOMAIN, TAG, 'status bar panel ready at %{public}dx%{public}d', d.width, d.height);
     } catch (e) {
       const err = e as BusinessError;
@@ -1103,8 +1235,10 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       const density: number = d.densityPixels > 0 ? d.densityPixels : 1;
       const w: number = Math.max(1, Math.round(vpWidth * density));
       const h: number = Math.max(1, Math.round(vpHeight * density));
-      const x: number = Math.max(0, d.width - w - Math.round(16 * density));
-      const y: number = Math.round(16 * density);
+      this.statusSizeVp = { w: vpWidth, h: vpHeight };
+      const anchor: PointVp = this.statusAnchorPx(w, h, density);
+      const x: number = anchor.x;
+      const y: number = anchor.y;
       panel.resize(w, h).then(() => {
         panel.moveTo(x, y).catch((e: BusinessError) => {
           hilog.warn(DOMAIN, TAG, 'status moveTo failed code=%{public}d', e.code);

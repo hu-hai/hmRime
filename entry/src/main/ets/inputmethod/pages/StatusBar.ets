@@ -22,6 +22,7 @@ import {
 } from '../../common/RimeEngine';
 import { loadSettings, RimeSettings } from '../../common/Settings';
 import { colorsOf, loadCustomSkins, loadSkinId, SkinColors } from '../../common/Skin';
+import { emitStatusDrag } from '../../common/StatusBarBus';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/StatusBar';
@@ -149,6 +150,10 @@ struct StatusBarPanel {
   @State deployText: string = '';
   /** 内容实测宽（vp），onAreaChange 回来后校准窗口宽 */
   @State measuredW: number = 0;
+
+  /** 拖动累加量：PanGesture 的 offsetX/offsetY 是相对起点的累计值，转成增量再上报 */
+  private dragAccX: number = 0;
+  private dragAccY: number = 0;
   /** 已请求的宽度，避免同一宽度反复 resize */
   private reqW: number = 0;
   private timer: number = -1;
@@ -484,6 +489,26 @@ struct StatusBarPanel {
     .alignItems(VerticalAlign.Center)
     .backgroundColor(this.dark ? '#E61E1E1E' : '#F7FFFFFF')
     .borderRadius(6)
+    .gesture(
+      GestureGroup(GestureMode.Parallel,
+        PanGesture({ distance: 4 })
+          .onActionStart(() => {
+            emitStatusDrag(0, 0, 'start');
+          })
+          .onActionUpdate((e: GestureEvent) => {
+            // 上报相对起点的累计位移：让扩展用「起点 + 累计」算绝对位置，
+            // 避免增量累加在 moveTo 延迟下越拖越偏（不跟手的根因）
+            emitStatusDrag(e.offsetX, e.offsetY, 'move');
+          })
+          .onActionEnd(() => {
+            emitStatusDrag(0, 0, 'end');
+          }),
+        TapGesture({ count: 2 })
+          .onAction(() => {
+            emitStatusDrag(0, 0, 'reset');
+          })
+      )
+    )
   }
 
   @Builder
@@ -590,5 +615,28 @@ struct StatusBarPanel {
     .alignItems(HorizontalAlign.Start)
     .backgroundColor(this.dark ? '#F21E1E1E' : '#F7FFFFFF')
     .borderRadius(8)
+    .gesture(
+      GestureGroup(GestureMode.Parallel,
+        PanGesture({ distance: 4 })
+          .onActionStart(() => {
+            this.dragAccX = 0;
+            this.dragAccY = 0;
+          })
+          .onActionUpdate((e: GestureEvent) => {
+            const dx: number = e.offsetX - this.dragAccX;
+            const dy: number = e.offsetY - this.dragAccY;
+            this.dragAccX = e.offsetX;
+            this.dragAccY = e.offsetY;
+            emitStatusDrag(dx, dy, 'move');
+          })
+          .onActionEnd(() => {
+            emitStatusDrag(0, 0, 'end');
+          }),
+        TapGesture({ count: 2 })
+          .onAction(() => {
+            emitStatusDrag(0, 0, 'reset');
+          })
+      )
+    )
   }
 }
