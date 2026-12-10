@@ -10,7 +10,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { prepareRimeData, prepareUserData, prepareCustomData, packagedDataVersion, seedPrebuild } from './EngineData';
-import { syncFuzzyPatches } from './SchemeImport';
+import { syncFuzzyPatches, BUILTIN_SCHEMAS, SchemaEntry } from './SchemeImport';
 import { currentSettings, loadSettings, saveSettings, RimeSettings } from './Settings';
 import {
   initEngine, deployEngine, processKey, getContext, getCommit,
@@ -47,8 +47,11 @@ export interface SchemaInfo {
  * 真正会参与部署的方案（对应 rawfile 里 default.custom.yaml 的 schema_list）。
  * 设置页只允许选这些：选了随包但未启用的方案，librime 不会为它建索引，
  * 表现就是「切过去没候选」。
+ *
+ * 数据源是 `SchemeImport` 的 `BUILTIN_SCHEMAS`（唯一真源）：设置页的方案列表
+ * （`scanSchemas`）也用同一张表兜底，所以状态栏、设置页、部署清单不会再各写一份常量。
  */
-export const ENABLED_SCHEMAS: string[] = ['luna_pinyin', 'double_pinyin', 'double_pinyin_fuzhu'];
+export const ENABLED_SCHEMAS: string[] = BUILTIN_SCHEMAS.map((s: SchemaEntry) => s.id);
 /**
  * 菜单里能给用户选的方案 = ENABLED_SCHEMAS = rawfile/rime 下真正带了 .schema.yaml 的方案。
  *
@@ -61,13 +64,15 @@ export const ENABLED_SCHEMAS: string[] = ['luna_pinyin', 'double_pinyin', 'doubl
  *   2) 词典：自然码/abc/pyjj/st 等共享 double_pinyin.dict.yaml（同一份词库），
  *      辅码那套是独立的 double_pinyin_fuzhu.dict.yaml；新词库还要进 MANIFEST 与预编译校验；
  *   3) rawfile/rime/default.custom.yaml 的 patch.schema_list 里登记（librime 只部署启用的）；
- *   4) ENABLED_SCHEMAS 与本数组同步，再 --bump DATA_VERSION（新 schema 不重建词库，但要重新部署）。
+ *   4) `SchemeImport.BUILTIN_SCHEMAS` 加一行（SCHEMAS/ENABLED_SCHEMAS 自动跟随），
+ *      再 --bump DATA_VERSION（新 schema 不重建词库，但要重新部署）。
  */
-export const SCHEMAS: SchemaInfo[] = [
-  { id: 'luna_pinyin', label: '明月拼音' },
-  { id: 'double_pinyin', label: '自然码双拼' },
-  { id: 'double_pinyin_fuzhu', label: '自然码双拼·辅码' }
-];
+export const SCHEMAS: SchemaInfo[] = BUILTIN_SCHEMAS.map((s: SchemaEntry) => toSchemaInfo(s));
+
+function toSchemaInfo(s: SchemaEntry): SchemaInfo {
+  const info: SchemaInfo = { id: s.id, label: s.label };
+  return info;
+}
 
 export const KEY_PREEDIT = 'rimePreedit';
 export const KEY_CANDIDATES = 'rimeCandidates';
@@ -160,6 +165,10 @@ class RimeEngineImpl {
   private heightSink: ((vpHeight: number) => void) | undefined = undefined;
   private lastRequestedHeight: number = 0;
   private lastRequestedWidth: number = 0;
+  /** 状态窗口（中/英 面板）的展开/收起尺寸通道：符号面板从状态窗展开 */
+  private statusResizeSink: ((vpWidth: number, vpHeight: number) => void) | undefined = undefined;
+  private lastStatusWidth: number = 0;
+  private lastStatusHeight: number = 0;
   /** 最近一次失败原因，面板据此显示兜底文案 */
   private errorText: string = '';
   private retrySink: (() => void) | undefined = undefined;
@@ -1626,6 +1635,26 @@ class RimeEngineImpl {
     const sink = this.heightSink;
     if (sink !== undefined) {
       sink(vpHeight);
+    }
+  }
+
+  /** 状态窗口（中/英 面板）按内容要尺寸：展开符号面板时变宽变高，收起时缩回一条 */
+  setStatusResizeSink(sink: (vpWidth: number, vpHeight: number) => void): void {
+    this.statusResizeSink = sink;
+    // 新窗口从 84x30 起步：清掉去重，避免「上次展开过 360x300」把这次的首次展开吃掉
+    this.lastStatusWidth = 0;
+    this.lastStatusHeight = 0;
+  }
+
+  requestStatusSize(vpWidth: number, vpHeight: number): void {
+    if (Math.abs(vpWidth - this.lastStatusWidth) < 4 && Math.abs(vpHeight - this.lastStatusHeight) < 4) {
+      return;
+    }
+    this.lastStatusWidth = vpWidth;
+    this.lastStatusHeight = vpHeight;
+    const sink = this.statusResizeSink;
+    if (sink !== undefined) {
+      sink(vpWidth, vpHeight);
     }
   }
 

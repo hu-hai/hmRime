@@ -12,13 +12,12 @@
  * 与扩展写的是同一个实例，所以这里改为定时读 panelStorage 并写进 @State。
  */
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { util } from '@kit.ArkTS';
 import { display } from '@kit.ArkUI';
 import measure, { MeasureOptions } from '@ohos.measure';
 import { common } from '@kit.AbilityKit';
 import { skinById, nextSkinId, colorsOf, loadSkinId, saveSkinId, loadCustomSkins, SkinColors } from '../../common/Skin';
 import {
-  RimeEngine, panelStorage, commitTextDirect, KEY_LIMIT, KEY_FONT, KEY_DARK, KEY_SKIN, KEY_OPEN_SETTINGS, KEY_PREEDIT, KEY_CANDIDATES, KEY_HIGHLIGHTED, KEY_CURSOR, KEY_ASCII, KEY_COMMENTS, KEY_SHOW_COMMENT,
+  RimeEngine, panelStorage, KEY_LIMIT, KEY_FONT, KEY_DARK, KEY_SKIN, KEY_OPEN_SETTINGS, KEY_PREEDIT, KEY_CANDIDATES, KEY_HIGHLIGHTED, KEY_CURSOR, KEY_ASCII, KEY_COMMENTS, KEY_SHOW_COMMENT,
   KEY_SIMPLIFIED, KEY_PUNCT, KEY_PAGE, KEY_LAST_PAGE, KEY_ERROR, KEY_LAYOUT
 } from '../../common/RimeEngine';
 import {
@@ -33,26 +32,10 @@ const CHIP_H = 20;
 const GAP = 8;
 const PAD = 20;
 const ARROW_W = 18;
-/** 符号按钮宽度（vp） */
-const SYM_W = 20;
 const ROW1_H = 22;
 const ROW2_H = 26;
 /** 竖排每一行候选的高度系数（字号 × 系数） */
 const ITEM_RATIO = 1.55;
-/** 符号面板每页个数（6 列 × 5 行左右，配合 220vp 高度） */
-const SYM_PAGE = 30;
-/** 符号面板窗口高度（vp）：标题栏 + 网格 + 翻页 */
-const SYM_H = 220;
-
-/** rawfile/symbols.json 的分类结构 */
-interface SymCategory {
-  label: string;
-  items: string[];
-}
-
-interface SymFile {
-  categories: SymCategory[];
-}
 
 @Entry
 @Component
@@ -86,12 +69,6 @@ struct CandidatePanel {
   private reportedHeight: number = 0;
 
   @State view: string = 'input';
-  /** 符号面板：分类（来自 rawfile/symbols.json）、当前分类、当前页 */
-  @State symCats: SymCategory[] = [];
-  @State symTab: number = 0;
-  @State symPage: number = 0;
-  /** 上一次看到的组合串：符号面板打开时若开始新输入就自动收回候选视图 */
-  private lastPreedit: string = '';
 
   aboutToAppear(): void {
     try {
@@ -123,7 +100,6 @@ struct CandidatePanel {
     } catch (e) {
       hilog.warn(DOMAIN, TAG, 'panel seed settings failed');
     }
-    this.loadSymbols();
     this.pull();
     this.timer = setInterval(() => this.pull(), TICK_MS);
     hilog.info(DOMAIN, TAG, 'panel page aboutToAppear');
@@ -139,15 +115,6 @@ struct CandidatePanel {
   /** 从模块级 panelStorage 取最新状态 */
   private pull(): void {
     this.tick++;
-    if (this.view === 'symbols') {
-      // 符号面板自己管高度；这里只负责发现「开始新输入」时收回候选视图
-      const p0: string = panelStorage.get<string>(KEY_PREEDIT) ?? '';
-      if (p0.length > 0 && p0 !== this.lastPreedit) {
-        this.closeSymbols();
-      }
-      this.lastPreedit = p0;
-      return;
-    }
     if (panelStorage.get<boolean>(KEY_OPEN_SETTINGS) === true) {
       panelStorage.setOrCreate<boolean>(KEY_OPEN_SETTINGS, false);
       // 设置走独立窗口：面板只在输入会话里存在，放设置会导致「不聚焦就不出现」+ 宽度随候选数变化
@@ -180,6 +147,16 @@ struct CandidatePanel {
     const last: boolean = panelStorage.get<boolean>(KEY_LAST_PAGE) ?? true;
     const skinKey: string = panelStorage.get<string>(KEY_SKIN) ?? '';
     if (skinKey.length > 0 && skinKey !== this.skinId) {
+      // 设置页刚「复制/导入」的新皮肤，本进程的注册表还是启动时的旧表，
+      // skinById 查不到会兜底成素白（表现为复制后变白底浅色），先重新扫一遍再切。
+      if (skinById(skinKey).id !== skinKey) {
+        try {
+          const n: number = loadCustomSkins(getContext(this) as common.Context);
+          hilog.info(DOMAIN, TAG, 'skin registry stale for %{public}s, reloaded custom=%{public}d', skinKey, n);
+        } catch (e) {
+          hilog.warn(DOMAIN, TAG, 'skin registry reload failed');
+        }
+      }
       this.skinId = skinKey;
     }
     const err: string = panelStorage.get<string>(KEY_ERROR) ?? '';
@@ -394,11 +371,6 @@ struct CandidatePanel {
       // 翻页块：‹(ARROW_W) + 2 + 页码 + 2 + ›(ARROW_W)
       row1 += GAP + 2 * ARROW_W + 4 + this.measureVp(`${this.page + 1}`, 11) + 4;
     }
-    if (this.preedit.length > 0 || cands.length > 0 || this.status.length > 0) {
-      // 符号按钮（Ω）
-      row1 += GAP + SYM_W;
-    }
-
     let row2: number = 0;
     if (cands.length > 0) {
       if (this.layout === 'vertical') {
@@ -506,82 +478,7 @@ struct CandidatePanel {
     hilog.info(DOMAIN, TAG, 'view=%{public}s', this.view);
   }
 
-  // ------------------------------------------------------------ 符号面板
-
-  /** 读 rawfile/symbols.json（随包分发，不联网） */
-  private loadSymbols(): void {
-    try {
-      const ctx: common.Context = getContext(this) as common.Context;
-      const data: Uint8Array = ctx.resourceManager.getRawFileContentSync('symbols.json');
-      const text: string = util.TextDecoder.create('utf-8').decodeToString(data);
-      const parsed = JSON.parse(text) as SymFile;
-      this.symCats = Array.isArray(parsed.categories) ? parsed.categories : [];
-      hilog.info(DOMAIN, TAG, 'symbols loaded cats=%{public}d', this.symCats.length);
-    } catch (e) {
-      this.symCats = [];
-      hilog.warn(DOMAIN, TAG, 'symbols.json load failed: %{public}s', (e as Error).message);
-    }
-  }
-
-  private openSymbols(): void {
-    if (this.symCats.length === 0) {
-      this.loadSymbols();
-    }
-    this.view = 'symbols';
-    this.symPage = 0;
-    RimeEngine.requestPanelHeight(SYM_H);
-    hilog.info(DOMAIN, TAG, 'symbols open cats=%{public}d', this.symCats.length);
-  }
-
-  private closeSymbols(): void {
-    this.view = 'input';
-    RimeEngine.requestPanelHeight(64);
-    this.reportWidth();
-    hilog.info(DOMAIN, TAG, 'symbols close');
-  }
-
-  private symCategory(): SymCategory | null {
-    if (this.symTab < 0 || this.symTab >= this.symCats.length) {
-      return null;
-    }
-    return this.symCats[this.symTab];
-  }
-
-  private symItems(): string[] {
-    const cat: SymCategory | null = this.symCategory();
-    if (cat === null || !Array.isArray(cat.items)) {
-      return [];
-    }
-    return cat.items;
-  }
-
-  private symPageCount(): number {
-    const n: number = this.symItems().length;
-    return n === 0 ? 1 : Math.ceil(n / SYM_PAGE);
-  }
-
-  private symPageItems(): string[] {
-    const items: string[] = this.symItems();
-    const start: number = this.symPage * SYM_PAGE;
-    return items.slice(start, start + SYM_PAGE);
-  }
-
-  private insertSymbol(s: string): void {
-    const ok: boolean = commitTextDirect(s);
-    hilog.info(DOMAIN, TAG, 'symbol "%{public}s" commit=%{public}s', s, String(ok));
-  }
-
-  private goSymPage(delta: number): void {
-    const next: number = Math.max(0, Math.min(this.symPage + delta, this.symPageCount() - 1));
-    if (next !== this.symPage) {
-      this.symPage = next;
-    }
-  }
-
-  private selectSymTab(i: number): void {
-    this.symTab = i;
-    this.symPage = 0;
-  }
+  // ------------------------------------------------------------ 皮肤
 
   private cycleSkin(): void {
     const next = nextSkinId(this.skinId, 1);
@@ -698,7 +595,7 @@ struct CandidatePanel {
    * 直接把背景做成透明，窗口就算被亮起来也只是一块看不见的区域。
    */
   private isEmptyPanel(): boolean {
-    if (this.view === 'settings' || this.view === 'symbols') {
+    if (this.view === 'settings') {
       return false;
     }
     return this.preedit.length === 0 && this.candidates().length === 0
@@ -709,8 +606,6 @@ struct CandidatePanel {
     Column() {
       if (this.view === 'settings') {
         this.settingsView()
-      } else if (this.view === 'symbols') {
-        this.symbolsView()
       } else {
         this.candidateView()
       }
@@ -863,93 +758,6 @@ struct CandidatePanel {
   }
 
   @Builder
-  symbolsView() {
-    Column() {
-      Row({ space: 4 }) {
-        Scroll() {
-          Row({ space: 2 }) {
-            ForEach(this.symCats, (cat: SymCategory, i: number) => {
-              Text(cat.label)
-                .fontSize(11)
-                .fontColor(this.symTab === i ? Color.White : this.mainColor())
-                .backgroundColor(this.symTab === i ? this.accentColor() : (this.dark ? '#3C4043' : '#F1F3F4'))
-                .borderRadius(4)
-                .height(CHIP_H)
-                .padding({ left: 8, right: 8 })
-                .textAlign(TextAlign.Center)
-                .onClick(() => this.selectSymTab(i))
-            }, (cat: SymCategory) => cat.label)
-          }
-        }
-        .scrollable(ScrollDirection.Horizontal)
-        .scrollBar(BarState.Off)
-        .layoutWeight(1)
-
-        Text('✕')
-          .fontSize(13)
-          .fontColor(this.hintColor())
-          .width(24)
-          .height(CHIP_H)
-          .textAlign(TextAlign.Center)
-          .onClick(() => this.closeSymbols())
-      }
-      .width('100%')
-      .height(ROW1_H)
-
-      Divider()
-        .strokeWidth(1)
-        .color(this.dividerColor())
-        .margin({ top: 3, bottom: 3 })
-
-      Scroll() {
-        Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
-          ForEach(this.symPageItems(), (s: string) => {
-            Text(s)
-              .fontSize(15)
-              .fontColor(this.mainColor())
-              .width(26)
-              .height(26)
-              .textAlign(TextAlign.Center)
-              .borderRadius(4)
-              .backgroundColor(this.dark ? '#3C4043' : '#F1F3F4')
-              .margin(2)
-              .onClick(() => this.insertSymbol(s))
-          }, (s: string) => `${this.symTab}-${this.symPage}-${s}`)
-        }
-        .width('100%')
-      }
-      .layoutWeight(1)
-      .scrollBar(BarState.Off)
-
-      Row() {
-        Text('‹')
-          .fontSize(15)
-          .fontColor(this.symPage > 0 ? this.mainColor() : this.dividerColor())
-          .width(ARROW_W)
-          .textAlign(TextAlign.Center)
-          .onClick(() => this.goSymPage(-1))
-        Text(`${this.symPage + 1} / ${this.symPageCount()}`)
-          .fontSize(11)
-          .fontColor(this.hintColor())
-          .layoutWeight(1)
-          .textAlign(TextAlign.Center)
-        Text('›')
-          .fontSize(15)
-          .fontColor(this.symPage < this.symPageCount() - 1 ? this.mainColor() : this.dividerColor())
-          .width(ARROW_W)
-          .textAlign(TextAlign.Center)
-          .onClick(() => this.goSymPage(1))
-      }
-      .width('100%')
-      .height(ROW1_H)
-    }
-    .width('100%')
-    .height('100%')
-    .padding({ left: 12, right: 12, top: 6, bottom: 4 })
-    .alignItems(HorizontalAlign.Start)
-  }
-
-  @Builder
   optChip(label: string, active: boolean, act: () => void) {
     Text(label)
       .fontSize(11)
@@ -1039,17 +847,7 @@ struct CandidatePanel {
           }
         }
 
-        if (this.preedit.length > 0 || this.candidates().length > 0 || this.status.length > 0) {
-          // 符号面板入口：点一下切换到符号视图，候选窗临时长高
-          Text('Ω')
-            .fontSize(15)
-            .fontColor(this.view === 'symbols' ? this.accentColor() : this.hintColor())
-            .width(SYM_W)
-            .height(CHIP_H)
-            .textAlign(TextAlign.Center)
-            .onClick(() => this.openSymbols())
         }
-      }
       .width('100%')
       .height(ROW1_H)
       .alignItems(VerticalAlign.Center)

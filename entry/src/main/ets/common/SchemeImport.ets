@@ -14,6 +14,24 @@ export interface SchemaEntry {
   label: string;
 }
 
+/**
+ * 内置方案表（id + 显示名）——**唯一真源**。
+ *
+ * RimeEngine 的 `SCHEMAS` / `ENABLED_SCHEMAS` 从这张表派生，`scanSchemas` 也拿它兜底，
+ * 三处不会再各写一份常量。历史坑：方案改名/加方案时，状态栏常量改了、
+ * 设置页却按设备上的 schema_list 过滤，于是「状态栏 3 个、设置页 2 个」。
+ *
+ * 新增方案时这里改一行，同时确认 rawfile/rime 下有 `<id>.schema.yaml`、
+ * default.custom.yaml 的 patch.schema_list 里有它（RimeEngine 的注释列了完整清单）。
+ */
+export const BUILTIN_SCHEMAS: SchemaEntry[] = [
+  { id: 'luna_pinyin', label: '明月拼音' },
+  { id: 'double_pinyin', label: '自然码双拼' },
+  { id: 'double_pinyin_fuzhu', label: '自然码双拼·辅码' }
+];
+
+export const BUILTIN_SCHEMA_IDS: string[] = ['luna_pinyin', 'double_pinyin', 'double_pinyin_fuzhu'];
+
 /** 一次导入的结果，直接展示给用户 */
 export interface ImportReport {
   ok: boolean;
@@ -157,12 +175,29 @@ function deployedSchemaIds(context: common.Context): string[] {
   return ids;
 }
 
-/** 扫描用户目录（导入的方案）与随包目录（内置方案）里已启用的方案；用户目录优先 */
+/**
+ * 扫描用户目录（导入的方案）与随包目录（内置方案）里可用的方案；用户目录优先。
+ *
+ * 顺序与判据：
+ *  1. 内置方案永远按 `BUILTIN_SCHEMAS` 列出（标签也取表里的）。**不再按 schema_list 过滤**：
+ *     设置页必须和系统状态栏一致，而状态栏用的是常量表。设备上的
+ *     `rime-shared/default.custom.yaml` 只要是旧版本残留（少登记一条），按清单过滤就会
+ *     出现「状态栏 3 个、设置页 2 个」——fuzhu 在真机上就是这样丢的。缺 yaml 时
+ *     `EngineData.prepareRimeData` 会按需补文件（自愈），所以列出来不会是死按钮。
+ *  2. `rime-user/*.schema.yaml` 一律列出。导入时 `registerSchemas` 已经登记过；
+ *     万一登记失败，扩展启动时 `restoreImportedSchemas` 还会补，部署也会把它编译进
+ *     build/，所以同样不是死按钮。
+ *  3. `rime-shared` 里没登记进 schema_list 的 yaml（如随包附带的 `stroke.schema.yaml`）
+ *     继续不列：那是「随包但未启用」，选了引擎 `selectSchema` 会失败、候选还是原方案。
+ */
 export function scanSchemas(context: common.Context): SchemaEntry[] {
   const out: SchemaEntry[] = [];
   const seen: string[] = [];
   const deployed: string[] = deployedSchemaIds(context);
-  for (const dir of [userDir(context), sharedDir(context)]) {
+  // id -> 所在目录（先扫用户目录，后扫随包目录不覆盖，保证「用户目录优先」）
+  const files: Map<string, string> = new Map<string, string>();
+  const user: string = userDir(context);
+  for (const dir of [user, sharedDir(context)]) {
     let names: string[] = [];
     try {
       names = fs.listFileSync(dir);
@@ -175,20 +210,53 @@ export function scanSchemas(context: common.Context): SchemaEntry[] {
         continue;
       }
       const id: string = n.substring(0, n.length - '.schema.yaml'.length);
-      if (deployed.indexOf(id) < 0 || seen.indexOf(id) >= 0) {
-        continue;
+      if (id.length > 0 && !files.has(id)) {
+        files.set(id, dir);
       }
-      let label: string = id;
-      try {
-        label = schemaLabel(id, readText(`${dir}/${n}`));
-      } catch (e) {
-        // 读不出就退回 id
-      }
-      seen.push(id);
-      out.push({ id: id, label: label } as SchemaEntry);
     }
   }
-  out.sort((a: SchemaEntry, b: SchemaEntry) => a.id.localeCompare(b.id));
+
+  for (const b of BUILTIN_SCHEMAS) {
+    if (seen.indexOf(b.id) >= 0) {
+      continue;
+    }
+    let label: string = b.label;
+    const dir: string | undefined = files.get(b.id);
+    if (dir !== undefined) {
+      try {
+        label = schemaLabel(b.id, readText(`${dir}/${b.id}.schema.yaml`));
+      } catch (e) {
+        // 读不出就用表里的名字
+      }
+    }
+    seen.push(b.id);
+    out.push({ id: b.id, label: label } as SchemaEntry);
+  }
+
+  const extra: SchemaEntry[] = [];
+  files.forEach((dir: string, id: string) => {
+    if (seen.indexOf(id) >= 0) {
+      return;
+    }
+    // 随包目录里未启用的方案不列（见函数注释第 3 条）
+    if (dir !== user && deployed.indexOf(id) < 0) {
+      return;
+    }
+    let label: string = id;
+    try {
+      label = schemaLabel(id, readText(`${dir}/${id}.schema.yaml`));
+    } catch (e) {
+      // 读不出就退回 id
+    }
+    extra.push({ id: id, label: label } as SchemaEntry);
+  });
+  extra.sort((a: SchemaEntry, b: SchemaEntry) => a.id.localeCompare(b.id));
+  for (const e of extra) {
+    seen.push(e.id);
+    out.push(e);
+  }
+  hilog.info(DOMAIN, TAG, 'scanSchemas deployed=%{public}d onDisk=%{public}d listed=%{public}s',
+    deployed.length, files.size, out.map((s: SchemaEntry) => s.id).join(','));
   return out;
 }
 
@@ -527,7 +595,7 @@ function listedSchemas(text: string): string[] {
  *  2. 这个文件同时存放 patch 的其它键（menu/page_size 由 RimeEngine.writePageSizePatch 写）。
  *     旧实现从 `patch:` 起整段重写，会把 page_size 抹掉。现在只替换 `schema_list:` 那一段。
  */
-function registerSchemas(context: common.Context, ids: string[]): void {
+function registerSchemas(context: common.Context, ids: string[]): number {
   const path = `${sharedDir(context)}/default.custom.yaml`;
   let text: string = '';
   if (exists(path)) {
@@ -546,7 +614,7 @@ function registerSchemas(context: common.Context, ids: string[]): void {
     }
   }
   if (added.length === 0) {
-    return;
+    return 0;
   }
   const all: string[] = listed.concat(added);
 
@@ -599,6 +667,18 @@ function registerSchemas(context: common.Context, ids: string[]): void {
   }
   writeText(path, joined);
   hilog.info(DOMAIN, TAG, 'schema_list -> %{public}d 个（新增 %{public}d）', all.length, added.length);
+  return added.length;
+}
+
+/**
+ * 保证内置方案都在 schema_list 里（幂等）。
+ *
+ * 用在两处：数据重铺之后（随包 default.custom.yaml 覆盖了设备上的旧清单），以及每次
+ * 引擎启动（设备上可能留着旧版本清单，少登记了后来新增的方案 —— 那就是设置页少一项的来源）。
+ * 返回本次补登记的数量；0 表示清单本来就完整。
+ */
+export function registerAllBuiltins(context: common.Context): number {
+  return registerSchemas(context, BUILTIN_SCHEMA_IDS);
 }
 
 /**
@@ -971,6 +1051,18 @@ export async function importSchemeFiles(context: common.Context, uris: string[])
     } catch (e) {
       hilog.error(DOMAIN, TAG, 'import %{public}s failed: %{public}s', name, (e as Error).message);
       report.missing.push(`${name} 拷贝失败：${friendlyImportError(e as Error)}`);
+    }
+  }
+
+  // 落盘校验：解压/拷贝"成功"但文件是 0 字节时（存储不足、源文件被占用），
+  // 后面 scanSchemas 不会列它，用户看到的就是「导入后没变化」——这里明确报出来。
+  for (const n of written) {
+    try {
+      if (fs.statSync(`${dir}/${n}`).size <= 0) {
+        report.missing.push(`${n} 落盘为空（可能存储空间不足），请重试`);
+      }
+    } catch (e) {
+      report.missing.push(`${n} 未落盘，请重试`);
     }
   }
 

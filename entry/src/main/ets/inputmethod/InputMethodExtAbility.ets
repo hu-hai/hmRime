@@ -744,6 +744,8 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       await panel.show();
       this.statusPanel = panel;
       this.statusReady = true;
+      // 状态窗口自己算展开/收起的尺寸（符号面板），这里只负责 resize + 右上角锚定
+      RimeEngine.setStatusResizeSink((w: number, h: number) => this.applyStatusSize(w, h));
       hilog.info(DOMAIN, TAG, 'status bar panel ready at %{public}dx%{public}d', d.width, d.height);
     } catch (e) {
       const err = e as BusinessError;
@@ -762,6 +764,33 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       hilog.info(DOMAIN, TAG, 'status bar hidden');
     } catch (e) {
       hilog.warn(DOMAIN, TAG, 'status bar hide failed');
+    }
+  }
+
+  /** 状态窗口按页面报的 vp 尺寸 resize，并保持右上角贴边（展开符号面板时变宽变高） */
+  private applyStatusSize(vpWidth: number, vpHeight: number): void {
+    const panel = this.statusPanel;
+    if (panel === undefined) {
+      return;
+    }
+    try {
+      const d = display.getDefaultDisplaySync();
+      const density: number = d.densityPixels > 0 ? d.densityPixels : 1;
+      const w: number = Math.max(1, Math.round(vpWidth * density));
+      const h: number = Math.max(1, Math.round(vpHeight * density));
+      const x: number = Math.max(0, d.width - w - Math.round(16 * density));
+      const y: number = Math.round(16 * density);
+      panel.resize(w, h).then(() => {
+        panel.moveTo(x, y).catch((e: BusinessError) => {
+          hilog.warn(DOMAIN, TAG, 'status moveTo failed code=%{public}d', e.code);
+        });
+      }).catch((e: BusinessError) => {
+        hilog.warn(DOMAIN, TAG, 'status resize failed code=%{public}d msg=%{public}s', e.code, e.message);
+      });
+      hilog.info(DOMAIN, TAG, 'status size %{public}dx%{public}d vp=%{public}sx%{public}s',
+        w, h, String(vpWidth), String(vpHeight));
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'apply status size failed');
     }
   }
 

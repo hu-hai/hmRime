@@ -10,7 +10,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
-import { restoreImportedSchemas } from './SchemeImport';
+import { restoreImportedSchemas, registerAllBuiltins, BUILTIN_SCHEMA_IDS } from './SchemeImport';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/EngineData';
