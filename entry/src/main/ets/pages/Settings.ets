@@ -31,6 +31,10 @@ import {
 } from './PrivacyGate';
 // 合规链接统一在 common/Links.ets 里维护（华为要求：不得指向 GitHub/博客/云笔记）
 import { PRIVACY_URL, TERMS_URL } from '../common/Links';
+// 鸿蒙 PC 规范：键盘焦点/快捷键判定用 KeyCode + getModifierKeyState，不用 keyText
+import { KeyCode } from '@kit.InputKit';
+// 设置页的行组件（hover + focusable + 焦点描边；危险操作红字）在 pages/settings/ 下
+import { PcRow, PcLinkRow, SegChips, SettingsNavItem } from './settings/SettingRow';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/SettingsPage';
@@ -47,7 +51,7 @@ struct Settings {
   @State privacyAcked: boolean = true;
   /** 版本号（bundleManager 读的是真实 versionName，不再写死） */
   @State appVersion: string = APP_VERSION_FALLBACK;
-  @State candidateLimit: number = 9;
+  @State candidateLimit: number = 5;
   @State fontSize: number = 17;
   @State darkMode: string = DARK_AUTO;
   @State simplified: boolean = true;
@@ -87,6 +91,21 @@ struct Settings {
   @State aboutHint: string = '';
   /** 引擎组件自检结果（lua 插件是否注册），只用于诊断，不改任何行为 */
   @State luaProbe: string = '检测中…';
+  /** 卡片内的展开面板（皮肤 / 用户词典 / 短语 / 许可全文） */
+  @State showSkins: boolean = false;
+  @State showUserDict: boolean = false;
+  @State showPhrases: boolean = false;
+  @State showLegal: boolean = false;
+  /** 长按「方案」行：展开已导入方案的删除入口 */
+  @State showSchemaManage: boolean = false;
+  /** <600vp 时收起侧栏，改为顶部下拉切分类（鸿蒙 PC 窄窗口规范） */
+  @State narrow: boolean = false;
+  /** 当前分类（0..4），与 Ctrl+1..5 一一对应 */
+  @State category: number = 0;
+  /** 双分栏导航栈：分类页 + 子页都走 NavDestination，返回栈由系统管 */
+  private pathStack: NavPathStack = new NavPathStack();
+  private readonly navLabels: string[] = ['方案与词库', '输入', '外观', '数据', '关于'];
+  private readonly navKeys: string[] = ['cat0', 'cat1', 'cat2', 'cat3', 'cat4'];
 
   aboutToAppear(): void {
     this.appVersion = this.readVersionName();
@@ -99,6 +118,8 @@ struct Settings {
     }
     this.privacyAcked = true;
     this.startup();
+    // 首屏落在「方案与词库」；导航栈在 Navigation 挂载前 push 也有效（栈由 NavPathStack 持有）
+    this.selectCategory(0);
   }
 
   /** 版本号用 bundleManager 读真实 versionName（AppScope/app.json5） */
@@ -158,6 +179,7 @@ struct Settings {
     savePrivacyAck(this.ctx);
     this.privacyAcked = true;
     this.startup();
+    this.selectCategory(0);
   }
 
   /** 不同意：按应用市场要求直接退出，不进设置页 */
@@ -602,7 +624,7 @@ struct Settings {
       },
       secondaryButton: {
         value: '删除',
-        fontColor: '#D93025',
+        fontColor: $r('sys.color.warning'),
         action: () => {
           const ok: boolean = removeSchema(this.ctx, sc.id);
           if (ok) {
@@ -643,404 +665,1092 @@ struct Settings {
     this.apply(this.next(7, 0), `已保存 ${n} 条，正在重新部署`);
   }
 
-  @Builder
-  title(text: string) {
-    Text(text).fontSize(14).fontColor('#5F6368').width('100%').margin({ top: 20, bottom: 6 })
+// ------------------------------------------------------------ 新版界面（HMOS 设计语言）
+  // 说明：布局全部写在 build()/ListItem 里，不通过「带参数的 @Builder」渲染可交互控件——
+  // ArkUI 的 @Builder 参数按值传入、不参与状态观察，改了 @State 后控件不会重建。
+
+  private schemaOptions(): SelectOption[] {
+    const out: SelectOption[] = [];
+    for (const sc of this.schemas) {
+      out.push({ value: sc.label });
+    }
+    return out;
   }
 
-  build() {
-    Column() {
-      if (this.privacyAcked) {
-        Column() {
-      Row() {
-        Text('鸿蒙 Rime 设置').fontSize(20).fontWeight(FontWeight.Bold).layoutWeight(1)
-        Text(this.hint).fontSize(12).fontColor('#5F6368').maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
+  /** 可删除的方案（内置不给删） */
+  private deletableSchemas(): SchemaEntry[] {
+    const out: SchemaEntry[] = [];
+    for (const sc of this.schemas) {
+      if (BUILTIN_SCHEMAS.indexOf(sc.id) < 0) {
+        out.push(sc);
+      }
+    }
+    return out;
+  }
+
+  private schemaLabel(): string {
+    for (const sc of this.schemas) {
+      if (sc.id === this.schemaId) {
+        return sc.label;
+      }
+    }
+    return this.schemaId;
+  }
+
+  private schemaIndex(): number {
+    for (let i = 0; i < this.schemas.length; i++) {
+      if (this.schemas[i].id === this.schemaId) {
+        return i;
+      }
+    }
+    return 0;
+  }
+
+
+  private currentSkinLabel(): string {
+    return skinById(this.skinId).label;
+  }
+
+
+  private toggleSkins(): void {
+    this.showSkins = !this.showSkins;
+  }
+
+  private toggleUserDict(): void {
+    this.showUserDict = !this.showUserDict;
+  }
+
+  private togglePhrases(): void {
+    this.showPhrases = !this.showPhrases;
+  }
+
+  private toggleLegal(): void {
+    this.showLegal = !this.showLegal;
+  }
+
+build() {
+    if (!this.privacyAcked) {
+      // 首启/政策更新：整页只显示弹窗，背景里没有任何设置控件可点
+      PrivacyGate({
+        onAgree: () => { this.acceptPrivacy(); },
+        onReject: () => { this.rejectPrivacy(); }
+      })
+    } else {
+      Column() {
+        if (this.narrow) {
+          this.narrowBar()
+        }
+        Navigation(this.pathStack) {
+          this.sideNav()
+        }
+        .mode(this.narrow ? NavigationMode.Stack : NavigationMode.Split)
+        .navBarWidth(240)
+        .hideNavBar(this.narrow)
+        .hideTitleBar(true)
+        .navDestination(this.pageMap)
+        .layoutWeight(1)
+        .width('100%')
+        .backgroundColor($r('sys.color.background_secondary'))
       }
       .width('100%')
-      .margin({ top: 6, bottom: 4 })
-      .alignItems(VerticalAlign.Center)
+      .height('100%')
+      .backgroundColor($r('sys.color.background_secondary'))
+      .onAreaChange((oldValue: Area, newValue: Area) => {
+        const w: number = Number(newValue.width);
+        if (w > 0) {
+          this.narrow = w < 600;
+        }
+      })
+      .onKeyEvent((event: KeyEvent) => { this.handleKeyEvent(event); })
+    }
+  }
 
-      // 诊断行：lua 插件是否注册进引擎（只读，不影响任何行为）
-      Text(`lua插件: ${this.luaProbe}`).fontSize(11).fontColor('#9AA0A6').width('100%')
+  // ================================================================ 骨架
 
-      Tabs({ barPosition: BarPosition.Start }) {
-        TabContent() {
-          Scroll() {
-            Column() {
-              Row() {
-                Text('每页候选').fontSize(15).width(96)
-                Button('−').fontSize(16).width(32).height(30).enabled(this.candidateLimit > 3)
-                  .onClick(() => { this.apply(this.next(0, Math.max(3, this.candidateLimit - 1)), '每页候选'); })
-                Text(String(this.candidateLimit)).fontSize(15).width(40).textAlign(TextAlign.Center)
-                Button('＋').fontSize(16).width(32).height(30).enabled(this.candidateLimit < 9)
-                  .onClick(() => { this.apply(this.next(0, Math.min(9, this.candidateLimit + 1)), '每页候选'); })
-              }.width('100%').height(42).alignItems(VerticalAlign.Center)
+  /** 窄窗口（<600vp）顶部：分类下拉，替代被收起的侧边导航 */
+  @Builder narrowBar() {
+    Row() {
+      Text(this.navLabels[this.category])
+        .fontSize($r('sys.float.ohos_id_text_size_body1'))
+        .fontColor($r('sys.color.font_primary'))
+        .layoutWeight(1)
+      Select(this.navOptions())
+        .selected(this.category)
+        .value(this.navLabels[this.category])
+        .font({ size: $r('sys.float.ohos_id_text_size_body2') })
+        .onSelect((index: number) => { this.selectCategory(index); })
+    }
+    .width('100%')
+    .height(52)
+    .padding({ left: $r('sys.float.padding_level6'), right: $r('sys.float.padding_level6') })
+    .backgroundColor($r('sys.color.comp_background_primary'))
+  }
 
-              Row() {
-                Text('候选字号').fontSize(15).width(96)
-                Button('−').fontSize(16).width(32).height(30).enabled(this.fontSize > 12)
-                  .onClick(() => { this.apply(this.next(1, Math.max(12, this.fontSize - 1)), '候选字号'); })
-                Text(String(this.fontSize)).fontSize(15).width(40).textAlign(TextAlign.Center)
-                Button('＋').fontSize(16).width(32).height(30).enabled(this.fontSize < 24)
-                  .onClick(() => { this.apply(this.next(1, Math.min(24, this.fontSize + 1)), '候选字号'); })
-              }.width('100%').height(42).alignItems(VerticalAlign.Center)
+  /** 侧边导航：240vp，分组标题 + 5 项，选中态左侧 3vp 强调条 */
+  @Builder sideNav() {
+    Column() {
+      Text('Rime 输入法')
+        .fontSize($r('sys.float.ohos_id_text_size_body1'))
+        .fontColor($r('sys.color.font_primary'))
+        .width('100%')
+        .padding({
+          left: $r('sys.float.padding_level6'),
+          right: $r('sys.float.padding_level6'),
+          top: $r('sys.float.padding_level8'),
+          bottom: $r('sys.float.padding_level4')
+        })
+      List() {
+        this.navGroupHeader('输入设置')
+        this.navItem(0)
+        this.navItem(1)
+        this.navItem(2)
+        this.navGroupHeader('维护')
+        this.navItem(3)
+        this.navItem(4)
+      }
+      .layoutWeight(1)
+      .width('100%')
+      .padding({ left: $r('sys.float.padding_level2'), right: $r('sys.float.padding_level2') })
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor($r('sys.color.comp_background_primary'))
+  }
 
-              Row() {
-                Text('字形').fontSize(15).width(96)
-                Button('简体').fontSize(13).height(30).margin({ left: 8 })
-                  .backgroundColor(this.simplified ? '#1A73E8' : '#E8EAED')
-                  .fontColor(this.simplified ? Color.White : '#3C4043')
-                  .onClick(() => { this.apply(this.cur(true, this.punct), '简体'); })
-                Button('繁体').fontSize(13).height(30).margin({ left: 8 })
-                  .backgroundColor(this.simplified ? '#E8EAED' : '#1A73E8')
-                  .fontColor(this.simplified ? '#3C4043' : Color.White)
-                  .onClick(() => { this.apply(this.cur(false, this.punct), '繁体'); })
-              }.width('100%').height(42).alignItems(VerticalAlign.Center)
+  @Builder navGroupHeader(text: string) {
+    Text(text)
+      .fontSize($r('sys.float.ohos_id_text_size_caption'))
+      .fontColor($r('sys.color.font_secondary'))
+      .width('100%')
+      .padding({
+        left: $r('sys.float.padding_level6'),
+        top: $r('sys.float.padding_level4'),
+        bottom: $r('sys.float.padding_level2')
+      })
+  }
 
-              Row() {
-                Text('标点').fontSize(15).width(96)
-                Button('中文标点').fontSize(13).height(30).margin({ left: 8 })
-                  .backgroundColor(this.punct ? '#1A73E8' : '#E8EAED')
-                  .fontColor(this.punct ? Color.White : '#3C4043')
-                  .onClick(() => { this.apply(this.cur(this.simplified, true), '中文标点'); })
-                Button('英文标点').fontSize(13).height(30).margin({ left: 8 })
-                  .backgroundColor(this.punct ? '#E8EAED' : '#1A73E8')
-                  .fontColor(this.punct ? '#3C4043' : Color.White)
-                  .onClick(() => { this.apply(this.cur(this.simplified, false), '英文标点'); })
-              }.width('100%').height(42).alignItems(VerticalAlign.Center)
+  @Builder navItem(index: number) {
+    SettingsNavItem({
+      label: this.navLabels[index],
+      selected: this.category === index,
+      onTap: () => { this.selectCategory(index); }
+    })
+      .margin({ top: 2, bottom: 2 })
+  }
 
-              Row() {
-                Text('注释').fontSize(15).width(96)
-                Button('显示').fontSize(13).height(30).margin({ left: 8 })
-                  .backgroundColor(this.commentOn ? '#1A73E8' : '#E8EAED')
-                  .fontColor(this.commentOn ? Color.White : '#3C4043')
-                  .onClick(() => { this.apply(this.next(5, 1), '显示注释'); })
-                Button('隐藏').fontSize(13).height(30).margin({ left: 8 })
-                  .backgroundColor(!this.commentOn ? '#1A73E8' : '#E8EAED')
-                  .fontColor(!this.commentOn ? Color.White : '#3C4043')
-                  .onClick(() => { this.apply(this.next(5, 0), '隐藏注释'); })
-                Text('辅助码方案里显示候选编码').fontSize(11).fontColor('#5F6368').margin({ left: 8 })
-              }.width('100%').height(42).alignItems(VerticalAlign.Center)
+  /** 页头：应用名 + 版本 + 帮助入口（帮助 = 许可/隐私/协议子页） */
+  @Builder titleBar() {
+    Row() {
+      Text('Rime 输入法 设置')
+        .fontSize($r('sys.float.ohos_id_text_size_body1'))
+        .fontColor($r('sys.color.font_primary'))
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+      Text('v' + this.appVersion)
+        .fontSize($r('sys.float.ohos_id_text_size_caption'))
+        .fontColor($r('sys.color.font_secondary'))
+        .margin({ left: $r('sys.float.padding_level4') })
+      Blank()
+      Text('帮助')
+        .fontSize($r('sys.float.ohos_id_text_size_body2'))
+        .fontColor($r('sys.color.comp_background_emphasize'))
+        .height(32)
+        .padding({ left: $r('sys.float.padding_level4'), right: $r('sys.float.padding_level4') })
+        .borderRadius($r('sys.float.corner_radius_level8'))
+        .textAlign(TextAlign.Center)
+        .focusable(true)
+        .onClick(() => { this.openSub('legal'); })
+    }
+    .width('100%')
+    .height(52)
+    .padding({ left: $r('sys.float.padding_level8'), right: $r('sys.float.padding_level8') })
+  }
 
-              Row() {
-                Text('学习').fontSize(15).width(96)
-                Button('开启').fontSize(13).height(30).margin({ left: 8 })
-                  .backgroundColor(this.learnOn ? '#1A73E8' : '#E8EAED')
-                  .fontColor(this.learnOn ? Color.White : '#3C4043')
-                  .onClick(() => { this.apply(this.next(6, 1), '已开启学习'); })
-                Button('关闭').fontSize(13).height(30).margin({ left: 8 })
-                  .backgroundColor(!this.learnOn ? '#1A73E8' : '#E8EAED')
-                  .fontColor(!this.learnOn ? Color.White : '#3C4043')
-                  .onClick(() => { this.apply(this.next(6, 0), '已关闭学习'); })
-                Text('关闭后选过的字不再自动记住').fontSize(11).fontColor('#5F6368').margin({ left: 8 })
-              }.width('100%').height(42).alignItems(VerticalAlign.Center)
+  @Builder groupHeader(text: string) {
+    Text(text)
+      .fontSize($r('sys.float.ohos_id_text_size_caption'))
+      .fontColor($r('sys.color.font_secondary'))
+      .width('100%')
+      .padding({
+        left: $r('sys.float.padding_level2'),
+        top: $r('sys.float.padding_level4'),
+        bottom: $r('sys.float.padding_level2')
+      })
+  }
 
-              Text('输入方案').fontSize(13).fontColor('#5F6368').width('100%').margin({ top: 12, bottom: 4 })
-              Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
-                ForEach(this.schemas,
-                  (sc: SchemaEntry) => {
-                    Button(sc.label).fontSize(13).height(30)
-                      .backgroundColor(this.schemaId === sc.id ? '#1A73E8' : '#E8EAED')
-                      .fontColor(this.schemaId === sc.id ? Color.White : '#3C4043')
-                      .onClick(() => {
-                        // 只存设置并广播：真正的 select_schema 由扩展进程执行
-                        this.schemaId = sc.id;
-                        this.apply(this.next(2, 0, sc.id), '方案 ' + sc.label);
-                      })
-                      .gesture(LongPressGesture({ duration: 600 })
-                        .onAction(() => { this.confirmRemoveSchema(sc); }))
-                  }, (sc: SchemaEntry) => sc.id)
-              }.width('100%').margin({ bottom: 4 })
+  /** 卡片：ListItemGroup 统一外观 */
+  @Styles card() {
+    .backgroundColor($r('sys.color.comp_background_primary'))
+    .borderRadius($r('sys.float.corner_radius_level16'))
+    .padding({ top: $r('sys.float.padding_level2'), bottom: $r('sys.float.padding_level2') })
+    .margin({ bottom: $r('sys.float.padding_level4') })
+  }
 
-              Row({ space: 8 }) {
-                Button('导入方案…').fontSize(13).height(30)
-                  .backgroundColor('#E8EAED').fontColor('#3C4043')
-                  .onClick(() => { this.importSchemes(); })
-                Text('选 .yaml/.txt 或官方 .zip 方案包；长按方案可删除').fontSize(11).fontColor('#70757A')
-              }.width('100%').margin({ top: 8 })
-              Text(this.importHint).fontSize(11).fontColor('#5F6368').width('100%')
+  // ================================================================ 页面分发
 
-              Row({ space: 8 }) {
-                Button('导入 Rime 配置（.custom.yaml）').fontSize(13).height(30)
-                  .backgroundColor('#E8EAED').fontColor('#3C4043')
-                  .onClick(() => { this.importRimeConfig(); })
-                Text('default.custom.yaml 等补丁；weasel/squirrel.custom.yaml 归皮肤')
-                  .fontSize(11).fontColor('#70757A').layoutWeight(1)
-              }.width('100%').margin({ top: 8 })
-              if (this.configHint.length > 0) {
-                Text(this.configHint).fontSize(11).fontColor('#5F6368').width('100%')
-              }
+  @Builder pageMap(name: string) {
+    if (name === 'cat0') {
+      NavDestination() {
+        this.catPlan()
+      }
+      .title(this.titleBar)
+    } else if (name === 'cat1') {
+      NavDestination() {
+        this.catInput()
+      }
+      .title(this.titleBar)
+    } else if (name === 'cat2') {
+      NavDestination() {
+        this.catLook()
+      }
+      .title(this.titleBar)
+    } else if (name === 'cat3') {
+      NavDestination() {
+        this.catData()
+      }
+      .title(this.titleBar)
+    } else if (name === 'cat4') {
+      NavDestination() {
+        this.catAbout()
+      }
+      .title(this.titleBar)
+    } else if (name === 'skin') {
+      NavDestination() {
+        this.skinPanel()
+      }
+      .title('皮肤')
+    } else if (name === 'dict') {
+      NavDestination() {
+        this.dictPanel()
+      }
+      .title('用户词典')
+    } else if (name === 'phrases') {
+      NavDestination() {
+        this.phrasesPanel()
+      }
+      .title('自定义短语')
+    } else if (name === 'legal') {
+      NavDestination() {
+        this.legalPanel()
+      }
+      .title('开源许可 / 隐私 / 用户协议')
+    } else if (name === 'schema') {
+      NavDestination() {
+        this.schemaPanel()
+      }
+      .title('管理方案')
+    }
+  }
 
-              Text('自定义短语').fontSize(13).fontColor('#5F6368').width('100%').margin({ top: 16, bottom: 4 })
-              Text('每行一条：文字<Tab>编码[<Tab>权重]。例如「谢谢<Tab>shsh」；改完点下面按钮重新部署。')
-                .fontSize(11).fontColor('#70757A').width('100%').margin({ bottom: 6 })
-              TextArea({ text: this.phrasesText, placeholder: '谢谢	shsh' })
-                .width('100%')
-                .height(120)
-                .fontSize(13)
-                .onChange((value: string) => { this.phrasesText = value; })
-              Row({ space: 8 }) {
-                Button('保存并重新部署').fontSize(13).height(30)
-                  .backgroundColor('#1A73E8').fontColor(Color.White)
-                  .onClick(() => this.savePhrasesNow())
-                Button('重新载入').fontSize(13).height(30)
-                  .backgroundColor('#E8EAED').fontColor('#3C4043')
-                  .onClick(() => {
-                    this.reloadPhrases();
-                    this.phrasesHint = '已重新载入';
-                  })
-                Text(this.phrasesHint).fontSize(11).fontColor('#5F6368')
-              }.width('100%').margin({ top: 8 })
-            }
-            .width('100%')
-            .padding({ left: 4, right: 4, bottom: 24 })
-            .alignItems(HorizontalAlign.Start)
-          }
-          .scrollBar(BarState.Auto)
-        }.tabBar('输入')
+  // ================================================================ 分类 1：方案与词库
 
-        TabContent() {
-          Scroll() {
-            Column() {
-              Row() {
-                Text('明暗').fontSize(15).width(60)
-                Button('跟随系统').fontSize(13).height(30).margin({ left: 8 })
-                  .backgroundColor(this.darkMode === DARK_AUTO ? '#1A73E8' : '#E8EAED')
-                  .fontColor(this.darkMode === DARK_AUTO ? Color.White : '#3C4043')
-                  .onClick(() => { this.apply(this.next(3, 0, '', DARK_AUTO), '跟随系统'); })
-                Button('浅色').fontSize(13).height(30).margin({ left: 8 })
-                  .backgroundColor(this.darkMode === 'light' ? '#1A73E8' : '#E8EAED')
-                  .fontColor(this.darkMode === 'light' ? Color.White : '#3C4043')
-                  .onClick(() => { this.apply(this.next(3, 0, '', 'light'), '浅色'); })
-                Button('深色').fontSize(13).height(30).margin({ left: 8 })
-                  .backgroundColor(this.darkMode === 'dark' ? '#1A73E8' : '#E8EAED')
-                  .fontColor(this.darkMode === 'dark' ? Color.White : '#3C4043')
-                  .onClick(() => { this.apply(this.next(3, 0, '', 'dark'), '深色'); })
-              }.width('100%').height(42).alignItems(VerticalAlign.Center)
-
-              Text('排布').fontSize(15).width(60)
-              Row({ space: 8 }) {
-                Button('横排').fontSize(13).height(30)
-                  .backgroundColor(this.layout === 'horizontal' ? '#1A73E8' : '#E8EAED')
-                  .fontColor(this.layout === 'horizontal' ? Color.White : '#3C4043')
-                  .onClick(() => { this.apply(this.next(4, 0, '', undefined, 'horizontal'), '横排'); })
-                Button('竖排').fontSize(13).height(30)
-                  .backgroundColor(this.layout === 'vertical' ? '#1A73E8' : '#E8EAED')
-                  .fontColor(this.layout === 'vertical' ? Color.White : '#3C4043')
-                  .onClick(() => { this.apply(this.next(4, 0, '', undefined, 'vertical'), '竖排'); })
-              }.width('100%').height(42).alignItems(VerticalAlign.Center)
-
-              Text('皮肤（预览即实际配色，点一下立即应用）')
-                .fontSize(13).fontColor('#5F6368').width('100%').margin({ top: 12, bottom: 8 })
-              Grid() {
-                ForEach(this.skins, (sk: Skin) => {
-                  GridItem() {
-                    Column() {
-                      Text(sk.label).fontSize(13).fontColor(sk.text)
-                      Text(sk.id).fontSize(10).fontColor('#9AA0A6').margin({ top: 2 })
-                    }
-                    .width('100%')
-                    .height(56)
-                    .justifyContent(FlexAlign.Center)
-                    .backgroundColor(sk.back)
-                    .borderRadius(8)
-                    .border({
-                      width: this.skinId === sk.id ? 2 : 1,
-                      color: this.skinId === sk.id ? sk.accent : '#DADCE0'
-                    })
-                    .onClick(() => {
-                      this.skinId = sk.id;
-                      this.selectSkin(sk.id);
-                      this.hint = '皮肤 ' + sk.label;
-                    })
-                  }
-                }, (sk: Skin) => sk.id)
-              }
-              .columnsTemplate('1fr 1fr 1fr')
-              .columnsGap(8)
-              .rowsGap(8)
-              .width('100%')
-              .height(160)
-
-              Text('内置皮肤：浅色 / 棕褐 / 深色 / 墨黑 + 小狼毫 Apathy / Aqua / Lost Temple。导入的皮肤存到 files/rime-user/skin/。')
-                .fontSize(12).fontColor('#9AA0A6').width('100%').margin({ top: 12 })
-              Row({ space: 12 }) {
-                Button('导入皮肤').fontSize(13).onClick(() => { this.importSkin(); })
-                Button('复制为自定义').fontSize(13).backgroundColor('#E8EAED')
-                  .fontColor('#5F6368').onClick(() => { this.copyCurrentSkin(); })
-              }.width('100%').margin({ top: 8 })
-              if (this.isCustomSkin()) {
-                Column({ space: 8 }) {
-                  Text('改色（#RRGGBB，保存后立即生效）').fontSize(12).fontColor('#5F6368').width('100%')
-                  Row({ space: 8 }) {
-                    Text('背景').fontSize(13).width(56)
-                    TextInput({ text: this.editBack, placeholder: '#RRGGBB' }).layoutWeight(1)
-                      .onChange((v: string) => { this.editBack = v; })
-                  }.width('100%')
-                  Row({ space: 8 }) {
-                    Text('文字').fontSize(13).width(56)
-                    TextInput({ text: this.editText, placeholder: '#RRGGBB' }).layoutWeight(1)
-                      .onChange((v: string) => { this.editText = v; })
-                  }.width('100%')
-                  Row({ space: 8 }) {
-                    Text('高亮字').fontSize(13).width(56)
-                    TextInput({ text: this.editAccent, placeholder: '#RRGGBB' }).layoutWeight(1)
-                      .onChange((v: string) => { this.editAccent = v; })
-                  }.width('100%')
-                  Row({ space: 8 }) {
-                    Text('高亮底').fontSize(13).width(56)
-                    TextInput({ text: this.editHilite, placeholder: '#RRGGBB' }).layoutWeight(1)
-                      .onChange((v: string) => { this.editHilite = v; })
-                  }.width('100%')
-                  Button('保存颜色').fontSize(13).onClick(() => { this.saveSkinEdit(); })
+  @Builder catPlan() {
+    List() {
+      ListItemGroup({ header: this.groupHeader('方案') }) {
+        ListItem() {
+          PcRow({ label: '当前方案' }) {
+            Select(this.schemaOptions())
+              .selected(this.schemaIndex())
+              .value(this.schemaLabel())
+              .font({ size: $r('sys.float.ohos_id_text_size_body2') })
+              .optionFont({ size: $r('sys.float.ohos_id_text_size_body2') })
+              .onSelect((index: number, value: string) => {
+                if (index < 0 || index >= this.schemas.length) {
+                  return;
                 }
-                .width('100%').alignItems(HorizontalAlign.Start).margin({ top: 10 })
-              }
-              if (this.skinHint.length > 0) {
-                Text(this.skinHint).fontSize(12).fontColor('#B26A00').width('100%').margin({ top: 6 })
-              }
-            }
-            .width('100%')
-            .padding({ left: 4, right: 4, bottom: 24 })
-            .alignItems(HorizontalAlign.Start)
+                const sc: SchemaEntry = this.schemas[index];
+                this.schemaId = sc.id;
+                this.apply(this.next(2, 0, sc.id), '方案 ' + sc.label);
+              })
           }
-          .scrollBar(BarState.Auto)
-        }.tabBar('外观')
+        }
+        .gesture(LongPressGesture({ repeat: false, duration: 700 }).onAction(() => {
+          this.showSchemaManage = true;
+          this.openSub('schema');
+        }))
+        ListItem() {
+          PcLinkRow({
+            label: '导入方案',
+            value: 'zip / yaml / txt',
+            onTap: () => { this.importSchemes(); }
+          })
+        }
+        if (this.importHint.length > 0) {
+          ListItem() {
+            Text(this.importHint)
+              .fontSize($r('sys.float.ohos_id_text_size_caption'))
+              .fontColor($r('sys.color.font_secondary'))
+              .width('100%')
+              .maxLines(3)
+              .padding({
+                left: $r('sys.float.padding_level6'),
+                right: $r('sys.float.padding_level6'),
+                bottom: $r('sys.float.padding_level4')
+              })
+          }
+        }
+      }
+      .divider({
+        strokeWidth: 1,
+        color: $r('sys.color.comp_divider'),
+        startMargin: $r('sys.float.padding_level6'),
+        endMargin: $r('sys.float.padding_level6')
+      })
+      .card()
 
-        TabContent() {
-          Scroll() {
-            Column() {
-              Text('数据与部署').fontSize(13).fontColor('#5F6368').width('100%').margin({ top: 6, bottom: 6 })
-              Row({ space: 8 }) {
-                Button('重新部署').fontSize(13).onClick(() => { this.maintain('redeploy'); })
-                Button('重置并重装数据').fontSize(13).backgroundColor('#B26A00')
-                  .onClick(() => { this.maintain('reset'); })
-              }.width('100%').margin({ bottom: 8 })
-              Row({ space: 8 }) {
-                Button('清空学习记录').fontSize(13).backgroundColor('#D93025')
-                  .onClick(() => { this.maintain('clear'); })
-                Button('恢复默认设置').fontSize(13).backgroundColor('#5F6368')
-                  .onClick(() => {
+      ListItemGroup({ header: this.groupHeader('词库') }) {
+        ListItem() {
+          PcLinkRow({
+            label: '用户词典',
+            value: '导出 / 互导',
+            onTap: () => { this.openSub('dict'); }
+          })
+        }
+        ListItem() {
+          PcLinkRow({
+            label: '自定义短语',
+            value: this.phrasesHint,
+            onTap: () => { this.openSub('phrases'); }
+          })
+        }
+      }
+      .divider({
+        strokeWidth: 1,
+        color: $r('sys.color.comp_divider'),
+        startMargin: $r('sys.float.padding_level6'),
+        endMargin: $r('sys.float.padding_level6')
+      })
+      .card()
+    }
+    .width('100%')
+    .height('100%')
+    .padding({
+      left: $r('sys.float.padding_level8'),
+      right: $r('sys.float.padding_level8'),
+      top: $r('sys.float.padding_level4')
+    })
+    .backgroundColor($r('sys.color.background_secondary'))
+    .scrollBar(BarState.Auto)
+  }
+
+  // ================================================================ 分类 2：输入
+
+  @Builder catInput() {
+    List() {
+      ListItemGroup({ header: this.groupHeader('字形与标点') }) {
+        ListItem() {
+          PcRow({ label: '字形' }) {
+            SegChips({
+              labels: ['简体', '繁体'],
+              selected: this.simplified ? 0 : 1,
+              onPick: (index: number) => { this.apply(this.cur(index === 0, this.punct), index === 0 ? '简体' : '繁体'); }
+            })
+          }
+        }
+        ListItem() {
+          PcRow({ label: '标点' }) {
+            SegChips({
+              labels: ['中文标点', '英文标点'],
+              selected: this.punct ? 0 : 1,
+              onPick: (index: number) => { this.apply(this.cur(this.simplified, index === 0), index === 0 ? '中文标点' : '英文标点'); }
+            })
+          }
+        }
+      }
+      .divider({
+        strokeWidth: 1,
+        color: $r('sys.color.comp_divider'),
+        startMargin: $r('sys.float.padding_level6'),
+        endMargin: $r('sys.float.padding_level6')
+      })
+      .card()
+
+      ListItemGroup({ header: this.groupHeader('输入行为') }) {
+        ListItem() {
+          PcRow({ label: '显示注释' }) {
+            Toggle({ type: ToggleType.Switch, isOn: this.commentOn })
+              .onChange((isOn: boolean) => {
+                if (isOn === this.commentOn) {
+                  return;
+                }
+                this.apply(this.next(5, isOn ? 1 : 0), isOn ? '显示注释' : '隐藏注释');
+              })
+          }
+        }
+        ListItem() {
+          PcRow({ label: '学习' }) {
+            Toggle({ type: ToggleType.Switch, isOn: this.learnOn })
+              .onChange((isOn: boolean) => {
+                if (isOn === this.learnOn) {
+                  return;
+                }
+                this.apply(this.next(6, isOn ? 1 : 0), isOn ? '已开启学习' : '已关闭学习');
+              })
+          }
+        }
+        ListItem() {
+          PcLinkRow({
+            label: '导入 Rime 配置',
+            value: '.custom.yaml',
+            onTap: () => { this.importRimeConfig(); }
+          })
+        }
+        if (this.configHint.length > 0) {
+          ListItem() {
+            Text(this.configHint)
+              .fontSize($r('sys.float.ohos_id_text_size_caption'))
+              .fontColor($r('sys.color.font_secondary'))
+              .width('100%')
+              .maxLines(3)
+              .padding({
+                left: $r('sys.float.padding_level6'),
+                right: $r('sys.float.padding_level6'),
+                bottom: $r('sys.float.padding_level4')
+              })
+          }
+        }
+      }
+      .divider({
+        strokeWidth: 1,
+        color: $r('sys.color.comp_divider'),
+        startMargin: $r('sys.float.padding_level6'),
+        endMargin: $r('sys.float.padding_level6')
+      })
+      .card()
+    }
+    .width('100%')
+    .height('100%')
+    .padding({
+      left: $r('sys.float.padding_level8'),
+      right: $r('sys.float.padding_level8'),
+      top: $r('sys.float.padding_level4')
+    })
+    .backgroundColor($r('sys.color.background_secondary'))
+    .scrollBar(BarState.Auto)
+  }
+
+  // ================================================================ 分类 3：外观
+
+  @Builder catLook() {
+    List() {
+      ListItemGroup({ header: this.groupHeader('皮肤') }) {
+        ListItem() {
+          PcLinkRow({
+            label: '皮肤',
+            value: this.currentSkinLabel(),
+            onTap: () => { this.openSub('skin'); }
+          })
+        }
+      }
+      .divider({
+        strokeWidth: 1,
+        color: $r('sys.color.comp_divider'),
+        startMargin: $r('sys.float.padding_level6'),
+        endMargin: $r('sys.float.padding_level6')
+      })
+      .card()
+
+      ListItemGroup({ header: this.groupHeader('窗口与排版') }) {
+        ListItem() {
+          PcRow({ label: '明暗' }) {
+            SegChips({
+              labels: ['跟随系统', '浅色', '深色'],
+              selected: this.darkMode === DARK_AUTO ? 0 : (this.darkMode === 'light' ? 1 : 2),
+              onPick: (index: number) => {
+                const mode: string = index === 0 ? DARK_AUTO : (index === 1 ? 'light' : 'dark');
+                this.apply(this.next(3, 0, '', mode), index === 0 ? '跟随系统' : (index === 1 ? '浅色' : '深色'));
+              }
+            })
+          }
+        }
+        ListItem() {
+          PcRow({ label: '排布' }) {
+            SegChips({
+              labels: ['横排', '竖排'],
+              selected: this.layout === LAYOUT_HORIZONTAL ? 0 : 1,
+              onPick: (index: number) => {
+                const lay: string = index === 0 ? LAYOUT_HORIZONTAL : LAYOUT_VERTICAL;
+                this.apply(this.next(4, 0, '', undefined, lay), index === 0 ? '横排' : '竖排');
+              }
+            })
+          }
+        }
+        ListItem() {
+          PcRow({ label: '每页候选', hint: String(this.candidateLimit) }) {
+            Slider({ value: this.candidateLimit, min: 1, max: 9, step: 1, style: SliderStyle.OutSet })
+              .width(160)
+              .onChange((value: number, mode: SliderChangeMode) => {
+                if (mode === SliderChangeMode.End) {
+                  this.apply(this.next(0, Math.round(value)), '每页候选');
+                }
+              })
+          }
+        }
+        ListItem() {
+          PcRow({ label: '候选字号', hint: String(this.fontSize) }) {
+            Slider({ value: this.fontSize, min: 12, max: 24, step: 1, style: SliderStyle.OutSet })
+              .width(160)
+              .onChange((value: number, mode: SliderChangeMode) => {
+                if (mode === SliderChangeMode.End) {
+                  this.apply(this.next(1, Math.round(value)), '候选字号');
+                }
+              })
+          }
+        }
+      }
+      .divider({
+        strokeWidth: 1,
+        color: $r('sys.color.comp_divider'),
+        startMargin: $r('sys.float.padding_level6'),
+        endMargin: $r('sys.float.padding_level6')
+      })
+      .card()
+    }
+    .width('100%')
+    .height('100%')
+    .padding({
+      left: $r('sys.float.padding_level8'),
+      right: $r('sys.float.padding_level8'),
+      top: $r('sys.float.padding_level4')
+    })
+    .backgroundColor($r('sys.color.background_secondary'))
+    .scrollBar(BarState.Auto)
+  }
+
+  // ================================================================ 分类 4：数据
+
+  @Builder catData() {
+    List() {
+      ListItemGroup({ header: this.groupHeader('数据') }) {
+        ListItem() {
+          PcLinkRow({
+            label: '导出整库目录',
+            value: 'rime-user',
+            onTap: () => {
+              const dir: string = exportUserDict(this.ctx);
+              this.hint = dir.length > 0 ? `已导出到 ${dir}` : '还没有学习记录（没有 .userdb）';
+            }
+          })
+        }
+        ListItem() {
+          PcLinkRow({
+            label: '重新部署',
+            value: '编译词库',
+            onTap: () => { this.maintain('redeploy'); }
+          })
+        }
+      }
+      .divider({
+        strokeWidth: 1,
+        color: $r('sys.color.comp_divider'),
+        startMargin: $r('sys.float.padding_level6'),
+        endMargin: $r('sys.float.padding_level6')
+      })
+      .card()
+
+      // 危险操作：独立卡片 + 二次确认
+      ListItemGroup({ header: this.groupHeader('危险操作') }) {
+        ListItem() {
+          PcLinkRow({
+            label: '清空学习记录',
+            value: '不可恢复',
+            danger: true,
+            onTap: () => { this.confirmMaintain('clear', '清空学习记录'); }
+          })
+        }
+        ListItem() {
+          PcLinkRow({
+            label: '重置并重装数据',
+            value: '重新拷贝随包词库',
+            danger: true,
+            onTap: () => { this.confirmMaintain('reset', '重置并重装数据'); }
+          })
+        }
+        ListItem() {
+          PcLinkRow({
+            label: '恢复默认设置',
+            value: '清空自定义',
+            danger: true,
+            onTap: () => {
+              AlertDialog.show({
+                title: '恢复默认设置',
+                message: '会清空候选数/字号/皮肤/方案等所有自定义设置，确定继续？',
+                primaryButton: { value: '取消', action: () => {} },
+                secondaryButton: {
+                  value: '恢复',
+                  fontColor: $r('sys.color.warning'),
+                  action: () => {
                     resetSettings(this.ctx);
                     this.hint = '已恢复默认';
                     this.reload();
-                  })
-
-              Row({ space: 8 }) {
-                Button('导出整库目录').fontSize(13).backgroundColor('#1A73E8').fontColor(Color.White)
-                  .onClick(() => {
-                    const dir: string = exportUserDict(this.ctx);
-                    this.hint = dir.length > 0 ? `已导出到 ${dir}` : '还没有学习记录（没有 .userdb）';
-                  })
-                Text(this.hint).fontSize(11).fontColor('#5F6368').maxLines(2).layoutWeight(1)
-              }.width('100%').margin({ top: 4 })              }.width('100%')
-
-              // 隐藏的会话唤起器：点导出/导入后聚焦它，系统会拉起输入法扩展进程执行请求
-              TextInput({ text: '' }).id('udSessionStarter')
-                .width(1).height(1).opacity(0)
-              Text('用户词典互导（与桌面 rime 同格式）').fontSize(13).fontColor('#5F6368')
-                .width('100%').margin({ top: 16, bottom: 6 })
-              Row({ space: 8 }) {
-                Button('导出官方文本').fontSize(13).backgroundColor('#1A73E8').fontColor(Color.White)
-                  .onClick(() => { this.requestUserDict('export'); })
-                Button('备份快照').fontSize(13).backgroundColor('#E8EAED').fontColor('#3C4043')
-                  .onClick(() => { this.requestUserDict('backup'); })
-              }.width('100%')
-              TextArea({ placeholder: '粘贴 *.userdb.txt 内容（文字\\t编码\\t权重\\t次数），每行一条' })
-                .height(88).fontSize(12).width('100%').margin({ top: 8 })
-                .onChange((v: string) => { this.importText = v; })
-              Row({ space: 8 }) {
-                Button('导入（合并）').fontSize(13).backgroundColor('#3C4043').fontColor(Color.White)
-                  .onClick(() => { this.requestUserDict('import'); })
-                Text(this.userDictHint).fontSize(11).fontColor('#5F6368').maxLines(3).layoutWeight(1)
-              }.width('100%').margin({ top: 8 })
-              Text('导出产物在 files/export/ 下，可拷到电脑用 rime_dict_manager -i 导入；反之亦然。')
-                .fontSize(12).fontColor('#9AA0A6').width('100%').margin({ top: 6 })
-              Text('高级定制：把 xxx.custom.yaml 放进 files/custom 后点「重新部署」。')
-                .fontSize(12).fontColor('#9AA0A6').width('100%').margin({ top: 6 })
+                  }
+                }
+              });
             }
-            .width('100%')
-            .padding({ left: 4, right: 4, bottom: 24 })
-            .alignItems(HorizontalAlign.Start)
-          }
-          .scrollBar(BarState.Auto)
-        }.tabBar('维护')
-
-        TabContent() {
-          Scroll() {
-            Column() {
-              Text('橙子Rime输入法').fontSize(17).fontWeight(FontWeight.Bold).width('100%')
-              Text('基于 librime 的鸿蒙 PC 输入法（个人开发者作品，非 Rime 官方产品）')
-                .fontSize(12).fontColor('#5F6368').width('100%').margin({ bottom: 12 })
-
-              Row() {
-                Text('版本').fontSize(14).width(88)
-                Text(this.appVersion).fontSize(14).fontColor('#3C4043')
-              }.width('100%').height(34)
-
-              Row() {
-                Text('开源许可').fontSize(14).width(88)
-                Text('详见应用内 NOTICE 文件与下方第三方声明').fontSize(13).fontColor('#3C4043').layoutWeight(1)
-              }.width('100%').height(34)
-
-              Row() {
-                Text('联系方式').fontSize(14).width(88)
-                Text('请填写联系邮箱').fontSize(13).fontColor('#3C4043').layoutWeight(1)
-              }.width('100%').height(34)
-
-              Text('法律条款').fontSize(13).fontColor('#5F6368').width('100%').margin({ top: 8, bottom: 6 })
-              Row({ space: 16 }) {
-                Text('《隐私政策》').fontSize(14).fontColor('#C25A00')
-                  .decoration({ type: TextDecorationType.Underline })
-                  .onClick(() => { this.openUrl(PRIVACY_URL); })
-                Text('《用户协议》').fontSize(14).fontColor('#C25A00')
-                  .decoration({ type: TextDecorationType.Underline })
-                  .onClick(() => { this.openUrl(TERMS_URL); })
-              }.width('100%')
-
-              Row() {
-                Text('Lua 组件').fontSize(14).width(88)
-                Text(this.luaProbe).fontSize(13).fontColor('#3C4043').layoutWeight(1)
-              }.width('100%').height(34)
-
-              Text('许可与第三方声明').fontSize(13).fontColor('#5F6368').width('100%')
-                .margin({ top: 12, bottom: 6 })
-              Text(this.legalText.length > 0 ? this.legalText : '正在读取…')
-                .fontSize(11).fontColor('#3C4043').width('100%')
-                .lineHeight(16)
-
-              Row({ space: 8 }) {
-                Button('重新读取').fontSize(13).backgroundColor('#E8EAED').fontColor('#3C4043')
-                  .onClick(() => { this.legalText = ''; this.loadLegal(); this.aboutHint = '已重新读取'; })
-                Text(this.aboutHint).fontSize(11).fontColor('#5F6368')
-              }.width('100%').margin({ top: 12 })
-              Text('本项目代码 BSD-3-Clause；引擎 librime BSD-3-Clause；随包方案/词库来自 rime 官方仓库，' +
-                '辅助码码表来自 rime-zrm（GPL-3.0，仅作数据文件分发）。')
-                .fontSize(11).fontColor('#9AA0A6').width('100%').margin({ top: 12 })
-            }
-            .width('100%')
-            .padding({ left: 4, right: 4, bottom: 24 })
-            .alignItems(HorizontalAlign.Start)
-          }
-          .scrollBar(BarState.Auto)
-        }.tabBar('关于')
-      }
-      .layoutWeight(1)
-      .barMode(BarMode.Fixed)
+          })
         }
-        .width('100%')
-        .height('100%')
-        .padding({ left: 16, right: 16, top: 8, bottom: 8 })
-      } else {
-        // 首启/政策更新：整页只显示弹窗，背景里没有任何设置控件可点
-        PrivacyGate({
-          onAgree: () => { this.acceptPrivacy(); },
-          onReject: () => { this.rejectPrivacy(); }
-        })
+      }
+      .divider({
+        strokeWidth: 1,
+        color: $r('sys.color.comp_divider'),
+        startMargin: $r('sys.float.padding_level6'),
+        endMargin: $r('sys.float.padding_level6')
+      })
+      .card()
+
+      if (this.hint.length > 0) {
+        ListItem() {
+          Text(this.hint)
+            .fontSize($r('sys.float.ohos_id_text_size_caption'))
+            .fontColor($r('sys.color.font_secondary'))
+            .width('100%')
+            .maxLines(3)
+            .padding({
+              left: $r('sys.float.padding_level6'),
+              right: $r('sys.float.padding_level6'),
+              top: $r('sys.float.padding_level4')
+            })
+        }
       }
     }
     .width('100%')
     .height('100%')
+    .padding({
+      left: $r('sys.float.padding_level8'),
+      right: $r('sys.float.padding_level8'),
+      top: $r('sys.float.padding_level4')
+    })
+    .backgroundColor($r('sys.color.background_secondary'))
+    .scrollBar(BarState.Auto)
+  }
+
+  // ================================================================ 分类 5：关于
+
+  @Builder catAbout() {
+    List() {
+      ListItemGroup({ header: this.groupHeader('关于') }) {
+        ListItem() {
+          PcRow({ label: '版本' }) {
+            Text(this.appVersion)
+              .fontSize($r('sys.float.ohos_id_text_size_body2'))
+              .fontColor($r('sys.color.font_secondary'))
+          }
+        }
+        ListItem() {
+          PcLinkRow({
+            label: '开源许可与第三方声明',
+            onTap: () => { this.openSub('legal'); }
+          })
+        }
+        ListItem() {
+          PcLinkRow({
+            label: '隐私政策',
+            onTap: () => { this.openUrl(PRIVACY_URL); }
+          })
+        }
+        ListItem() {
+          PcLinkRow({
+            label: '用户协议',
+            onTap: () => { this.openUrl(TERMS_URL); }
+          })
+        }
+        ListItem() {
+          PcRow({ label: 'Lua 插件自检' }) {
+            Text(this.luaProbe)
+              .fontSize($r('sys.float.ohos_id_text_size_caption'))
+              .fontColor($r('sys.color.font_secondary'))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+        }
+      }
+      .divider({
+        strokeWidth: 1,
+        color: $r('sys.color.comp_divider'),
+        startMargin: $r('sys.float.padding_level6'),
+        endMargin: $r('sys.float.padding_level6')
+      })
+      .card()
+    }
+    .width('100%')
+    .height('100%')
+    .padding({
+      left: $r('sys.float.padding_level8'),
+      right: $r('sys.float.padding_level8'),
+      top: $r('sys.float.padding_level4')
+    })
+    .backgroundColor($r('sys.color.background_secondary'))
+    .scrollBar(BarState.Auto)
+  }
+
+  // ================================================================ 子页：皮肤
+
+  @Builder skinPanel() {
+    Scroll() {
+      Column({ space: $r('sys.float.padding_level2') }) {
+        Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
+          ForEach(this.skins, (sk: Skin) => {
+            Column() {
+              Text(sk.label)
+                .fontSize($r('sys.float.ohos_id_text_size_caption'))
+                .fontColor(sk.text)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text(sk.id)
+                .fontSize($r('sys.float.ohos_id_text_size_caption'))
+                .fontColor($r('sys.color.font_tertiary'))
+                .margin({ top: 2 })
+            }
+            .width('31%')
+            .height(56)
+            .margin({ right: '3.5%', bottom: $r('sys.float.padding_level2') })
+            .justifyContent(FlexAlign.Center)
+            .backgroundColor(sk.back)
+            .borderRadius($r('sys.float.corner_radius_level8'))
+            .border({
+              width: this.skinId === sk.id ? 2 : 1,
+              color: this.skinId === sk.id ? sk.accent : $r('sys.color.comp_divider')
+            })
+            .focusable(true)
+            .onClick(() => {
+              this.selectSkin(sk.id);
+              this.hint = '皮肤 ' + sk.label;
+            })
+          }, (sk: Skin) => sk.id)
+        }
+        .width('100%')
+
+        Row({ space: $r('sys.float.padding_level2') }) {
+          Button('导入皮肤')
+            .fontSize($r('sys.float.ohos_id_text_size_caption'))
+            .height(32)
+            .onClick(() => { this.importSkin(); })
+          Button('复制为自定义')
+            .fontSize($r('sys.float.ohos_id_text_size_caption'))
+            .height(32)
+            .backgroundColor($r('sys.color.comp_background_tertiary'))
+            .fontColor($r('sys.color.font_primary'))
+            .onClick(() => { this.copyCurrentSkin(); })
+        }
+        .width('100%')
+
+        if (this.isCustomSkin()) {
+          Text('改色（#RRGGBB，保存后立即生效）')
+            .fontSize($r('sys.float.ohos_id_text_size_caption'))
+            .fontColor($r('sys.color.font_secondary'))
+            .width('100%')
+            .margin({ top: $r('sys.float.padding_level4') })
+          Row({ space: $r('sys.float.padding_level2') }) {
+            Text('背景')
+              .fontSize($r('sys.float.ohos_id_text_size_caption'))
+              .fontColor($r('sys.color.font_secondary'))
+              .width(44)
+            TextInput({ text: this.editBack, placeholder: '#RRGGBB' })
+              .layoutWeight(1)
+              .height(36)
+              .onChange((v: string) => { this.editBack = v; })
+          }.width('100%')
+          Row({ space: $r('sys.float.padding_level2') }) {
+            Text('文字')
+              .fontSize($r('sys.float.ohos_id_text_size_caption'))
+              .fontColor($r('sys.color.font_secondary'))
+              .width(44)
+            TextInput({ text: this.editText, placeholder: '#RRGGBB' })
+              .layoutWeight(1)
+              .height(36)
+              .onChange((v: string) => { this.editText = v; })
+          }.width('100%')
+          Row({ space: $r('sys.float.padding_level2') }) {
+            Text('高亮字')
+              .fontSize($r('sys.float.ohos_id_text_size_caption'))
+              .fontColor($r('sys.color.font_secondary'))
+              .width(44)
+            TextInput({ text: this.editAccent, placeholder: '#RRGGBB' })
+              .layoutWeight(1)
+              .height(36)
+              .onChange((v: string) => { this.editAccent = v; })
+          }.width('100%')
+          Row({ space: $r('sys.float.padding_level2') }) {
+            Text('高亮底')
+              .fontSize($r('sys.float.ohos_id_text_size_caption'))
+              .fontColor($r('sys.color.font_secondary'))
+              .width(44)
+            TextInput({ text: this.editHilite, placeholder: '#RRGGBB' })
+              .layoutWeight(1)
+              .height(36)
+              .onChange((v: string) => { this.editHilite = v; })
+          }.width('100%')
+          Button('保存颜色')
+            .fontSize($r('sys.float.ohos_id_text_size_caption'))
+            .height(32)
+            .width('100%')
+            .onClick(() => { this.saveSkinEdit(); })
+        }
+        if (this.skinHint.length > 0) {
+          Text(this.skinHint)
+            .fontSize($r('sys.float.ohos_id_text_size_caption'))
+            .fontColor($r('sys.color.warning'))
+            .width('100%')
+        }
+        Text('内置：浅色 / 棕褐 / 深色 / 墨黑 + 小狼毫 Apathy / Aqua / Lost Temple；导入的皮肤存到 files/rime-user/skin/。')
+          .fontSize($r('sys.float.ohos_id_text_size_caption'))
+          .fontColor($r('sys.color.font_secondary'))
+          .width('100%')
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+      .padding($r('sys.float.padding_level8'))
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor($r('sys.color.background_secondary'))
+    .scrollBar(BarState.Auto)
+  }
+
+  // ================================================================ 子页：用户词典
+
+  @Builder dictPanel() {
+    Scroll() {
+      Column({ space: $r('sys.float.padding_level2') }) {
+        Row({ space: $r('sys.float.padding_level2') }) {
+          Button('导出官方文本')
+            .fontSize($r('sys.float.ohos_id_text_size_caption'))
+            .height(32)
+            .onClick(() => { this.requestUserDict('export'); })
+          Button('备份快照')
+            .fontSize($r('sys.float.ohos_id_text_size_caption'))
+            .height(32)
+            .backgroundColor($r('sys.color.comp_background_tertiary'))
+            .fontColor($r('sys.color.font_primary'))
+            .onClick(() => { this.requestUserDict('backup'); })
+        }.width('100%')
+        TextInput({ placeholder: '粘贴 *.userdb.txt 内容（文字\\t编码\\t权重\\t次数）' })
+          .fontSize($r('sys.float.ohos_id_text_size_caption'))
+          .width('100%')
+          .height(36)
+          .onChange((v: string) => { this.importText = v; })
+        Row({ space: $r('sys.float.padding_level2') }) {
+          Button('导入（合并）')
+            .fontSize($r('sys.float.ohos_id_text_size_caption'))
+            .height(32)
+            .onClick(() => { this.requestUserDict('import'); })
+          Text(this.userDictHint)
+            .fontSize($r('sys.float.ohos_id_text_size_caption'))
+            .fontColor($r('sys.color.font_secondary'))
+            .layoutWeight(1)
+            .maxLines(3)
+        }.width('100%')
+        Text('导出产物在 files/export/ 下，可拷到电脑用 rime_dict_manager -i 导入；反之亦然。')
+          .fontSize($r('sys.float.ohos_id_text_size_caption'))
+          .fontColor($r('sys.color.font_secondary'))
+          .width('100%')
+        // 隐藏的会话唤起器：点导出/导入后聚焦它，系统会拉起输入法扩展进程执行请求
+        TextInput({ text: '' }).id('udSessionStarter').width(1).height(1).opacity(0)
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+      .padding($r('sys.float.padding_level8'))
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor($r('sys.color.background_secondary'))
+  }
+
+  // ================================================================ 子页：自定义短语
+
+  @Builder phrasesPanel() {
+    Scroll() {
+      Column({ space: $r('sys.float.padding_level2') }) {
+        Text('每行一条：文字<Tab>编码[<Tab>权重]。例如「谢谢<Tab>shsh」；改完点下面按钮重新部署。')
+          .fontSize($r('sys.float.ohos_id_text_size_caption'))
+          .fontColor($r('sys.color.font_secondary'))
+          .width('100%')
+        TextArea({ text: this.phrasesText, placeholder: '谢谢	shsh' })
+          .width('100%')
+          .height(240)
+          .fontSize($r('sys.float.ohos_id_text_size_body2'))
+          .onChange((value: string) => { this.phrasesText = value; })
+        Row({ space: $r('sys.float.padding_level2') }) {
+          Button('保存并重新部署')
+            .fontSize($r('sys.float.ohos_id_text_size_caption'))
+            .height(32)
+            .onClick(() => { this.savePhrasesNow(); })
+          Button('重新载入')
+            .fontSize($r('sys.float.ohos_id_text_size_caption'))
+            .height(32)
+            .backgroundColor($r('sys.color.comp_background_tertiary'))
+            .fontColor($r('sys.color.font_primary'))
+            .onClick(() => {
+              this.reloadPhrases();
+              this.phrasesHint = '已重新载入';
+            })
+        }.width('100%')
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+      .padding($r('sys.float.padding_level8'))
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor($r('sys.color.background_secondary'))
+  }
+
+  // ================================================================ 子页：许可 / 隐私 / 协议
+
+  @Builder legalPanel() {
+    Scroll() {
+      Column({ space: $r('sys.float.padding_level2') }) {
+        Text(this.legalText.length > 0 ? this.legalText : '正在读取…')
+          .fontSize($r('sys.float.ohos_id_text_size_caption'))
+          .fontColor($r('sys.color.font_secondary'))
+          .width('100%')
+          .lineHeight(20)
+        Row({ space: $r('sys.float.padding_level2') }) {
+          Button('重新读取')
+            .fontSize($r('sys.float.ohos_id_text_size_caption'))
+            .height(32)
+            .backgroundColor($r('sys.color.comp_background_tertiary'))
+            .fontColor($r('sys.color.font_primary'))
+            .onClick(() => { this.legalText = ''; this.loadLegal(); this.aboutHint = '已重新读取'; })
+          Text(this.aboutHint)
+            .fontSize($r('sys.float.ohos_id_text_size_caption'))
+            .fontColor($r('sys.color.font_secondary'))
+        }.width('100%')
+        Text('本项目代码 BSD-3-Clause；引擎 librime BSD-3-Clause；随包方案/词库来自 rime 官方仓库，' +
+          '辅助码码表来自 rime-zrm（GPL-3.0，仅作数据文件分发）。')
+          .fontSize($r('sys.float.ohos_id_text_size_caption'))
+          .fontColor($r('sys.color.font_secondary'))
+          .width('100%')
+        Row({ space: $r('sys.float.padding_level2') }) {
+          Button('隐私政策')
+            .fontSize($r('sys.float.ohos_id_text_size_caption'))
+            .height(32)
+            .onClick(() => { this.openUrl(PRIVACY_URL); })
+          Button('用户协议')
+            .fontSize($r('sys.float.ohos_id_text_size_caption'))
+            .height(32)
+            .backgroundColor($r('sys.color.comp_background_tertiary'))
+            .fontColor($r('sys.color.font_primary'))
+            .onClick(() => { this.openUrl(TERMS_URL); })
+        }.width('100%')
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+      .padding($r('sys.float.padding_level8'))
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor($r('sys.color.background_secondary'))
+    .scrollBar(BarState.Auto)
+  }
+
+  // ================================================================ 子页：管理方案（删除导入方案）
+
+  @Builder schemaPanel() {
+    Scroll() {
+      Column({ space: $r('sys.float.padding_level2') }) {
+        Text('长按「当前方案」行或点这里进入。内置方案不可删除；删除只删方案文件，码表保留。')
+          .fontSize($r('sys.float.ohos_id_text_size_caption'))
+          .fontColor($r('sys.color.font_secondary'))
+          .width('100%')
+        if (this.deletableSchemas().length === 0) {
+          Text('没有可删除的导入方案')
+            .fontSize($r('sys.float.ohos_id_text_size_body2'))
+            .fontColor($r('sys.color.font_secondary'))
+            .width('100%')
+            .padding({ top: $r('sys.float.padding_level4') })
+        } else {
+          ForEach(this.deletableSchemas(), (sc: SchemaEntry) => {
+            Row() {
+              Text(sc.label)
+                .fontSize($r('sys.float.ohos_id_text_size_body1'))
+                .fontColor($r('sys.color.font_primary'))
+                .layoutWeight(1)
+              Text('删除')
+                .fontSize($r('sys.float.ohos_id_text_size_caption'))
+                .fontColor($r('sys.color.warning'))
+            }
+            .width('100%')
+            .height(48)
+            .padding({ left: $r('sys.float.padding_level6'), right: $r('sys.float.padding_level6') })
+            .borderRadius($r('sys.float.corner_radius_level8'))
+            .backgroundColor($r('sys.color.comp_background_primary'))
+            .focusable(true)
+            .onClick(() => { this.confirmRemoveSchema(sc); })
+          }, (sc: SchemaEntry) => sc.id)
+        }
+        Button('导入方案')
+          .fontSize($r('sys.float.ohos_id_text_size_caption'))
+          .height(32)
+          .width('100%')
+          .margin({ top: $r('sys.float.padding_level4') })
+          .onClick(() => { this.importSchemes(); })
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+      .padding($r('sys.float.padding_level8'))
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor($r('sys.color.background_secondary'))
+    .scrollBar(BarState.Auto)
+  }
+
+  // ================================================================ 交互辅助
+
+  private navOptions(): SelectOption[] {
+    const out: SelectOption[] = [];
+    for (const label of this.navLabels) {
+      out.push({ value: label });
+    }
+    return out;
+  }
+
+  /** Ctrl+1..5 切分类；Esc 从子页返回 */
+  private handleKeyEvent(event: KeyEvent): void {
+    if (event.keyCode === KeyCode.KEYCODE_ESCAPE) {
+      if (this.pathStack.size() > 1) {
+        this.pathStack.pop();
+        event.stopPropagation();
+      }
+      return;
+    }
+    let ctrl: boolean = false;
+    if (event.getModifierKeyState !== undefined) {
+      ctrl = event.getModifierKeyState(['Ctrl']);
+    }
+    if (!ctrl) {
+      return;
+    }
+    const index: number = event.keyCode - KeyCode.KEYCODE_1;
+    if (index >= 0 && index < this.navLabels.length) {
+      this.selectCategory(index);
+      event.stopPropagation();
+    }
+  }
+
+  private selectCategory(index: number): void {
+    const i: number = Math.max(0, Math.min(index, this.navLabels.length - 1));
+    this.category = i;
+    this.showSchemaManage = false;
+    this.pathStack.clear();
+    this.pathStack.pushPathByName(this.navKeys[i], '');
+  }
+
+  private openSub(name: string): void {
+    this.pathStack.pushPathByName(name, '');
+  }
+
+  private confirmMaintain(kind: string, title: string): void {
+    AlertDialog.show({
+      title: title,
+      message: '该操作会立即下发到输入法进程，无法撤销，确定继续？',
+      primaryButton: { value: '取消', action: () => {} },
+      secondaryButton: {
+        value: '继续',
+        fontColor: $r('sys.color.warning'),
+        action: () => { this.maintain(kind); }
+      }
+    });
   }
 }
