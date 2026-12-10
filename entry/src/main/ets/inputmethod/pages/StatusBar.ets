@@ -18,7 +18,7 @@ import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { display } from '@kit.ArkUI';
 import {
-  RimeEngine, panelStorage, commitTextDirect, KEY_ASCII
+  RimeEngine, panelStorage, commitTextDirect, KEY_ASCII, KEY_STATUS
 } from '../../common/RimeEngine';
 import { loadSettings, RimeSettings } from '../../common/Settings';
 import { colorsOf, loadCustomSkins, loadSkinId, SkinColors } from '../../common/Skin';
@@ -145,6 +145,8 @@ struct StatusBarPanel {
   @State tabHint: boolean = false;
   /** 扩展侧塞进来的入口数量（变化时触发重新计算宽度/重绘槽位） */
   @State extraCount: number = 0;
+  /** 引擎重部署进度文本（来自 panelStorage[KEY_STATUS]），例如「部署中 1/3」 */
+  @State deployText: string = '';
   /** 内容实测宽（vp），onAreaChange 回来后校准窗口宽 */
   @State measuredW: number = 0;
   /** 已请求的宽度，避免同一宽度反复 resize */
@@ -275,6 +277,12 @@ struct StatusBarPanel {
     let changed: boolean = false;
     if (a !== this.ascii) {
       this.ascii = a;
+      changed = true;
+    }
+    // 引擎重部署进度（例如 "部署中 1/3"）：状态窗里直接显示，硬件键盘下也能看到
+    const st: string = panelStorage.get<string>(KEY_STATUS) ?? '';
+    if (st !== this.deployText) {
+      this.deployText = st;
       changed = true;
     }
     const n: number = getExtraItems().length;
@@ -446,6 +454,17 @@ struct StatusBarPanel {
     Row() {
       // 内容行不设宽度：由槽位撑开，onAreaChange 取到的就是真实内容宽
       Row({ space: SLOT_GAP }) {
+        // 重部署进度：放在最左侧，只有引擎在部署时出现（硬件键盘输入也能看到）
+        if (this.deployText.length > 0) {
+          Text(this.deployText)
+            .fontSize(11)
+            .fontColor(this.dark ? '#E8EAED' : '#5F6368')
+            .backgroundColor(this.dark ? '#3C4043' : '#FFFFFF')
+            .borderRadius(4)
+            .height(20)
+            .padding({ left: 6, right: 6 })
+            .textAlign(TextAlign.Center)
+        }
         ForEach(this.slotList(), (slot: SlotSpec) => {
           this.slotView(slot)
         }, (slot: SlotSpec) => slot.item.id)

@@ -211,6 +211,8 @@ class RimeEngineImpl {
   private lastStatusHeight: number = 0;
   /** 最近一次失败原因，面板据此显示兜底文案 */
   private errorText: string = '';
+  /** 部署卡死/未开始的具体原因（比日志推断的 errorText 更准，优先显示） */
+  private stallReason: string = '';
   private retrySink: (() => void) | undefined = undefined;
   private appContext: common.Context | undefined = undefined;
   /** 定制文件的指纹，参与部署指纹判断 */
@@ -1053,7 +1055,9 @@ class RimeEngineImpl {
     hilog.info(DOMAIN, TAG, 'deploy build done=%{public}s', String(built));
     if (!built) {
       // 失败原因必须一眼能看到，不要再让人翻日志
-      return this.deployFailed(userDir, '部署失败：' + this.deployErrorText(userDir), true);
+      const why: string = this.stallReason.length > 0 ? this.stallReason : this.deployErrorText(userDir);
+      this.stallReason = '';
+      return this.deployFailed(userDir, '部署失败：' + why, true);
     }
     // 成功：删 marker 与 bak，当前 build 成为下次的「上次可用版本」
     commitDeployGuard(userDir);
@@ -1391,6 +1395,8 @@ class RimeEngineImpl {
     const total: number = Math.max(1, this.listedSchemas().length);
     const started: number = Date.now();
     let lastReport: number = 0;
+    let lastUnits: number = -1;
+    let unitsSince: number = Date.now();
     while (Date.now() - started < timeoutMs) {
       const text: string = this.logText(userDir);
       const done: RegExp = new RegExp('finished updating schemas:\\s*(\\d+) success,\\s*(\\d+) failure');
@@ -1411,9 +1417,28 @@ class RimeEngineImpl {
           u = re.exec(text);
         }
         const shown: number = Math.min(units, total);
+        const secs: number = Math.round((Date.now() - started) / 1000);
+        // 卡死判定：librime 的部署在进程内是单实例，另一个进程（设置窗口）正在部署时，
+        // 本进程的 deployEngine() 会"接受请求"但永远不出 unit —— 表现就是「部署中 0/3」。
+        if (units !== lastUnits) {
+          lastUnits = units;
+          unitsSince = Date.now();
+        }
+        if (units === 0 && Date.now() - started > 60000) {
+          this.stallReason = '部署未开始：可能有另一个窗口正在部署，关掉设置窗口后重试';
+          hilog.error(DOMAIN, TAG, 'deploy stalled at 0/%{public}d after %{public}ds', total, secs);
+          panelStorage.setOrCreate(KEY_STATUS, '部署未开始（另一个窗口在部署？）');
+          return false;
+        }
+        if (units > 0 && Date.now() - unitsSince > 150000) {
+          this.stallReason = `部署卡住：${shown}/${total} 已 ${Math.round((Date.now() - unitsSince) / 1000)}s 无进展`;
+          hilog.error(DOMAIN, TAG, 'deploy stuck at %{public}d/%{public}d', shown, total);
+          return false;
+        }
         hilog.info(DOMAIN, TAG, 'build progress %{public}d/%{public}d (%.0fs)', shown, total,
           (Date.now() - started) / 1000);
-        panelStorage.setOrCreate(KEY_STATUS, `部署中 ${shown}/${total}`);
+        // 带上秒数：用户能看到"还在动"，也能判断是不是卡死
+        panelStorage.setOrCreate(KEY_STATUS, `部署中 ${shown}/${total} · ${secs}s`);
       }
       await new Promise<void>((resolve) => {
         setTimeout(() => resolve(), 400);
