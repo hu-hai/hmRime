@@ -76,10 +76,26 @@ Navigation(this.pathStack) {
 | 类别 | 用法 | 说明 |
 | --- | --- | --- |
 | 颜色 | `$r('sys.color.comp_background_primary')`、`sys.color.font_primary/secondary/tertiary`、`sys.color.comp_divider` | 自动适配深浅色 |
-| 圆角 | `$r('sys.float.corner_radius_level8')`（8vp）、`level10/level12/level16` | 卡片 level16、按钮 level8、列表项 level0 |
+| 圆角 | `$r('sys.float.corner_radius_level4/8/12/16')` | 见下方「圆角档位」表 |
 | 间距 | `$r('sys.float.padding_level4/6/8/12')`（4/8/12/16vp） | 4 的倍数栅格 |
 | 字号 | `$r('sys.float.ohos_id_text_size_body1/body2/subtitle/caption')` | 正文 16vp、辅助 14vp、说明 12vp |
 | 字体 | 系统默认 HarmonyOS Sans | 不要引入自定义字体做正文 |
+
+### 圆角档位（官方《圆角参数》2026 版）
+
+| 数值 | token | 官方适用场景 |
+| --- | --- | --- |
+| 4vp | `corner_radius_level4` | 标签、角标、迷你图标背景、小型状态标识 |
+| 8vp | `corner_radius_level8` | 图片、图标、基础控件、列表项选中/悬停底色 |
+| 12vp | `corner_radius_level12` | 卡片与内容容器（控件规范里的"卡片 12vp"） |
+| 16vp | `corner_radius_level16` | 通知卡片、大内容容器 |
+| 20vp | — | 按钮、菜单 |
+| 32vp | — | 半模态、弹出框 |
+
+两条原则：**同层统一**（同层级同类控件必须同半径）、**层级正相关**（层级越高圆角越大，弹窗 > 卡片 > 标签）。
+
+> 经验：官方 PC 示例仓库里 `corner_radius_level8` 出现 44 次、`level4` 27 次、`level12` 仅 7 次 —— 因为大量元素是列表行/按钮，不是卡片。
+> 常见错误：给 36–40vp 高的导航项用 12vp+ 圆角，视觉上会变成"药丸"；应压到 8vp。
 
 **可用官方 UI Kit 组件**（`@kit.UIDesignKit`，随 SDK 提供，无需安装）：
 
