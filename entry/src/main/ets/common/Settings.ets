@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 用户设置（候选数 / 字号 / 深浅色 / 注释）。
  *
  * 存储：`<应用级 filesDir>/rime-user/default.custom.yaml` —— **就是 librime 官方的补丁文件**
@@ -24,7 +24,9 @@ import { commonEventManager } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { DEFAULT_CUSTOM, PatchBlock, atomicWriteText, ensureDir, fileExists, mergeBlocks,
-  patchUserDefault, readPatchBlocks, stripComment, unquote, userDefaultCustomPath } from './RimeConfigWriter';
+  patchUserDefault, readPatchBlocks, stripComment, unquote, userDefaultCustomPath,
+  
+  rimeUserDir } from './RimeConfigWriter';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/Settings';
@@ -169,8 +171,11 @@ function appLevelFilesDir(context: common.Context): string {
 }
 
 function settingsPath(context: common.Context): string {
-  // 设置文件住进用户目录（librime user_data_dir），名字必须是官方补丁名
-  return appLevelFilesDir(context) + '/rime-user/' + FILE_NAME;
+  // 设置文件必须和 librime 的 user_data_dir **同一个目录**，否则会出现"两本账"：
+  // 原生层读模块级 <filesDir>/rime-user/default.custom.yaml 并据此编译 page_size，
+  // 而设置页读应用级 <app>/rime-user/... —— 用户在一边改、另一边不生效。
+  // 2026-12-10 真机：导入后 menu/page_size 已经是 5，引擎日志仍是 limit=9，就是这个分裂。
+  return rimeUserDir(context) + '/' + FILE_NAME;
 }
 
 /**

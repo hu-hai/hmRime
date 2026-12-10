@@ -17,6 +17,20 @@
 - 日志: <≤10 行关键片段>
 ```
 
+### 2026-12-10 10:58 — lead: 手心输入法调研（静态 + 不切换取证）
+- 命令: `bm dump -n com.shouxin.inputmethod.desktop`；`hidumper -s InputMethodService -a '-a'`；`aa dump -a`；`hidumper -s WindowManagerService -a '-a'`；`hilog -x`；`/data/log/hilog/*.gz`（base64 脚本）
+- 结论: 手心是 app_gallery 正式签名的普通三方应用（normal 权限、可卸载、无 system_basic），Qt/C++ 主体 + ArkTS 薄壳，仅 2in1；**已安装已启用但不是默认输入法**（`ime -g` 仍是 org.hmrime.ime），扩展 `:inputMethod` 从未启动，hilog 0 条 → 行为对比（地址栏/切窗闪框/物理键/状态栏）必须切默认输入法才能观察，按 lead 要求未切。
+- 日志:
+```
+imeList: com.shouxin.inputmethod.desktop/PalmInputImeAbility  isCurrentIme=false  label=手心输入法   desc=…物理键盘 / 2in1
+appProvisionType=release  appDistributionType=app_gallery  appPrivilegeLevel=normal  debug=false  installSource=com.huawei.hmsapp.appgallery
+ps -ef | grep shouxin: 只有 :main (pid 15413)，无 :inputMethod
+hilog -x | grep -icE 'shouxin|palminput' = 0        （全量 7218 行）
+WMS: desktop0 0 15413 493 ... [786 508 1548 1013]   （815×533 vp 居中飘窗，无 statusBar 窗口）
+```
+- 详细: docs/三方输入法对比-手心.md
+- 备注: 该 md 不在 device 的 `docs/device-*.md` 命名内，属 lead 直接指定路径；B 段占位，等用户同意切输入法后补。
+
 ### 2026-12-09 16:35 — device（自检）: 就绪检查与 30s 基线
 - 命令: `hdc list targets`；`bm dump -n org.hmrime.ime`；`ime -l`；`hilog -x | grep -i hmrime`；`hilog -e org.hmrime.ime`（30s，含 `aa force-stop`）
 - 结论: 设备可用；包 0.1.0（updateTime 16:17:05）与本地产物 16:16:36 同一构建，无需重装；IME=FULL_EXPERIENCE_MODE；但当前构建在 hilog 里**没有任何 HmRime 应用日志**（全 12 天缓冲 0 行），基线只能靠 `files/lua-probe.txt`。
