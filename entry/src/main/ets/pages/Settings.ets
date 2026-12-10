@@ -275,15 +275,16 @@ struct Settings {
       // 皮肤配置不需要重新部署：面板/设置页每次显示都按文件重读
       this.reloadSkins();
       this.skinHint = `已导入皮肤配置 ${r.name}（${r.path}）`;
-      this.toast(`已导入 ${r.name}`);
+      this.toast(r.message);
       return;
     }
     // 导入的可能是 default.custom.yaml：先让内存设置跟上文件（force 绕过「内容没变」缓存），
     // 再按文件里的值请求部署 —— 否则 apply(next(...)) 会拿页面旧状态把用户刚导入的值写回去
     loadSettings(this.ctx, true);
     this.reload();
-    this.apply(this.next(7, 0), `已导入 ${r.name}，正在重新部署`);
-    this.toast(`已导入 ${r.name}，正在重新部署`);
+    const msg: string = r.message.length > 0 ? r.message : `已导入 ${r.name}，正在重新部署`;
+    this.apply(this.next(7, 0), msg);
+    this.toast(msg);
   }
 
   /** Toast 只是锦上添花：部分窗口上下文里 showToast 会抛，不能因此中断导入流程 */

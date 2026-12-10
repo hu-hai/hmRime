@@ -761,6 +761,9 @@ function customCandidates(context: common.Context): string[] {
   for (const n of CUSTOM_NAMES) {
     out.push(`${user}/${n}`);
   }
+  // style.custom.yaml 是「旧版 Weasel 皮肤文件」，用户导入的也是它（导入就落在 rime-user/），
+  // 所以用户目录也要认；读取优先级 = 用户目录 > 文件根目录。
+  out.push(`${user}/${LEGACY_CUSTOM_NAME}`);
   for (const n of CUSTOM_NAMES) {
     out.push(`${context.filesDir}/${n}`);
   }

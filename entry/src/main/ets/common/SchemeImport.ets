@@ -5,7 +5,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { util } from '@kit.ArkTS';
 import { loadSettings, saveSettings, RimeSettings } from './Settings';
 import { DEFAULT_CUSTOM, PatchBlock, atomicWriteText, ensureDir, patchKeysAt, readPatchBlocks,
-  readTextOrEmpty, userDefaultCustomPath } from './RimeConfigWriter';
+  readTextOrEmpty, stripComment, unquote, userDefaultCustomPath } from './RimeConfigWriter';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/Scheme';
@@ -380,65 +380,272 @@ export function validateConfigFileName(name: string): string {
   return '';
 }
 
+/** `*.schema.yaml`：方案本体（不是补丁） */
+function isSchemaBodyName(name: string): boolean {
+  const lower: string = name.toLowerCase();
+  return lower.endsWith('.schema.yaml') || lower.endsWith('.schema.yml');
+}
+
 /**
- * 把用户选中的配置文件按**原文件名**写进 `rime-user/`。
+ * `<方案id>.custom.yaml` 且该方案在本机存在 → 方案补丁；否则返回空串。
  *
- * 写盘用 `tmp → rename`：中途被杀不会留下半截 yaml（半截文件会被 librime 整份丢弃，
- * 表现为「导入后什么都没变」）。不覆盖同名的其它用户文件之外的东西 —— 同名就是覆盖，
- * 这符合「导入一份新配置」的语义。
+ * 为什么必须查「存在」：用户随手起的 `custom.hk.yaml` 也匹配这个形状，但它其实是
+ * 一份全局配置（真机上的 `rime-user/custom.hk.yaml` 就是这么来的，谁都不读它）。
+ */
+function schemaPatchTarget(context: common.Context, name: string): string {
+  if (isSkinConfigName(name) || name === 'style.custom.yaml') {
+    return '';
+  }
+  const lower: string = name.toLowerCase();
+  let id: string = '';
+  if (lower.endsWith('.custom.yaml')) {
+    id = name.substring(0, name.length - '.custom.yaml'.length);
+  } else if (lower.endsWith('.custom.yml')) {
+    id = name.substring(0, name.length - '.custom.yml'.length);
+  } else {
+    return '';
+  }
+  if (id.length === 0 || id.indexOf('/') >= 0) {
+    return '';
+  }
+  for (const b of BUILTIN_SCHEMA_IDS) {
+    if (b === id) {
+      return id;
+    }
+  }
+  const found: SchemaEntry[] = scanSchemas(context);
+  for (const s of found) {
+    if (s.id === id) {
+      return id;
+    }
+  }
+  return '';
+}
+
+/** 一行开头的缩进宽度（tab 记 2） */
+function indentWidth(line: string): number {
+  let n: number = 0;
+  while (n < line.length && (line.charAt(n) === ' ' || line.charAt(n) === '\t')) {
+    n += line.charAt(n) === '\t' ? 2 : 1;
+  }
+  return n;
+}
+
+interface ImportFrame {
+  key: string;
+  indent: number;
+}
+
+/**
+ * 把导入文件（有 `patch:` 就只取那一段，没有就整份）拍平成「路径键 → 单行值」。
+ *
+ * 支持：任意一致缩进（2/3/4 空格都行）、`"引号键"`、行尾注释、`key:` 后带空格换行、
+ * `a/b/c` 这种本来就写成路径的键。列表（schema_list 之类）整块保留，只重新缩进。
+ *
+ * 为什么要拍平：合并进 default.custom.yaml 时，`menu:\n page_size: 5` 与
+ * `menu/page_size` 是指向同一个 librime 路径的两种写法；两种同时存在会让补丁顺序
+ * 变得依赖 YAML 解析细节，拍成路径键后「同名键覆盖」才有确定语义。
+ */
+function patchLeafBlocks(text: string): PatchBlock[] {
+  const body: string = text.length > 0 && text.charCodeAt(0) === 0xFEFF ? text.substring(1) : text;
+  const lines: string[] = body.split('\n');
+  let start: number = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const t: string = stripComment(lines[i]).trim();
+    if (new RegExp('^"?patch"?\\s*:\\s*(#.*)?$').test(t)) {
+      start = i + 1;
+      break;
+    }
+  }
+  let base: number = -1;
+  for (let i = start; i < lines.length; i++) {
+    if (stripComment(lines[i]).trim().length > 0) {
+      base = indentWidth(lines[i]);
+      break;
+    }
+  }
+  const out: PatchBlock[] = [];
+  walkPatch(lines, start, lines.length, base < 0 ? 0 : base, '', out);
+  return out;
+}
+
+function walkPatch(lines: string[], from: number, to: number, baseIndent: number,
+  prefix: string, out: PatchBlock[]): void {
+  let i: number = from;
+  while (i < to) {
+    const raw: string = lines[i];
+    const trimmed: string = stripComment(raw.replace(/\r$/, '')).trim();
+    if (trimmed.length === 0) {
+      i++;
+      continue;
+    }
+    const ind: number = indentWidth(raw);
+    if (ind < baseIndent) {
+      return;
+    }
+    if (ind > baseIndent || trimmed.charAt(0) === '-') {
+      i++;
+      continue;
+    }
+    const colon: number = trimmed.indexOf(':');
+    if (colon <= 0) {
+      i++;
+      continue;
+    }
+    const key: string = unquote(trimmed.substring(0, colon));
+    const value: string = unquote(trimmed.substring(colon + 1));
+    const path: string = prefix.length > 0 ? `${prefix}/${key}` : key;
+    // 子范围：缩进比本行深、属于本键的那些行
+    let j: number = i + 1;
+    let childIndent: number = -1;
+    let childMin: number = -1;
+    let hasList: boolean = false;
+    while (j < to) {
+      const ct: string = stripComment(lines[j]).trim();
+      if (ct.length === 0) {
+        j++;
+        continue;
+      }
+      const ci: number = indentWidth(lines[j]);
+      if (ci <= ind) {
+        break;
+      }
+      if (childIndent < 0) {
+        childIndent = ci;
+      }
+      if (childMin < 0 || ci < childMin) {
+        childMin = ci;
+      }
+      if (ct.charAt(0) === '-') {
+        hasList = true;
+      }
+      j++;
+    }
+    if (value.length > 0) {
+      out.push({ key: path, lines: [`  ${path}: ${value}`] } as PatchBlock);
+      i = j;
+      continue;
+    }
+    if (hasList) {
+      // 列表值（schema_list / filters 等）：整块保留，按相对缩进重新落到 4 空格下
+      const ls: string[] = [`  ${path}:`];
+      for (let k = i + 1; k < j; k++) {
+        const ct: string = stripComment(lines[k]).trim();
+        if (ct.length === 0) {
+          continue;
+        }
+        const pad: string = ' '.repeat(indentWidth(lines[k]) - (childMin < 0 ? 0 : childMin));
+        ls.push('    ' + pad + ct);
+      }
+      out.push({ key: path, lines: ls } as PatchBlock);
+      i = j;
+      continue;
+    }
+    if (j === i + 2 || j === i + 1) {
+      // 后面没有内容：当作空值键（`key:` 孤立出现）
+      out.push({ key: path, lines: [`  ${path}: `] } as PatchBlock);
+      i = j;
+      continue;
+    }
+    walkPatch(lines, i + 1, j, childIndent, path, out);
+    i = j;
+  }
+}
+
+const MERGE_HEADER: string[] = [
+  '# 鸿蒙 Rime 用户设置（可直接编辑，改完在设置页点「重新部署」或重开设置窗口生效）'
+];
+
+function failImport(name: string, msg: string): ConfigImportResult {
+  return { ok: false, kind: '', name: name, path: '', message: msg } as ConfigImportResult;
+}
+
+/** 把导入内容按 patch 键合并进 `rime-user/default.custom.yaml`（同名键以导入值为准） */
+function mergeIntoDefault(context: common.Context, text: string, name: string): ConfigImportResult {
+  const blocks: PatchBlock[] = patchLeafBlocks(text);
+  if (blocks.length === 0) {
+    return failImport(name, `未能从 ${name} 里解析出 patch 键`);
+  }
+  const path: string = userDefaultCustomPath(context);
+  if (!patchKeysAt(path, blocks, MERGE_HEADER)) {
+    return failImport(name, '合并写入 default.custom.yaml 失败');
+  }
+  // 合并只写了导入文件里有的键；hmrime/* 这些「只对存在」的键由设置写入器补齐，
+  // 否则会出现「界面显示简体、输出繁体」（文件里没有 hmrime/simplified，shared 版被遮蔽）。
+  const first: RimeSettings = loadSettings(context, true);
+  saveSettings(context, first);
+  const after: RimeSettings = loadSettings(context, true);
+  hilog.info(DOMAIN, TAG, 'config merge %{public}s -> %{public}s (%{public}d keys, page_size=%{public}d)',
+    name, path, blocks.length, after.candidateLimit);
+  return {
+    ok: true, kind: 'rime', name: name, path: path,
+    message: `已将 ${name} 合并为全局配置（候选数 ${after.candidateLimit}）`
+  } as ConfigImportResult;
+}
+
+/** 把导入文本原样落进 rime-user/<name>（tmp → rename，中途被杀不留半截 yaml） */
+function writeImportAs(context: common.Context, name: string, text: string): ConfigImportResult {
+  const dest: string = `${userDir(context)}/${name}`;
+  if (!atomicWriteText(dest, text)) {
+    return failImport(name, '写入失败');
+  }
+  return { ok: true, kind: 'rime', name: name, path: dest, message: '' } as ConfigImportResult;
+}
+
+/**
+ * 导入一份配置文件：先**按内容分类**，再决定是「原样落盘」还是「合并进全局配置」。
+ *
+ * 真机教训：用户导出的 `custom.hk.yaml` 名字不在任何官方清单里，旧实现按文件名原样
+ * 落成 `rime-user/custom.hk.yaml`，librime 不读它、我们也不读它，表现为「导入成功但
+ * 毫无变化」。现在除了明确的皮肤/方案文件，其余一律当全局配置合并。
+ *
+ * 分类表（顺序即优先级）：
+ *  - `weasel.custom.yaml` / `squirrel.custom.yaml` / `style.custom.yaml` → 皮肤（Skin 读取）
+ *  - `<方案id>.custom.yaml` 且方案存在 → 方案补丁，原样落盘
+ *  - `<方案id>.schema.yaml` → 方案本体，原样落盘
+ *  - 其余一切 .yaml/.yml（含 `default.custom.yaml`、`default.yaml`、用户随手起的名字）
+ *    → 全局配置，按 patch 键合并进 `rime-user/default.custom.yaml`
  */
 export function importConfigFile(context: common.Context, uri: string, name: string): ConfigImportResult {
   const bad: string = validateConfigFileName(name);
   if (bad.length > 0) {
-    return { ok: false, kind: '', name: name, path: '', message: bad } as ConfigImportResult;
+    return failImport(name, bad);
   }
-  const dir: string = userDir(context);
-  ensureDir(dir);
-  const dest: string = `${dir}/${name}`;
-  const tmp: string = `${dest}.tmp`;
+  ensureDir(userDir(context));
+  let text: string = '';
   try {
-    const src = fs.openSync(uri, fs.OpenMode.READ_ONLY);
-    let size: number = 0;
-    try {
-      size = fs.statSync(src.fd).size;
-      if (size <= 0) {
-        return { ok: false, kind: '', name: name, path: '', message: '文件是空的' } as ConfigImportResult;
-      }
-      const buf: ArrayBuffer = new ArrayBuffer(size);
-      const read: number = fs.readSync(src.fd, buf);
-      const out = fs.openSync(tmp, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
-      try {
-        fs.writeSync(out.fd, buf, { length: read });
-      } finally {
-        fs.closeSync(out.fd);
-      }
-    } finally {
-      fs.closeSync(src);
-    }
-    try {
-      fs.renameSync(tmp, dest);
-    } catch (e) {
-      // 个别实现不允许 rename 覆盖已有文件
-      try {
-        fs.unlinkSync(dest);
-      } catch (e2) {
-        // 目标本来不存在
-      }
-      fs.renameSync(tmp, dest);
-    }
+    text = readTextOrEmpty(uri);
   } catch (e) {
-    try {
-      fs.unlinkSync(tmp);
-    } catch (e2) {
-      // 没有 tmp 就算了
-    }
-    return {
-      ok: false, kind: '', name: name, path: '', message: '写入失败：' + friendlyImportError(e as Error)
-    } as ConfigImportResult;
+    return failImport(name, '读取失败：' + friendlyImportError(e as Error));
   }
-  const kind: string = isSkinConfigName(name) ? 'skin' : 'rime';
-  hilog.info(DOMAIN, TAG, 'config import %{public}s -> %{public}s (%{public}s)', name, dest, kind);
-  return { ok: true, kind: kind, name: name, path: dest, message: `已导入 ${name}` } as ConfigImportResult;
+  if (text.trim().length === 0) {
+    return failImport(name, '文件是空的');
+  }
+  if (isSkinConfigName(name) || name === 'style.custom.yaml') {
+    const r: ConfigImportResult = writeImportAs(context, name, text);
+    if (r.ok) {
+      r.kind = 'skin';
+      r.message = `已作为皮肤配置导入 ${name}，面板已换用其中的配色`;
+    }
+    return r;
+  }
+  const patchId: string = schemaPatchTarget(context, name);
+  if (patchId.length > 0) {
+    const r: ConfigImportResult = writeImportAs(context, name, text);
+    if (r.ok) {
+      r.message = `已作为方案 ${patchId} 的补丁导入，正在重新部署`;
+    }
+    return r;
+  }
+  if (isSchemaBodyName(name)) {
+    const r: ConfigImportResult = writeImportAs(context, name, text);
+    if (r.ok) {
+      r.message = `已作为方案 ${name} 导入，正在重新部署`;
+    }
+    return r;
+  }
+  hilog.info(DOMAIN, TAG, 'config import %{public}s -> global merge (was name-based)', name);
+  return mergeIntoDefault(context, text, name);
 }
 
 function listRecursive(dir: string, out: string[], prefix: string): void {
