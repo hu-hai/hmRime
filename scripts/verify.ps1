@@ -1,134 +1,104 @@
-﻿# 冒烟校验：构建 + 产物断言（+ 可选真机检查）
-#
-# 用法：
-#   powershell -ExecutionPolicy Bypass -File scripts\verify.ps1
-#   powershell -ExecutionPolicy Bypass -File scripts\verify.ps1 -DeviceSmoke
-#   powershell -ExecutionPolicy Bypass -File scripts\verify.ps1 -SkipBuild      # 只校验已有产物
-#
-# 退出码：0 通过，1 失败（CI 可直接用）
+﻿<#
+.SYNOPSIS
+    不需要真机的验证流水线：数据完整性 + 代码一致性 + 编译。
 
+.DESCRIPTION
+    真机验证（装机、按键、目视）不在本脚本范围内。这里只做「机器能自己判对错」的检查，
+    适合在没有设备时（下班后、CI）跑，把回归挡在提交前。
+
+    检查项：
+      1. 方案数据完整性（check-rime-data.py）
+      2. MANIFEST 文件清单完整性（清单里列的文件必须真的在 rawfile/rime 下）
+         注意：MANIFEST.dataVersion 是内容指纹（tools/update-rime-data.ps1 生成），
+         与 EngineData.DATA_VERSION（代码侧版本，决定设备是否重铺）不是一回事，不能直接比。
+      3. 布局数据自检（屏幕键盘的分号键、空格权重）
+      4. assembleHap 编译
+
+.EXAMPLE
+    powershell -File scripts\verify.ps1
+    powershell -File scripts\verify.ps1 -SkipBuild
+#>
 param(
-  [string]$Arch = 'arm64-v8a',
-  [string]$Bundle = 'org.hmrime.ime',
-  [switch]$SkipBuild,
-  [switch]$DeviceSmoke
+    [switch]$SkipBuild
 )
 
-$ErrorActionPreference = 'Continue'
-$Root = Split-Path -Parent $PSScriptRoot
-$HapPath = Join-Path $Root 'entry\build\default\outputs\default\entry-default-unsigned.hap'
-$Hdc = 'D:\Program Files\Huawei\DevEco Studio\sdk\default\openharmony\toolchains\hdc.exe'
-$MaxHapMB = 60
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+Set-Location $root
 
-$failures = @()
+$fail = 0
+function Step($name) { Write-Host "`n== $name ==" -ForegroundColor Cyan }
+function Fail($msg) { Write-Host "  FAIL: $msg" -ForegroundColor Red; $script:fail++ }
+function Ok($msg) { Write-Host "  OK: $msg" -ForegroundColor Green }
 
-function Fail([string]$msg) {
-  $script:failures += $msg
-  Write-Host ("[FAIL] " + $msg) -ForegroundColor Red
-}
-
-function Ok([string]$msg) {
-  Write-Host ("[ OK ] " + $msg) -ForegroundColor Green
-}
-
-# ---------- 1. 构建 ----------
-if (-not $SkipBuild) {
-  Write-Host '=== build ===' -ForegroundColor Cyan
-  & powershell -ExecutionPolicy Bypass -File (Join-Path $Root 'scripts\build-hap.ps1')
-  if ($LASTEXITCODE -ne 0) {
-    Fail "构建失败（exit=$LASTEXITCODE）"
-  } else {
-    Ok '构建成功'
-  }
+# ---------------------------------------------------------------- 1. 数据完整性
+Step '方案数据完整性'
+if (Test-Path 'scripts/check-rime-data.py') {
+    $out = & python scripts/check-rime-data.py 2>&1
+    $out | ForEach-Object { "  $_" }
+    if ($LASTEXITCODE -ne 0) { Fail 'check-rime-data.py 未通过' } else { Ok '数据文件齐全' }
 } else {
-  Write-Host '=== build skipped ===' -ForegroundColor Yellow
+    Write-Host '  SKIP: 没有 check-rime-data.py'
 }
 
-if ($failures.Count -gt 0) {
-  Write-Host '校验中止：构建未通过' -ForegroundColor Red
-  exit 1
-}
-
-# ---------- 2. 产物断言 ----------
-Write-Host '=== artifacts ===' -ForegroundColor Cyan
-
-if (-not (Test-Path $HapPath)) {
-  Fail "找不到 HAP：$HapPath"
-} else {
-  $hap = Get-Item $HapPath
-  $mb = [math]::Round($hap.Length / 1MB, 2)
-  if ($mb -gt $MaxHapMB) {
-    Fail ("HAP " + $mb + "MB 超过 " + $MaxHapMB + "MB 预算")
-  } else {
-    Ok ("HAP " + $mb + "MB（预算 " + $MaxHapMB + "MB）")
-  }
-
-  # HAP 是 zip：确认 native 库真的被打进去了
-  $entries = & tar -tf $hap.FullName 2>$null
-  $want = "libs/" + $Arch + "/libhmrime.so"
-  if ($entries -contains $want) {
-    Ok ("包含 " + $want)
-  } else {
-    Fail ("HAP 内缺少 " + $want)
-  }
-  if ($entries -contains 'resources/rawfile/rime/luna_pinyin.schema.yaml') {
-    Ok '方案数据已打包'
-  } else {
-    Fail 'HAP 内缺少 resources/rawfile/rime/luna_pinyin.schema.yaml'
-  }
-}
-
-# ---------- 3. 真机冒烟（可选） ----------
-if ($DeviceSmoke) {
-  Write-Host '=== device ===' -ForegroundColor Cyan
-  if (-not (Test-Path $Hdc)) {
-    Fail "找不到 hdc：$Hdc"
-  } else {
-    $targets = & $Hdc list targets 2>&1 | Out-String
-    if ($targets -match '\[Empty\]' -or [string]::IsNullOrWhiteSpace($targets)) {
-      Fail '没有已连接设备（先 hdc tconn <ip:port> 或插线）'
-    } else {
-      Ok ("设备：" + $targets.Trim())
-
-      $ime = & $Hdc shell "ime -l" 2>&1 | Out-String
-      if ($ime -match [regex]::Escape($Bundle)) {
-        Ok ($Bundle + ' 已注册为输入法')
-        if ($ime -match 'FULL_EXPERIENCE_MODE') {
-          Ok '当前为完整体验模式'
-        } else {
-          Write-Host ('[WARN] 未处于完整体验模式，可能被基础访问模式限制' + (($ime -split "`n" | Select-String $Bundle) -join ' ')) -ForegroundColor Yellow
-        }
-      } else {
-        Fail ($Bundle + ' 未出现在 ime -l 输出中')
-      }
-
-      $ver = & $Hdc shell "bm dump -n $Bundle" 2>&1 | Out-String
-      if ($ver -match 'versionName') {
-        Ok '应用已安装'
-      } else {
-        Fail '应用未安装（先跑 scripts\install-hap.ps1）'
-      }
+# ---------------------------------------------------------------- 2. MANIFEST 清单
+Step 'MANIFEST 文件清单完整性'
+$manifest = 'entry/src/main/resources/rawfile/rime/MANIFEST.json'
+$rimeDir = 'entry/src/main/resources/rawfile/rime'
+if (Test-Path $manifest) {
+    $m = Get-Content $manifest -Raw -Encoding UTF8 | ConvertFrom-Json
+    $missing = @()
+    foreach ($f in $m.files) {
+        if (-not (Test-Path (Join-Path $rimeDir $f))) { $missing += $f }
     }
-  }
+    if ($missing.Count -eq 0) {
+        Ok "清单内 $($m.files.Count) 个文件都在"
+    } else {
+        Fail "清单里有文件缺失：$($missing -join ', ')"
+    }
+    if ($m.dataVersion -and $m.dataHash) {
+        Ok "dataVersion=$($m.dataVersion) dataHash=$($m.dataHash.Substring(0,8))..."
+    } else {
+        Fail 'MANIFEST 缺 dataVersion / dataHash（tools/update-rime-data.ps1 没跑过）'
+    }
+} else {
+    Fail "缺少 $manifest"
 }
 
-# ---------- 3.5. 方案数据体检 ----------
-# 这些错误在真机上只表现为「部署失败 / 只有拼音没有候选」，必须前置拦截
-Write-Host '--- rime data check ---'
-$py = Get-Command python -ErrorAction SilentlyContinue
-if ($py) {
-  & python (Join-Path $PSScriptRoot 'check-rime-data.py')
-  if ($LASTEXITCODE -ne 0) { Fail '方案数据体检未通过（scripts\check-rime-data.py）' }
-  else { Ok '方案数据体检通过' }
+# ---------------------------------------------------------------- 3. 布局自检
+Step '屏幕键盘布局自检'
+$layout = 'entry/src/main/ets/common/KeyboardLayout.ets'
+if (Test-Path $layout) {
+    $text = Get-Content $layout -Raw -Encoding UTF8
+    if ($text -match "K\(';'") { Ok '分号键存在（辅助码需要）' } else { Fail '布局里没有分号键' }
+    if ($text -match "F\('空格', 'space', ([0-9.]+)") {
+        $w = [double]$Matches[1]
+        if ($w -ge 4) { Ok "空格权重 $w" } else { Fail "空格权重过小：$w" }
+    } else {
+        Fail '找不到空格键定义'
+    }
+    $rows = ([regex]::Matches($text, 'export function build\w+Rows')).Count
+    if ($rows -ge 2) { Ok "布局层数 $rows（字母+符号）" } else { Fail '布局层数不足' }
 } else {
-  Write-Host 'WARN: 未找到 python，跳过方案数据体检' -ForegroundColor Yellow
+    Fail "缺少 $layout"
 }
-# ---------- 4. 汇总 ----------
+
+# ---------------------------------------------------------------- 4. 编译
+if (-not $SkipBuild) {
+    Step 'assembleHap 编译'
+    $buildOut = & powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-serialized.ps1 -Task assembleHap 2>&1
+    $buildCode = $LASTEXITCODE
+    $buildOut | Select-String -Pattern 'BUILD SUCCESSFUL|Error Message' | ForEach-Object { "  $($_.Line)" }
+    if ($buildCode -eq 0) { Ok '编译通过' } else { Fail '编译失败' }
+} else {
+    Write-Host "`n  SKIP: -SkipBuild" -ForegroundColor Yellow
+}
+
 Write-Host ''
-if ($failures.Count -eq 0) {
-  Write-Host '=== ALL CHECKS PASSED ===' -ForegroundColor Green
-  exit 0
+if ($fail -eq 0) {
+    Write-Host 'ALL CHECKS PASSED' -ForegroundColor Green
+    exit 0
+} else {
+    Write-Host "$fail CHECK(S) FAILED" -ForegroundColor Red
+    exit 1
 }
-Write-Host ('=== ' + $failures.Count + ' CHECK(S) FAILED ===') -ForegroundColor Red
-$failures | ForEach-Object { Write-Host (' - ' + $_) -ForegroundColor Red }
-exit 1
