@@ -22,10 +22,21 @@ export interface KeyDef {
   action: string;
   /** action 为 '' 时的基准字符（小写），大写由 shift/caps 派生 */
   base?: string;
+  /** 长按输入的次要字符（PC 习惯：1→!、[→{），空表示没有 */
+  alt?: string;
 }
 
+/** 长按次要字符：与 PC 键盘 Shift 后的符号一致，减少切符号层次数 */
+const ALT_CHARS: Record<string, string> = {
+  '1': '!', '2': '@', '3': '#', '4': '$', '5': '%', '6': '^',
+  '7': '&', '8': '*', '9': '(', '0': ')', '-': '_', '=': '+',
+  '[': '{', ']': '}', '\\': '|', ';': ':', '\'': '"', ',': '<',
+  '.': '>', '/': '?', '`': '~'
+};
+
 const K = (label: string, code: number, weight: number = 1, base: string = ''): KeyDef => {
-  return { label: label, code: code, weight: weight, action: '', base: base === '' ? label : base };
+  const alt: string | undefined = ALT_CHARS[label];
+  return { label: label, code: code, weight: weight, action: '', base: base === '' ? label : base, alt: alt };
 };
 
 const F = (label: string, action: string, weight: number, code: number = 0): KeyDef => {

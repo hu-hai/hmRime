@@ -13,6 +13,8 @@ struct KeyboardPage {
   @State shift: boolean = false;
   @State caps: boolean = false;
   @State dark: boolean = true;
+  /** 长按已消费本次点击，避免 onClick 再补一个基准字符 */
+  private longPressed: boolean = false;
 
   build() {
     Column() {
@@ -44,7 +46,25 @@ struct KeyboardPage {
       .borderRadius(6)
       .backgroundColor(this.bgOf(k))
       .margin({ left: 3, right: 3 })
+      .gesture(
+        LongPressGesture({ repeat: false, duration: 420 })
+          .onAction(() => {
+            if (k.alt === undefined || k.alt === '') {
+              return;
+            }
+            this.longPressed = true;
+            // 长按输出次要字符：借 base 字段传给扩展，shift=false
+            const altKey: KeyDef = {
+              label: k.alt, code: k.code, weight: k.weight, action: '', base: k.alt, alt: k.alt
+            };
+            emitSoftKey(altKey, false, false);
+          })
+      )
       .onClick(() => {
+        if (this.longPressed) {
+          this.longPressed = false;
+          return;
+        }
         this.onKey(k)
       })
   }
