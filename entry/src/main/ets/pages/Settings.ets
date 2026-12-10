@@ -931,7 +931,7 @@ build() {
       .fontColor($r('sys.color.font_secondary'))
       .width('100%')
       .padding({ left: 12 })
-      .margin({ top: 16, bottom: 8 })
+      .margin({ top: 12, bottom: 6 })
   }
 
   /** 行内分隔线：只在卡片内部、首末行不加 */
@@ -942,7 +942,7 @@ build() {
       .margin({ left: 12 })
   }
 
-  /** 卡片外壳：12vp 圆角 + clip，避免内容压角；左右 12vp 与标题对齐 */
+  /** 卡片外壳：12vp 圆角 + clip（官方控件规范「卡片 12vp」），左右 12vp 与标题对齐 */
   @Styles cardShell() {
     .backgroundColor($r('sys.color.comp_background_secondary'))
     .borderRadius($r('sys.float.corner_radius_level12'))

@@ -164,11 +164,11 @@ struct Chip {
       .fontColor(this.on ? $r('sys.color.font_on_primary') : $r('sys.color.font_secondary'))
       .height(28)
       .padding({ left: $r('sys.float.padding_level4'), right: $r('sys.float.padding_level4') })
-      .borderRadius($r('sys.float.corner_radius_level8'))
+      .borderRadius($r('sys.float.corner_radius_level4'))
       .textAlign(TextAlign.Center)
       .backgroundColor(this.on ? $r('sys.color.comp_background_emphasize') :
         (this.hovered ? $r('sys.color.interactive_hover') : Color.Transparent))
-      .border({ width: this.focused ? 2 : 0, color: $r('sys.color.comp_background_emphasize'), radius: $r('sys.float.corner_radius_level8') })
+      .border({ width: this.focused ? 2 : 0, color: $r('sys.color.comp_background_emphasize'), radius: $r('sys.float.corner_radius_level4') })
       .onHover((isHover: boolean) => { this.hovered = isHover; })
       .focusable(true)
       .onFocus(() => { this.focused = true; })
