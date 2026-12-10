@@ -290,6 +290,44 @@ statusBarManager.removeFromStatusBar(context);             // 退出时移除
 
 最常见的错误：**按钮用 caption(12)、值用 body2(14)** → 同一行里两种字号；分区标题用 caption 则显得比正文弱。
 
+### 11.5 卡片不要用 `width('100%') + margin` —— 会横向溢出被裁
+
+ArkUI 的 `margin` 不减少 `width('100%')`：卡片 `Column().width('100%').margin({left:12,right:12})` 会向右多出 12vp，
+外层再 `clip(true)` 就把卡片右侧内容裁掉（实测：卡片右缘 2605 vs ListItem 右缘 2598，溢出 22px）。
+
+正确做法：**留白交给 List 的 padding，卡片自身不加左右 margin**。
+
+```typescript
+List() {
+  ListItem() { /* 卡片 */ Column().width('100%').cardShell() }
+}
+.padding({ left: 16, right: 16, bottom: 16 })   // 左右留白在这一层
+
+@Styles cardShell() {
+  .backgroundColor($r('app.color.hm_card_bg'))
+  .borderRadius($r('sys.float.corner_radius_level12'))
+  .clip(true)                                   // 不加 margin
+}
+```
+
+自检方法：`uitest dumpLayout` 后比对「卡片右缘」与「窗口右缘」的差值，应≈16vp×密度；内层 Row 右缘不得大于卡片右缘。
+
+### 11.6 hover 只给「能进二级页/能点开」的行
+
+系统设置里只有带 chevron 的项才有 hover 高亮；纯展示行（开关、分段控件、只读值）不响应 hover，
+否则整页到处都会亮，反而看不出哪里能点。
+
+```typescript
+// 可导航行：hover 高亮
+.backgroundColor((this.hovered && this.chevron) ? $r('sys.color.interactive_hover') : Color.Transparent)
+// 纯展示行：不要 hover，只留键盘焦点环
+.border({ width: this.focused ? 2 : 0, color: $r('sys.color.comp_background_emphasize') })
+```
+
+另外：**页面底色要足够浅**。`comp_background_secondary` 在浅色下约 `#F1F3F5`，用于整页会比系统设置偏深；
+建议自定义 `hm_page_bg`（浅 `#F7F8FA` / 深 `#0E0F12`）与 `hm_card_bg`（浅 `#FFFFFF` / 深 `#1B1C1F`），
+并在 `resources/dark/element/color.json` 里给同名的深色值。
+
 ---
 
 ## 12. 参考来源

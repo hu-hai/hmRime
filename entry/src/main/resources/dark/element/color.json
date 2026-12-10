@@ -1,0 +1,16 @@
+{
+  "color": [
+    {
+      "name": "start_window_background",
+      "value": "#000000"
+    },
+    {
+      "name": "hm_page_bg",
+      "value": "#0E0F12"
+    },
+    {
+      "name": "hm_card_bg",
+      "value": "#1B1C1F"
+    }
+  ]
+}

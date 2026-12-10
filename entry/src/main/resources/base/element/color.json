@@ -3,6 +3,14 @@
     {
       "name": "start_window_background",
       "value": "#FFFFFF"
+    },
+    {
+      "name": "hm_page_bg",
+      "value": "#F7F8FA"
+    },
+    {
+      "name": "hm_card_bg",
+      "value": "#FFFFFF"
     }
   ]
 }

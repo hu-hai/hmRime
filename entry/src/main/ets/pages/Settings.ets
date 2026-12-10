@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 独立设置窗口（普通 UIAbility 窗口，不依附输入框/宿主应用）。
  *
  * 注意：这里刻意不使用「带参数的 @Builder」来渲染可交互控件。
@@ -750,11 +750,11 @@ build() {
         .navDestination(this.pageMap)
         .layoutWeight(1)
         .width('100%')
-        .backgroundColor($r('sys.color.comp_background_secondary'))
+        .backgroundColor($r('app.color.hm_page_bg'))
       }
       .width('100%')
       .height('100%')
-      .backgroundColor($r('sys.color.comp_background_secondary'))
+      .backgroundColor($r('app.color.hm_page_bg'))
       .onAreaChange((oldValue: Area, newValue: Area) => {
         const w: number = Number(newValue.width);
         if (w > 0) {
@@ -783,7 +783,7 @@ build() {
     .width('100%')
     .height(52)
     .padding({ left: $r('sys.float.padding_level6'), right: $r('sys.float.padding_level6') })
-    .backgroundColor($r('sys.color.comp_background_secondary'))
+    .backgroundColor($r('app.color.hm_page_bg'))
   }
 
   /** 侧边导航：240vp，分组标题 + 5 项，选中态左侧 3vp 强调条 */
@@ -814,7 +814,7 @@ build() {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor($r('sys.color.comp_background_secondary'))
+    .backgroundColor($r('app.color.hm_page_bg'))
   }
 
   @Builder navGroupHeader(text: string) {
@@ -939,15 +939,15 @@ build() {
     Divider()
       .strokeWidth(1)
       .color($r('sys.color.comp_divider'))
-      .margin({ left: 12 })
+      .margin({ left: 16 })
   }
 
-  /** 卡片外壳：12vp 圆角 + clip（官方控件规范「卡片 12vp」），左右 12vp 与标题对齐 */
+  /** 卡片外壳：12vp 圆角 + clip（官方控件规范「卡片 12vp」）；左右留白由外层 List 的 padding 提供，
+   *  卡片自身不再加 margin —— width('100%') 的卡片再加 margin 会横向溢出被裁。 */
   @Styles cardShell() {
-    .backgroundColor($r('sys.color.comp_background_primary'))
+    .backgroundColor($r('app.color.hm_card_bg'))
     .borderRadius($r('sys.float.corner_radius_level12'))
     .clip(true)
-    .margin({ left: 12, right: 12 })
   }
 
   // ================================================================ 分类 1：方案与词库
@@ -1025,8 +1025,8 @@ build() {
     }
     .width('100%')
     .height('100%')
-    .padding({ left: 4, right: 4, bottom: 16 })
-    .backgroundColor($r('sys.color.comp_background_secondary'))
+    .padding({ left: 16, right: 16, bottom: 16 })
+    .backgroundColor($r('app.color.hm_page_bg'))
     .scrollBar(BarState.Auto)
   }
 
@@ -1104,8 +1104,8 @@ build() {
     }
     .width('100%')
     .height('100%')
-    .padding({ left: 4, right: 4, bottom: 16 })
-    .backgroundColor($r('sys.color.comp_background_secondary'))
+    .padding({ left: 16, right: 16, bottom: 16 })
+    .backgroundColor($r('app.color.hm_page_bg'))
     .scrollBar(BarState.Auto)
   }
 
@@ -1180,8 +1180,8 @@ build() {
     }
     .width('100%')
     .height('100%')
-    .padding({ left: 4, right: 4, bottom: 16 })
-    .backgroundColor($r('sys.color.comp_background_secondary'))
+    .padding({ left: 16, right: 16, bottom: 16 })
+    .backgroundColor($r('app.color.hm_page_bg'))
     .scrollBar(BarState.Auto)
   }
 
@@ -1269,8 +1269,8 @@ build() {
     }
     .width('100%')
     .height('100%')
-    .padding({ left: 4, right: 4, bottom: 16 })
-    .backgroundColor($r('sys.color.comp_background_secondary'))
+    .padding({ left: 16, right: 16, bottom: 16 })
+    .backgroundColor($r('app.color.hm_page_bg'))
     .scrollBar(BarState.Auto)
   }
 
@@ -1318,8 +1318,8 @@ build() {
     }
     .width('100%')
     .height('100%')
-    .padding({ left: 4, right: 4, bottom: 16 })
-    .backgroundColor($r('sys.color.comp_background_secondary'))
+    .padding({ left: 16, right: 16, bottom: 16 })
+    .backgroundColor($r('app.color.hm_page_bg'))
     .scrollBar(BarState.Auto)
   }
 
@@ -1443,7 +1443,7 @@ build() {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor($r('sys.color.comp_background_secondary'))
+    .backgroundColor($r('app.color.hm_page_bg'))
     .scrollBar(BarState.Auto)
   }
 
@@ -1493,7 +1493,7 @@ build() {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor($r('sys.color.comp_background_secondary'))
+    .backgroundColor($r('app.color.hm_page_bg'))
   }
 
   // ================================================================ 子页：自定义短语
@@ -1532,7 +1532,7 @@ build() {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor($r('sys.color.comp_background_secondary'))
+    .backgroundColor($r('app.color.hm_page_bg'))
   }
 
   // ================================================================ 子页：许可 / 隐私 / 协议
@@ -1580,7 +1580,7 @@ build() {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor($r('sys.color.comp_background_secondary'))
+    .backgroundColor($r('app.color.hm_page_bg'))
     .scrollBar(BarState.Auto)
   }
 
@@ -1614,7 +1614,7 @@ build() {
             .height(48)
             .padding({ left: 12, right: 12 })
             .borderRadius($r('sys.float.corner_radius_level8'))
-            .backgroundColor($r('sys.color.comp_background_secondary'))
+            .backgroundColor($r('app.color.hm_page_bg'))
             .focusable(true)
             .onClick(() => { this.confirmRemoveSchema(sc); })
           }, (sc: SchemaEntry) => sc.id)
@@ -1632,7 +1632,7 @@ build() {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor($r('sys.color.comp_background_secondary'))
+    .backgroundColor($r('app.color.hm_page_bg'))
     .scrollBar(BarState.Auto)
   }
 
