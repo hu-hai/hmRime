@@ -35,6 +35,8 @@ export const rimeVersion: () => string;
 export const initEngine: (options: EngineOptions) => boolean;
 /** 异步部署（编译词典），返回 Promise */
 export const deployEngine: () => Promise<boolean>;
+/** 上次 deployEngine() 失败的真实原因（空串=无错误记录） */
+export const deployLastError: () => string;
 /** 处理一个按键事件，返回是否被输入法消费 */
 export const processKey: (keycode: number, mask: number) => boolean;
 /** 取当前上下文（JSON 字符串，需在 ArkTS 侧 JSON.parse 成 RimeContext） */

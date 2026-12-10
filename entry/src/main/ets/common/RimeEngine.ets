@@ -17,7 +17,7 @@ import { syncFuzzyPatches, BUILTIN_SCHEMAS, SchemaEntry } from './SchemeImport';
 import { currentSettings, loadSettings, saveSettings, RimeSettings } from './Settings';
 import { PatchBlock, patchKeysAt, rimeFilesRoot, ENGINE_PAGE_SIZE } from './RimeConfigWriter';
 import {
-  initEngine, deployEngine, processKey, getContext, getCommit,
+  initEngine, deployEngine, deployLastError, processKey, getContext, getCommit,
   selectCandidate, clearComposition, lastError, getOption, setOption, rimeVersion, selectSchema, schemaId,
   userDictExport,
   userDictImport,
@@ -212,7 +212,8 @@ class RimeEngineImpl {
   /** 最近一次失败原因，面板据此显示兜底文案 */
   private errorText: string = '';
   /** 部署卡死/未开始的具体原因（比日志推断的 errorText 更准，优先显示） */
-  private stallReason: string = '';
+  /** 最近一次 ensureReady 的 context：用来定位 librime 自己的日志目录（cacheDir） */
+  private ctx: common.Context | undefined = undefined;
   private retrySink: (() => void) | undefined = undefined;
   private appContext: common.Context | undefined = undefined;
   /** 定制文件的指纹，参与部署指纹判断 */
@@ -455,6 +456,7 @@ class RimeEngineImpl {
    * 首次调用铺盘 + init + deploy；并发调用共享同一个 Promise。
    */
   ensureReady(context: common.Context): Promise<boolean> {
+    this.ctx = context;
     if (this.ready) {
       // 会话开始前自愈：设置页只改文件，已经编好的 build 不会自己变；这里比对一次
       // 「部署期设置 vs 编译产物」，不一致就在后台补一次部署，不再要求用户去开设置页。
@@ -1044,20 +1046,23 @@ class RimeEngineImpl {
     // 不再出现「部署失败 → 停在半成品 build → 打字没候选 → 只能重启碰运气」。
     beginDeployGuard(userDir);
     panelStorage.setOrCreate(KEY_STATUS, '部署中…（首次约需 2 分钟）');
+    // 进度提示：deployEngine 是同步阻塞的（真机实测一次部署 40~60s 才 resolve），
+    // 中间 JS 线程可以跑定时器 —— 用它显示已耗时，用户能看到"还在动"。
+    const t0: number = Date.now();
+    const tick: number = setInterval(() => {
+      panelStorage.setOrCreate(KEY_STATUS, `部署中 · ${Math.round((Date.now() - t0) / 1000)}s`);
+    }, 1000);
     const started: boolean = await deployEngine();
+    clearInterval(tick);
+    hilog.info(DOMAIN, TAG, 'deployEngine=%{public}s %{public}dms', String(started), Date.now() - t0);
     if (!started) {
-      hilog.error(DOMAIN, TAG, 'deployEngine refused');
-      return this.deployFailed(userDir, '部署失败：引擎未接受部署请求', true);
-    }
-    // librime 的部署在后台线程里跑，JS 的 promise 会提前 resolve，
-    // 必须等它自己报「finished updating schemas: N success, M failure」。
-    const built: boolean = await this.waitBuildDone(userDir, 300000);
-    hilog.info(DOMAIN, TAG, 'deploy build done=%{public}s', String(built));
-    if (!built) {
-      // 失败原因必须一眼能看到，不要再让人翻日志
-      const why: string = this.stallReason.length > 0 ? this.stallReason : this.deployErrorText(userDir);
-      this.stallReason = '';
-      return this.deployFailed(userDir, '部署失败：' + why, true);
+      // 失败原因从 librime 自己的日志里取最后一条 ERROR —— 比"部署失败"四个字有用得多
+      let why: string = deployLastError();
+      if (why.length === 0) {
+        why = this.rimeErrorTail(userDir);
+      }
+      hilog.error(DOMAIN, TAG, 'deploy failed native=%{public}s', why);
+      return this.deployFailed(userDir, '部署失败：' + (why.length > 0 ? why : '引擎部署未完成'), true);
     }
     // 成功：删 marker 与 bak，当前 build 成为下次的「上次可用版本」
     commitDeployGuard(userDir);
@@ -1378,6 +1383,68 @@ class RimeEngineImpl {
     }
   }
 
+  /**
+   * 从 librime 自己的日志里取「最后一条 ERROR」。
+   *
+   * 真机实测（1.18.0）：日志不落在 `<userDir>/log`，而是落在应用缓存目录
+   * （`rime.hmrime.<日期>.<pid>.INFO.log`）。部署失败时 `deployEngine()` 只回一个 false，
+   * 原因全在这一行里，必须读出来给用户看，否则永远只知道"部署失败"。
+   */
+  private rimeErrorTail(userDir: string): string {
+    const dirs: string[] = [];
+    const cache: string = this.ctx !== undefined ? this.ctx.cacheDir : '';
+    if (cache.length > 0) {
+      dirs.push(cache);
+    }
+    dirs.push(`${userDir}/log`);
+    let best: string = '';
+    let bestTime: number = -1;
+    for (const dir of dirs) {
+      let names: string[] = [];
+      try {
+        names = fs.listFileSync(dir);
+      } catch (e) {
+        continue;
+      }
+      for (const n of names) {
+        if (n.indexOf('.log') < 0 || n.indexOf('INFO') < 0) {
+          continue;
+        }
+        const full: string = `${dir}/${n}`;
+        try {
+          const st = fs.statSync(full);
+          if (st.mtime > bestTime) {
+            bestTime = st.mtime;
+            best = full;
+          }
+        } catch (e) {
+          // 跳过不可读的日志
+        }
+      }
+    }
+    if (best.length === 0) {
+      return '';
+    }
+    let text: string = '';
+    try {
+      text = fs.readTextSync(best);
+    } catch (e) {
+      return '';
+    }
+    const lines: string[] = text.split('\n');
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const line: string = lines[i];
+      if (line.indexOf('E ') >= 0 || line.indexOf('ERROR') >= 0 || line.indexOf('error') >= 0) {
+        const cut: number = line.indexOf(': ', line.indexOf('.log') > 0 ? 0 : 0);
+        const body: string = cut > 0 ? line.substring(cut + 2) : line;
+        const trimmed: string = body.length > 140 ? body.substring(0, 140) : body;
+        hilog.info(DOMAIN, TAG, 'rime error tail: %{public}s', trimmed);
+        return trimmed;
+      }
+    }
+    return '';
+  }
+
   /** 解析 default.custom.yaml 里 patch 过的 schema_list（部署进度的分母） */
   private listedSchemas(): string[] {
     const ids: string[] = [];
@@ -1389,62 +1456,6 @@ class RimeEngineImpl {
       m = re.exec(patch);
     }
     return ids;
-  }
-
-  private async waitBuildDone(userDir: string, timeoutMs: number): Promise<boolean> {
-    const total: number = Math.max(1, this.listedSchemas().length);
-    const started: number = Date.now();
-    let lastReport: number = 0;
-    let lastUnits: number = -1;
-    let unitsSince: number = Date.now();
-    while (Date.now() - started < timeoutMs) {
-      const text: string = this.logText(userDir);
-      const done: RegExp = new RegExp('finished updating schemas:\\s*(\\d+) success,\\s*(\\d+) failure');
-      const hit: RegExpExecArray | null = done.exec(text);
-      if (hit !== null) {
-        const failures: number = Number(hit[2]);
-        hilog.info(DOMAIN, TAG, 'deploy finished: %{public}s success, %{public}s failure',
-          hit[1], hit[2]);
-        return failures === 0;
-      }
-      if (Date.now() - lastReport > 3000) {
-        lastReport = Date.now();
-        let units: number = 0;
-        const re: RegExp = new RegExp('finished deploying unit', 'g');
-        let u: RegExpExecArray | null = re.exec(text);
-        while (u !== null) {
-          units++;
-          u = re.exec(text);
-        }
-        const shown: number = Math.min(units, total);
-        const secs: number = Math.round((Date.now() - started) / 1000);
-        // 卡死判定：librime 的部署在进程内是单实例，另一个进程（设置窗口）正在部署时，
-        // 本进程的 deployEngine() 会"接受请求"但永远不出 unit —— 表现就是「部署中 0/3」。
-        if (units !== lastUnits) {
-          lastUnits = units;
-          unitsSince = Date.now();
-        }
-        if (units === 0 && Date.now() - started > 60000) {
-          this.stallReason = '部署未开始：可能有另一个窗口正在部署，关掉设置窗口后重试';
-          hilog.error(DOMAIN, TAG, 'deploy stalled at 0/%{public}d after %{public}ds', total, secs);
-          panelStorage.setOrCreate(KEY_STATUS, '部署未开始（另一个窗口在部署？）');
-          return false;
-        }
-        if (units > 0 && Date.now() - unitsSince > 150000) {
-          this.stallReason = `部署卡住：${shown}/${total} 已 ${Math.round((Date.now() - unitsSince) / 1000)}s 无进展`;
-          hilog.error(DOMAIN, TAG, 'deploy stuck at %{public}d/%{public}d', shown, total);
-          return false;
-        }
-        hilog.info(DOMAIN, TAG, 'build progress %{public}d/%{public}d (%.0fs)', shown, total,
-          (Date.now() - started) / 1000);
-        // 带上秒数：用户能看到"还在动"，也能判断是不是卡死
-        panelStorage.setOrCreate(KEY_STATUS, `部署中 ${shown}/${total} · ${secs}s`);
-      }
-      await new Promise<void>((resolve) => {
-        setTimeout(() => resolve(), 400);
-      });
-    }
-    return false;
   }
 
   // ------------------------------------------------ 诊断：耗时与失败兜底

@@ -12,18 +12,36 @@ import window from '@ohos.window';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { uidKitProbe } from '../common/UidKitProbe';
+import { RimeEngine } from '../common/RimeEngine';
+import Want from '@ohos.app.ability.Want';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/Entry';
 
 export default class EntryAbility extends UIAbility {
-  onCreate(): void {
+  onCreate(want: Want): void {
     // 隐私合规：onCreate 不碰引擎、不读写文件、不订阅公共事件。
     // 原来这里跑 lua 自检（probeLua + files/lua-probe.txt）并 subscribeSettingsRequest，
     // 那会在用户同意隐私政策之前就动引擎/落文件；现已移到 pages/Settings 的 startup()，
     // 由「同意并继续」触发。这里只留一条日志，首帧照常 loadContent → PrivacyGate。
     hilog.info(DOMAIN, TAG, 'onCreate (privacy-safe)');
     hilog.info(DOMAIN, TAG, 'uidkit probe: %{public}s', uidKitProbe());
+    // 无界面部署入口（调试/排障用）：
+    //   aa start -a EntryAbility -b org.hmrime.ime --ps hmrimeDeploy 1
+    // 输入法扩展只有在有输入会话时才初始化引擎，设备面前没人时无法触发部署；
+    // 这个入口让同一套部署逻辑可以在应用进程里跑一遍，日志/失败原因都能拿到。
+    const flag: number | string | undefined = want?.parameters?.hmrimeDeploy as number | string | undefined;
+    if (flag === 1 || flag === '1') {
+      this.deployHeadless();
+    }
+  }
+
+  private deployHeadless(): void {
+    RimeEngine.ensureReady(this.context).then((ok: boolean) => {
+      hilog.info(DOMAIN, TAG, 'headless deploy ready=%{public}s', String(ok));
+    }).catch((e: Error) => {
+      hilog.error(DOMAIN, TAG, 'headless deploy failed: %{public}s', e.message);
+    });
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {

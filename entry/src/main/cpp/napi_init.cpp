@@ -6,6 +6,7 @@
 //   - 所有 API 调用由 g_mutex 串行化，避免部署与按键并发访问 librime 内部状态。
 
 #include <cstring>
+#include <unistd.h>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -40,6 +41,8 @@ std::string g_last_error;
 std::string g_shared_dir;
 std::string g_user_dir;
 std::string g_log_dir;
+// 上次部署失败的真实原因（部署在 worker 线程里跑，JS 只拿到 false，原因从这里取）
+std::string g_deploy_error;
 
 RimeApi* Api() {
   if (g_api == nullptr) {
@@ -226,11 +229,19 @@ void DeployExecute(napi_env /*env*/, void* data) {
   RimeApi* api = Api();
   if (api == nullptr) {
     ctx->error = "librime unavailable";
+    g_deploy_error = ctx->error;
     return;
   }
+  // start_maintenance 返回 false 通常意味着上一次维护线程没退干净（进程被强杀过）。
+  // 等一下再试一次，比直接失败对用户友好；两次都失败才报错。
   if (!api->start_maintenance(/*full_check=*/1)) {
-    ctx->error = "start_maintenance() failed";
-    return;
+    api->join_maintenance_thread();
+    sleep(2);
+    if (!api->start_maintenance(/*full_check=*/1)) {
+      ctx->error = "start_maintenance() failed twice (another deployment holds the lock?)";
+      g_deploy_error = ctx->error;
+      return;
+    }
   }
   api->join_maintenance_thread();
   // 部署完成后必须重新 initialize，才会加载新编译的方案；traits 必须与原初始化一致
@@ -243,6 +254,7 @@ void DeployExecute(napi_env /*env*/, void* data) {
   g_ready = g_session != 0;
   if (!g_ready) {
     ctx->error = "create_session() failed after deploy";
+    g_deploy_error = ctx->error;
   }
 }
 
@@ -260,6 +272,12 @@ void DeployComplete(napi_env env, napi_status status, void* data) {
   }
   napi_delete_async_work(env, ctx->work);
   delete ctx;
+}
+
+napi_value DeployLastError(napi_env env, napi_callback_info /*info*/) {
+  napi_value out = nullptr;
+  napi_create_string_utf8(env, g_deploy_error.c_str(), NAPI_AUTO_LENGTH, &out);
+  return out;
 }
 
 napi_value DeployEngine(napi_env env, napi_callback_info /*info*/) {
@@ -699,6 +717,7 @@ napi_property_descriptor desc[] = {
     {"rimeVersion", nullptr, RimeVersion, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"initEngine", nullptr, InitEngine, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"deployEngine", nullptr, DeployEngine, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"deployLastError", nullptr, DeployLastError, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"processKey", nullptr, ProcessKey, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"getOption", nullptr, GetOption, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"setOption", nullptr, SetOption, nullptr, nullptr, nullptr, napi_default, nullptr},
