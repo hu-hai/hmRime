@@ -486,10 +486,21 @@ async function extractZip(context: common.Context, uri: string): Promise<Extract
       continue;
     }
     // 方案文件同样只写规范化 + 校验过的相对路径，否则 `\` 会变成文件名的一部分
-    const rel: string = safeRel(relRaw);
+    let rel: string = safeRel(relRaw);
     if (rel.length === 0) {
       hilog.warn(DOMAIN, TAG, 'skip unsafe entry: %{public}s', e.raw);
       continue;
+    }
+    // librime 只读 <userDataDir>/ 与 <sharedDataDir>/ 的根（方案、码表、*.custom.yaml）、
+    // 以及 opencc/ 子目录。包里方案若埋在更深一层（如 schemes/xxx.schema.yaml），原样落盘
+    // 就是"导入成功、方案却不出现"——真机上表现为「导入后无变化、也没报错」。
+    // 所以除 opencc/ 外一律压平到用户目录根（lua 已在上面单独处理）。
+    if (rel.includes('/') && !rel.startsWith('opencc/')) {
+      const base: string = rel.substring(rel.lastIndexOf('/') + 1);
+      if (base.length > 0 && base !== rel) {
+        hilog.info(DOMAIN, TAG, 'flatten nested entry %{public}s -> %{public}s', rel, base);
+        rel = base;
+      }
     }
     // 与内置方案同名：不覆盖。用户目录的 yaml 在 librime 里优先于随包目录
     // （FallbackResourceResolver root=user），覆盖等于把内置方案顶掉，而菜单里

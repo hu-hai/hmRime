@@ -388,6 +388,47 @@ export function lastSeedErrors(): string[] {
   return seedErrors;
 }
 
+/**
+ * 自愈：设备上的 rime-shared 可能不是"当前随包数据"。
+ *
+ * 典型来源是老版本升上来：`.data-version` 已经写成新版本号，但目录里留着旧清单/旧文件
+ * （上一版升级只铺了一部分、或用户提前结束了进程）。主流程见版本号相同就直接 return，
+ * 于是「设置页少一个方案」会一直存在，直到用户清数据。
+ *
+ * 这里只补「内置方案的 *.schema.yaml 缺失或 0 字节」这一种情况，不重铺整目录：
+ * 整目录重建会清掉用户用 hdc 推进来的自定义 yaml（文档承诺保留）。schema_list 的
+ * 补登记由 `registerAllBuiltins` 幂等完成。
+ */
+function healSchemeFiles(context: common.Context, sharedDir: string): number {
+  const rm = context.resourceManager;
+  let healed: number = 0;
+  for (const id of BUILTIN_SCHEMA_IDS) {
+    const name: string = `${id}.schema.yaml`;
+    const target: string = `${sharedDir}/${name}`;
+    let ok: boolean = false;
+    try {
+      ok = fs.statSync(target).size > 0;
+    } catch (e) {
+      ok = false;
+    }
+    if (ok) {
+      continue;
+    }
+    try {
+      const content: Uint8Array = rm.getRawFileContentSync(`rime/${name}`);
+      ensureDir(sharedDir);
+      const file = fs.openSync(target, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+      fs.writeSync(file.fd, content.buffer);
+      fs.closeSync(file);
+      healed++;
+      hilog.warn(DOMAIN, TAG, 'self-heal: restored packaged %{public}s', name);
+    } catch (e) {
+      hilog.error(DOMAIN, TAG, 'self-heal %{public}s failed: %{public}s', name, (e as BusinessError).message);
+    }
+  }
+  return healed;
+}
+
 export function prepareRimeData(context: common.Context): string {
   const sharedDir = `${context.filesDir}/rime-shared`;
   const stamp = `${sharedDir}/.data-version`;
@@ -404,6 +445,13 @@ export function prepareRimeData(context: common.Context): string {
     hilog.warn(DOMAIN, TAG, 'read stamp failed: %{public}s', (e as BusinessError).message);
   }
   if (current === version) {
+    // 版本号相同也做一次廉价自检（3 次 statSync + 读一次 default.custom.yaml）：
+    // 上次铺盘可能被中断（存储不足/进程被杀），留下"版本号是新的、文件却少一个"的状态
+    const healed: number = healSchemeFiles(context, sharedDir);
+    const added: number = registerAllBuiltins(context);
+    if (healed > 0 || added > 0) {
+      hilog.info(DOMAIN, TAG, 'startup self-heal files=%{public}d schema_list=%{public}d', healed, added);
+    }
     return sharedDir;
   }
 
@@ -501,6 +549,17 @@ export function prepareRimeData(context: common.Context): string {
     }
   } catch (e) {
     hilog.warn(DOMAIN, TAG, 'restore imported schemas failed: %{public}s', (e as BusinessError).message);
+  }
+
+  // 内置方案也补登记一次（幂等）：设备上残留的旧 default.custom.yaml 可能少登记了
+  // 后来新增的方案，重铺后清单来自随包版本，正常情况下这里是 0 条。
+  try {
+    const addedBuiltins: number = registerAllBuiltins(context);
+    if (addedBuiltins > 0) {
+      hilog.info(DOMAIN, TAG, 'registered %{public}d builtin scheme(s) after rebuild', addedBuiltins);
+    }
+  } catch (e) {
+    hilog.warn(DOMAIN, TAG, 'register builtin schemas failed: %{public}s', (e as BusinessError).message);
   }
 
   // 记下这一版铺进去的文件清单：下次重铺只删这份清单里的文件（见上面的重建逻辑），
