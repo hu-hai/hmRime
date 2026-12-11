@@ -1,4 +1,10 @@
-# 设备队列（只有 device 代理执行，其他人只写「待办」）
+﻿# 设备队列（只有 device 代理执行，其他人只写「待办」）
+
+> **硬规则（2026-12-11 16:16 用户要求）**：设备是用户的工作机。**任何 hdc 动作都必须由 lead 先向用户申请一个明确的真机窗口，用户同意后才能执行**；没有同意就只排队、不许动手。申请必须写清「做什么 / 占用多久 / 会打断什么」，并尽量把同批验证一次做完。
+
+## 待办（需 lead 先向用户申请窗口）
+
+- [ ] 请求方: lead | 要什么: 装 `df6abb8` 包验「部署只跑一次」+ 补 P0-2 的 t≈1/2/3s 面板采样 | 产物: entry\build\default\outputs\default\entry-default-signed.hap（16:12:30） | 期望日志: 只一条 `deployEngine=true`、`deploy joined in-flight task (joins=1)`、`deploy status panel shown` 只一次、`deploy in-flight cleared ok=true` | 占用: 约 3 分钟（安装 10s + 部署 14s + 点验/采样），**未获用户同意前不得执行**
 
 ## 待办
 
