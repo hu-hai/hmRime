@@ -432,7 +432,11 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       const d = display.getDefaultDisplaySync();
       const density: number = d.densityPixels > 0 ? d.densityPixels : 1;
       const widthPx: number = Math.round(d.width * 0.98);
-      const heightPx: number = Math.round(keyboardHeightVp(true) * density);
+      // 键高按屏幕高度比例取，钳在 38~54vp：
+      //   折叠屏 2in1 大屏 → 54，平板 → ~48，手机竖屏 → 38~42，一套布局通吃
+      const keyHeightVp: number = Math.max(38, Math.min(54, Math.round(d.height / density * 0.055)));
+      this.keyboardStorage.setOrCreate('keyHeightVp', keyHeightVp);
+      const heightPx: number = Math.round(keyboardHeightVp(true, keyHeightVp) * density);
       await panel.setUiContent('inputmethod/pages/Keyboard', this.keyboardStorage);
       await panel.resize(widthPx, heightPx);
       await panel.moveTo(Math.round((d.width - widthPx) / 2),

@@ -13,6 +13,8 @@ struct KeyboardPage {
   @State shift: boolean = false;
   @State caps: boolean = false;
   @State dark: boolean = true;
+  /** 键高由扩展按屏幕高度算好塞进来（平板/折叠/手机同一套布局） */
+  @StorageLink('keyHeightVp') keyHeight: number = KEY_HEIGHT_VP;
   /** 长按已消费本次点击，避免 onClick 再补一个基准字符 */
   private longPressed: boolean = false;
 
@@ -25,7 +27,7 @@ struct KeyboardPage {
           }, (k: KeyDef, idx: number) => `${k.label}-${idx}`)
         }
         .width('100%')
-        .height(KEY_HEIGHT_VP)
+        .height(this.keyHeight)
         .margin({ bottom: 6 })
       }, (row: KeyDef[], idx: number) => `row-${idx}`)
     }

@@ -145,6 +145,6 @@ export function buildSymbolRows(): KeyDef[][] {
 /** 键高（vp）：5 行 × 48 + 间距 */
 export const KEY_HEIGHT_VP: number = 46;
 /** 键盘整体高度（vp） */
-export function keyboardHeightVp(letterLayer: boolean): number {
-  return (letterLayer ? 5 : 4) * (KEY_HEIGHT_VP + 6) + 12;
+export function keyboardHeightVp(letterLayer: boolean, keyHeight: number = KEY_HEIGHT_VP): number {
+  return (letterLayer ? 5 : 4) * (keyHeight + 6) + 12;
 }
