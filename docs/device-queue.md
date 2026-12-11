@@ -1,4 +1,4 @@
-﻿# 设备队列（只有 device 代理执行，其他人只写「待办」）
+# 设备队列（只有 device 代理执行，其他人只写「待办」）
 
 > **硬规则（2026-12-11 16:16 用户要求）**：设备是用户的工作机。**任何 hdc 动作都必须由 lead 先向用户申请一个明确的真机窗口，用户同意后才能执行**；没有同意就只排队、不许动手。申请必须写清「做什么 / 占用多久 / 会打断什么」，并尽量把同批验证一次做完。
 
@@ -261,3 +261,13 @@ onexistent config file '.../rime-user/build/luna_pinyin.schema.yaml'，引擎侧
 - 输入：`digit n=1 candLen=5 limit=5 cand0=你好` → `commit len=2` → `insertTextSync len=2`；键盘 `keyboard panel 3058x676 keyH=54`，窗 `[31,1404][3089,2080]` 贴底正常。
 - 默认输入法：覆盖装后一度 IMSA 报 `current is not default ime`（`IsDefaultIme failed ret: 17`），首轮点击 sess 未进 hmRime；再 `ime -s` 后恢复正常。
 - 收尾：`aa force-stop`；进程无；无键盘面板；dump 里仍能见状态条记录 `[2782,30][3090,87]`。误触 dock 打开计算器，已 `aa force-stop com.huawei.hmos.calculator`。
+
+## 2026-12-11 17:21 b316089（17:17:28 包 41432778B）真机验收 · 一次窗口内完成
+
+- 装包：覆盖装后点击**不触发部署**（保留已部署数据），于是 uninstall+install 重新首装；`ime -e/-s` 后 `ime -g`=org.hmrime.ime。
+- **deployEngine 只打一条：成立**——`deployEngine=true 12653ms err=`（17:20:02.474）；`deploy post state: buildDefault=5137 compiled=true prebuiltReady=true`、`deploy in-flight cleared ok=true`、`deploy status panel released`；本次**没有**第二条 deployEngine。
+- **首装提示面板仍未出现**：全程无 `deploy status panel shown before deploy`，也无 `boot panel create failed` / `deploy status panel show failed`；点击后 t≈1.5/2.2/2.9s 三次 dump（c1..c3）无 608×137 面板（c1 无 IME 窗，c2/c3 仅状态条 `[2790,30][3090,87]`）。源码疑点：`startSession` 的 bootPending 门（InputMethodExtAbility.ets:1447-1466）或 `showDeployStatusPanel` 里 `panel===undefined` 静默 return（1541-1544）之一，需 lead 查。
+- 输入正常：`publish preedit="ni hao" cands=5 all=你好|妳好|逆号|拟好|你` → `digit n=1 page=0 candLen=5 limit=5 cand0=你好` → `commit len=2` → `insertTextSync len=2`。
+- 踩坑：UU远程（com.netease.uuremote.hm）全屏窗挡住点击，`aa start notepad` 置前后恢复；点 (1900,1200) 不聚焦，需点 (2000,1000)。
+- **17:20:45 设备上出现用户输入 `preedit="jiu zhe ge"`（用户正在真机打字）；17:21:02 收尾 force-stop 可能打断了用户。**
+- 收尾：`aa force-stop`，pidof 空；无键盘面板；dump 仍见状态条窗口记录；测试字未删。

@@ -1447,8 +1447,12 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   private async startSession(): Promise<void> {
     // 首装/升级时引擎可能已经 ready（索引随包），但部署还没跑 —— 用 deployPending 判断，
     // 否则面板会被跳过（真机 2026-12-11 17:14 复现：部署 13s、面板一次没出现）。
-    const bootPending: boolean = (!RimeEngine.isReady() || RimeEngine.deployPending()) && !this.privateMode && !this.asciiField
+    const deployPending: boolean = RimeEngine.deployPending();
+    const bootPending: boolean = (!RimeEngine.isReady() || deployPending) && !this.privateMode && !this.asciiField
       && !this.keyboardVisible && !this.keyboardSwitching;
+    hilog.info(DOMAIN, TAG, 'boot gate pending=%{public}s ready=%{public}s deployPending=%{public}s private=%{public}s ascii=%{public}s kbd=%{public}s/%{public}s',
+      String(bootPending), String(RimeEngine.isReady()), String(deployPending), String(this.privateMode),
+      String(this.asciiField), String(this.keyboardVisible), String(this.keyboardSwitching));
     if (!bootPending) {
       this.startEngineInit();
       return;
@@ -1540,9 +1544,11 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     const panel = this.panel;
     if (panel === undefined) {
       this.deployStatusPanel = false;
+      hilog.warn(DOMAIN, TAG, 'boot panel missing after create (panelReady=%{public}s)', String(this.panelReady));
       return;
     }
     try {
+      hilog.info(DOMAIN, TAG, 'boot panel created (panelReady=%{public}s)', String(this.panelReady));
       await this.ensurePanelSize(panel);
       await panel.show();
       this.panelVisible = true;
@@ -1561,6 +1567,8 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
    * 部署失败时保留错误条与「重试」，不能一收了之。
    */
   private releaseBootPanel(): void {
+    hilog.info(DOMAIN, TAG, 'boot panel release entered active=%{public}s visible=%{public}s',
+      String(this.deployStatusPanel), String(this.panelVisible));
     if (!this.deployStatusPanel) {
       return;
     }
