@@ -395,6 +395,10 @@ class RimeEngineImpl {
    */
   selectFromDigit(n: number): boolean {
     const page: CandidatePage = this.view();
+    const first: string = this.pageTexts.length > 0 ? this.pageTexts[0] : '(empty)';
+    hilog.info(0x0A21, 'HmRime/Engine',
+      'digit n=%{public}d winFirst=%{public}d pageBase=%{public}d bufferPage=%{public}d bufLen=%{public}d buf0=%{public}s',
+      n, page.firstIndex, this.pageBase, this.bufferPage, this.pageTexts.length, first);
     if (n < 1 || n > page.candidates.length) {
       return false;
     }
@@ -409,6 +413,8 @@ class RimeEngineImpl {
     // 之后按数字键「1」会选中上一页的第 1 条（现象：翻页后选字仍上屏第一页的字）。
     if (ctx.preedit !== this.bufferPreedit || this.pageTexts.length === 0
       || ctx.page !== this.bufferPage) {
+      hilog.info(0x0A21, 'HmRime/Engine', 'syncBuffer refresh preedit=%{public}s page=%{public}d oldPage=%{public}d',
+        ctx.preedit, ctx.page, this.bufferPage);
       this.bufferPreedit = ctx.preedit;
       this.bufferPage = ctx.page;
       this.pageBase = 0;
