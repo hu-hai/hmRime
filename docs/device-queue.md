@@ -250,3 +250,14 @@ onexistent config file '.../rime-user/build/luna_pinyin.schema.yaml'，引擎侧
   3. 「点击编辑框后 1/2/3s 采样」两次都没拿到提示面板：一次断连、一次采样窗口内 root 无 IME 窗（本轮 deploy 起于点击后约 8s）。需在用户不在场时补一次干净采样。
   4. 部署期出现双会话并发：`deployEngine 14176ms` 与 `14348ms` 并存，`deploy status panel released` 后 10ms 又 `shown` —— 是否有面板残留需留意。
   5. 设备上用户在用（WPS/微信/思源窗口）；测试字未删；无遗留键盘面板（进程已退出）。
+
+## 2026-12-11 17:15 df6abb8（16:12:30 包 41433317B）真机验收 · 一次窗口内完成
+
+- 装包：覆盖装 6.0s（首装前 hdc 断连，`hdc tconn` 恢复）；为测部署又 uninstall+install 8.2s；`ime -e/-s` 后 `ime -g`=org.hmrime.ime。
+- **部署只跑一次：基本成立**——`deploy pre state: schemaList=luna_pinyin,double_pinyin,double_pinyin_fuzhu userPatch=1013 buildDefault=0 compiled=false stamp=none`（17:14:04.997）→ `deployEngine=true 13019ms`（17:14:18.033）→ `deploy post state: buildDefault=5137 compiled=true prebuiltReady=true` → `deploy in-flight cleared ok=true`（17:14:18.068），只编译一次。
+- **但与预期不符的两点**：
+  1. 出现**两条** `deployEngine=true`：13019ms@18.033 与 13179ms@18.068；全程**没有** `deploy joined in-flight task (joins=1)` 日志。
+  2. **没有** `deploy status panel shown before deploy` 日志；部署期 t≈13/15/17s 三次 dump 只见状态条，**未见 320×72 提示面板窗**（r1 无 IME 窗，r2/r3 仅 `[2790,30][3090,87]`）；`deploy status panel released` 仍正常打印（18.081）。
+- 输入：`digit n=1 candLen=5 limit=5 cand0=你好` → `commit len=2` → `insertTextSync len=2`；键盘 `keyboard panel 3058x676 keyH=54`，窗 `[31,1404][3089,2080]` 贴底正常。
+- 默认输入法：覆盖装后一度 IMSA 报 `current is not default ime`（`IsDefaultIme failed ret: 17`），首轮点击 sess 未进 hmRime；再 `ime -s` 后恢复正常。
+- 收尾：`aa force-stop`；进程无；无键盘面板；dump 里仍能见状态条记录 `[2782,30][3090,87]`。误触 dock 打开计算器，已 `aa force-stop com.huawei.hmos.calculator`。

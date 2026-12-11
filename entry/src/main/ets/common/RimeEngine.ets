@@ -1,4 +1,4 @@
-/**
+﻿/**
  * librime 会话封装（进程内单例）。
  *
  * 设计要点：
@@ -1064,7 +1064,6 @@ class RimeEngineImpl {
     }, 1000);
     let started: boolean = await this.callDeploy();
     clearInterval(tick);
-    hilog.info(DOMAIN, TAG, 'deployEngine=%{public}s %{public}dms err=%{public}s', String(started), Date.now() - t0, deployLastError());
     // 部署「报了成功」也要验产物：真机 2026-12-11 卸载重装后出现过
     // deployEngine=true 只花 145ms、而 build/default.yaml 根本没编出来的假成功
     // （librime 的 workspace_update 报 "schema list not defined"，任务失败被吞）。
@@ -1246,6 +1245,27 @@ class RimeEngineImpl {
     return gaps;
   }
 
+  /**
+   * 本次会话启动时会不会真部署（首装 / 升级 / 产物缺失）。
+   *
+   * 首装提示面板要在**引擎就绪之前**决定显示与否：首装时词库索引是随包的，
+   * `initEngine` 几十毫秒就 ready，但部署还要跑十几秒 —— 旧判据 `!isReady()` 会把
+   * 面板整段跳过（真机 2026-12-11 17:14：`deployEngine=true 13019ms` 却没有 shown）。
+   */
+  deployPending(): boolean {
+    const userDir: string = this.userRimeDir();
+    let last: string = '';
+    try {
+      last = fs.readTextSync(`${userDir}/.deployed`);
+    } catch (e) {
+      last = '';
+    }
+    const fp: string = this.fingerprint(userDir);
+    if (fp.length > 0 && (fp + ':ok') === last) {
+      return !(this.compiledSchemasPresent(userDir) && this.deployArtifactGaps(userDir).length === 0);
+    }
+    return true;
+  }
   private async deployIfChanged(userDir: string): Promise<boolean> {
     // 已有部署在跑：只并入，不重复读戳/不重复清面板（否则第二个调用会把面板状态放掉）
     const running: Promise<boolean> | null = this.deployTask;

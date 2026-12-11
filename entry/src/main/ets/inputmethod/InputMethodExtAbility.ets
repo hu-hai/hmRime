@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 输入法扩展：把物理键盘事件转给 librime，并把结果写回宿主编辑框。
  *
  * 按键约定（真机 API 24 实测）：
@@ -1445,7 +1445,9 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
    * ensureReady，否则用户在整个部署期间只能看到一块空白。
    */
   private async startSession(): Promise<void> {
-    const bootPending: boolean = !RimeEngine.isReady() && !this.privateMode && !this.asciiField
+    // 首装/升级时引擎可能已经 ready（索引随包），但部署还没跑 —— 用 deployPending 判断，
+    // 否则面板会被跳过（真机 2026-12-11 17:14 复现：部署 13s、面板一次没出现）。
+    const bootPending: boolean = (!RimeEngine.isReady() || RimeEngine.deployPending()) && !this.privateMode && !this.asciiField
       && !this.keyboardVisible && !this.keyboardSwitching;
     if (!bootPending) {
       this.startEngineInit();
