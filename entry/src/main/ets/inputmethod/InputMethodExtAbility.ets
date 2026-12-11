@@ -38,6 +38,8 @@ const TAG = 'HmRime/Ext';
 
 const PANEL_WIDTH = 560;
 const PANEL_HEIGHT = 72;
+/** 键盘页顶部的组字/候选条高度（vp）：键盘模式下没有独立候选窗，候选画在这里 */
+const KEYBOARD_STRIP_VP = 44;
 
 /**
  * 状态栏常驻面板开关。真机实测（2026-12-07）：STATUS_BAR 面板的 show() 在没有
@@ -99,9 +101,12 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   private statusPanel: inputMethodEngine.Panel | undefined = undefined;
   /** 状态浮窗左上角（vp）；undefined = 还没拖动过，用默认右上角 */
   private statusPosVp: PointVp | undefined = undefined;
-  private keyboardPanel: inputMethodEngine.Panel | undefined = undefined;
   private keyboardVisible: boolean = false;
-  private readonly keyboardStorage: LocalStorage = new LocalStorage();
+  /**
+   * 正在切到/切离键盘页：切页过程里旧页面还会上报尺寸、看门狗也可能插进来，
+   * 都会把刚建好的键盘窗口重新缩成候选条大小（真机 14:31 键盘一闪就变 4x4）。
+   */
+  private keyboardSwitching: boolean = false;
   private statusDragAt: number = 0;
   /** 拖动起点（px）：页面报的是相对起点的累计位移，用「起点+累计」算绝对位置 */
   private statusDragBase: PointVp = { x: 0, y: 0 };
@@ -412,6 +417,15 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     }
     const base: string = key.base === undefined || key.base === '' ? key.label : key.base;
     const sym: number = base.toLowerCase().charCodeAt(0);
+    // 数字键的坑：librime 把 1~9 当「选词键」，没有组合态时它照样回「已消费」，
+    // 于是既不选词也不上屏，用户看到的就是「点数字完全没输入」。
+    // 没有组合态就直接把字符写进编辑框；有组合态仍交给引擎选词。
+    const ctx = RimeEngine.context();
+    const composing: boolean = ctx.preedit.length > 0 || ctx.candidates.length > 0;
+    if (!shift && sym >= 0x30 && sym <= 0x39 && !composing) {
+      this.insertAndClear(base);
+      return;
+    }
     // Shift 传 kShiftMask(=1)，由 librime 自己决定大小写，避免两层都转一次
     if (sym > 0 && this.safeKey(sym, shift ? 1 : 0)) {
       this.syncEditor(true);
@@ -419,44 +433,48 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     }
   }
 
-  /** 屏幕键盘面板：SOFT_KEYBOARD + FLG_FIXED（系统负责贴底），按会话创建/复用 */
+  /**
+   * 屏幕键盘：**复用候选面板**，只切换页面内容与尺寸。
+   *
+   * 平台 `PanelType` 只有 SOFT_KEYBOARD / STATUS_BAR 两种，同一类型同一时刻只允许一个面板
+   * （真机 2026-12-11 14:11：键盘面板建好之后，候选面板 createPanel 抛
+   * "error is out of definition"，按键有引擎响应但用户看不到组字/候选，观感就是「没输入」）。
+   * 所以键盘可见时用同一个面板承载全部 UI：页面换成 Keyboard，组字与候选画在键盘页顶部。
+   */
   private async ensureKeyboardPanel(): Promise<boolean> {
-    const existing = this.keyboardPanel;
-    if (existing !== undefined) {
-      try {
-        await existing.show();
-        return true;
-      } catch (e) {
-        hilog.warn(DOMAIN, TAG, 'keyboard re-show failed');
-      }
-    }
+    this.keyboardSwitching = true;
     try {
-      const info: inputMethodEngine.PanelInfo = {
-        type: inputMethodEngine.PanelType.SOFT_KEYBOARD,
-        flag: inputMethodEngine.PanelFlag.FLG_FIXED
-      };
-      const panel = await inputMethodEngine.getInputMethodAbility().createPanel(this.context, info);
+      await this.createPanelOnce();
+      const panel = this.panel;
+      if (panel === undefined) {
+        return false;
+      }
       const d = display.getDefaultDisplaySync();
       const density: number = d.densityPixels > 0 ? d.densityPixels : 1;
       const widthPx: number = Math.round(d.width * 0.98);
       // 键高按屏幕高度比例取，钳在 38~54vp：
       //   折叠屏 2in1 大屏 → 54，平板 → ~48，手机竖屏 → 38~42，一套布局通吃
       const keyHeightVp: number = Math.max(38, Math.min(54, Math.round(d.height / density * 0.055)));
-      this.keyboardStorage.setOrCreate('keyHeightVp', keyHeightVp);
-      const heightPx: number = Math.round(keyboardHeightVp(true, keyHeightVp) * density);
-      await panel.setUiContent('inputmethod/pages/Keyboard', this.keyboardStorage);
+      // 键盘页和候选页共用 panelStorage：keyHeightVp 与组字/候选都走同一个 LocalStorage，
+      // 页面才能用 @StorageLink 直接读到引擎发布的状态。
+      panelStorage.setOrCreate<number>('keyHeightVp', keyHeightVp);
+      const heightPx: number = Math.round((keyboardHeightVp(true, keyHeightVp) + KEYBOARD_STRIP_VP) * density);
+      await panel.setUiContent('inputmethod/pages/Keyboard', panelStorage);
       await panel.resize(widthPx, heightPx);
       await panel.moveTo(Math.round((d.width - widthPx) / 2),
         Math.max(0, d.height - heightPx - Math.round(8 * density)));
       await panel.show();
-      this.keyboardPanel = panel;
+      this.panelVisible = true;
       this.keyboardVisible = true;
-      hilog.info(DOMAIN, TAG, 'keyboard panel created %{public}dx%{public}d', widthPx, heightPx);
+      hilog.info(DOMAIN, TAG, 'keyboard panel %{public}dx%{public}d keyH=%{public}d',
+        widthPx, heightPx, keyHeightVp);
       return true;
     } catch (e) {
       const err = e as BusinessError;
       hilog.error(DOMAIN, TAG, 'create keyboard panel failed code=%{public}d', err.code);
       return false;
+    } finally {
+      this.keyboardSwitching = false;
     }
   }
 
@@ -467,14 +485,33 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   }
 
   private hideKeyboardPanel(): void {
-    const panel = this.keyboardPanel;
+    if (!this.keyboardVisible) {
+      return;
+    }
+    this.keyboardVisible = false;
+    const panel = this.panel;
     if (panel === undefined) {
       return;
     }
-    panel.hide().catch((e: BusinessError) => {
-      hilog.warn(DOMAIN, TAG, 'hide keyboard failed code=%{public}d', e.code);
-    });
-    this.keyboardVisible = false;
+    // 切回候选页再收：下次组合时 showPanel 会按候选尺寸重新 resize/摆位
+    panel.setUiContent('inputmethod/pages/Panel', panelStorage)
+      .then(() => {
+        this.forceHidePanel();
+      })
+      .catch((err: Error) => {
+        hilog.error(DOMAIN, TAG, 'restore candidate page failed: %{public}s', err.message);
+        this.forceHidePanel();
+      });
+  }
+
+  /** 状态窗「⌨」或长按 中/英：已显示就收，否则弹 */
+  private toggleKeyboardPanel(): void {
+    hilog.info(DOMAIN, TAG, 'keyboard toggle requested visible=%{public}s', String(this.keyboardVisible));
+    if (this.keyboardVisible) {
+      this.hideKeyboardPanel();
+    } else {
+      this.showKeyboardPanel();
+    }
   }
 
 
@@ -689,6 +726,16 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       // 越界（picked=false）时**不能**清组合，否则「按 7 无效」会把手心输入的候选清掉。
       this.syncEditor(picked);
       this.updatePanelVisibility();
+      return true;
+    }
+    // 没有候选也没有组合态时的数字键：librime 把 0~9 当选词键，照样回「已消费」，
+    // 结果什么都不上屏（真机 2026-12-11 14:30 点「1」没有任何反应）。
+    // 这种情况直接写字符，保证「数字键至少能打数字」。
+    if (sym >= 0x30 && sym <= 0x39
+      && RimeEngine.context().preedit.length === 0
+      && RimeEngine.context().candidates.length === 0) {
+      this.recentResult.set(sym, true);
+      this.insertAndClear(String.fromCharCode(sym));
       return true;
     }
     const consumed: boolean = this.safeKey(sym);
@@ -1254,11 +1301,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
 
     if (phase === 'toggleKeyboard') {
       // 长按状态浮窗：召唤/收起屏幕键盘（平板模式没有物理键盘时用）
-      if (this.keyboardVisible) {
-        this.hideKeyboardPanel();
-      } else {
-        this.showKeyboardPanel();
-      }
+      this.toggleKeyboardPanel();
       return;
     }
 
@@ -1318,11 +1361,17 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       if (existing !== undefined) {
         try {
           await existing.show();
+          return;
         } catch (e) {
-          hilog.warn(DOMAIN, TAG, 'status bar re-show failed');
+          // 切窗口/别人抢焦点时平台会把我们的窗口整个销毁（真机 2026-12-11 14:22 的
+          // OnDetachFromFrameNode id=1370 statusBar1），旧句柄 show() 只会报错。
+          // 这时必须丢弃句柄重建，否则状态条（含 ⌨ 入口）再也回不来。
+          hilog.warn(DOMAIN, TAG, 'status bar re-show failed, rebuilding');
         }
       }
-      return;
+      // 空句柄或句柄已失效：清标志走下面的重建路径
+      this.statusPanel = undefined;
+      this.statusReady = false;
     }
     try {
       const info: inputMethodEngine.PanelInfo = {
@@ -1344,6 +1393,8 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       this.statusReady = true;
       // 状态窗口自己算展开/收起的尺寸（符号面板），这里只负责 resize + 右上角锚定
       RimeEngine.setStatusResizeSink((w: number, h: number) => this.applyStatusSize(w, h));
+      // 状态窗里的「⌨」按钮 / 长按 中英：走同一条弹收通道（面板句柄只在扩展侧）
+      RimeEngine.setKeyboardToggleSink(() => this.toggleKeyboardPanel());
       // 拖动通道：页面只报增量(vp)，这里换算成 px 并 moveTo；松手时钳制 + 落盘
       onStatusDrag((dx: number, dy: number, phase: StatusDragPhase) => {
         this.handleStatusDrag(dx, dy, phase);
@@ -1452,6 +1503,10 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     if (panel === undefined) {
       return;
     }
+    // 键盘模式下这个面板就是键盘：候选页上报的宽度不能把它缩回候选条尺寸
+    if (this.keyboardVisible || this.keyboardSwitching) {
+      return;
+    }
     // 面板宽度上限不再写死：候选多的时候（page_size=9）内容会超过 560vp，
     // 硬夹到 560 会把最右侧的翻页/候选裁掉。改成「屏幕宽度 - 两侧留白」。
     const d0 = display.getDefaultDisplaySync();
@@ -1485,6 +1540,10 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   private applyPanelHeight(vpHeight: number): void {
     const panel = this.panel;
     if (panel === undefined) {
+      return;
+    }
+    // 键盘模式下高度由键盘页决定；候选页的空上下文收网同样不能作用在键盘上
+    if (this.keyboardVisible || this.keyboardSwitching) {
       return;
     }
     const clamped: number = Math.max(56, Math.min(vpHeight, 360));
@@ -1650,6 +1709,10 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       return;
     }
     this.panelWatchdog = setInterval(() => {
+      // 键盘模式下「上下文为空」是常态（组字条清空），这里收网会把键盘一起藏掉
+      if (this.keyboardVisible || this.keyboardSwitching) {
+        return;
+      }
       const ctx = RimeEngine.context();
       if (ctx.preedit.length > 0 || ctx.candidates.length > 0) {
         return;
@@ -1796,6 +1859,10 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   }
 
   private showPanel(): void {
+    // 键盘模式下候选由键盘页自己画，不能再把这唯一的面板当候选窗重排
+    if (this.keyboardVisible || this.keyboardSwitching) {
+      return;
+    }
     this.createPanelOnce()
       .then(async () => {
         const panel = this.panel;
@@ -1854,6 +1921,11 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
 
   /** 组合中/有候选才显示面板；其余时候收起来，避免挡住编辑内容 */
   private updatePanelVisibility(): void {
+    // 键盘可见时不做候选窗的显隐：唯一的 SOFT_KEYBOARD 面板正被键盘占用，
+    // 这里再 show/hide 会把键盘一起藏掉或触发平台拒绝（out of definition）。
+    if (this.keyboardVisible || this.keyboardSwitching) {
+      return;
+    }
     const ctx = RimeEngine.context();
     // 部署中是「有内容」的特例：此时没有组合串也没有候选，
     // 但用户必须在面板里看到「部署中 N/M」，否则会以为输入法卡死。

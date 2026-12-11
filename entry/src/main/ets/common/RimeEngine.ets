@@ -207,6 +207,8 @@ class RimeEngineImpl {
   private lastRequestedWidth: number = 0;
   /** 状态窗口（中/英 面板）的展开/收起尺寸通道：符号面板从状态窗展开 */
   private statusResizeSink: ((vpWidth: number, vpHeight: number) => void) | undefined = undefined;
+  /** 状态窗口「召唤/收起屏幕键盘」通道：页面只发请求，面板句柄在扩展侧 */
+  private keyboardToggleSink: (() => void) | undefined = undefined;
   private lastStatusWidth: number = 0;
   private lastStatusHeight: number = 0;
   /** 最近一次失败原因，面板据此显示兜底文案 */
@@ -2318,6 +2320,18 @@ class RimeEngineImpl {
     const sink = this.statusResizeSink;
     if (sink !== undefined) {
       sink(vpWidth, vpHeight);
+    }
+  }
+
+  /** 状态窗口「⌨」/长按 中英 → 让扩展弹收屏幕键盘（面板句柄在扩展侧） */
+  setKeyboardToggleSink(sink: () => void): void {
+    this.keyboardToggleSink = sink;
+  }
+
+  requestKeyboardToggle(): void {
+    const sink = this.keyboardToggleSink;
+    if (sink !== undefined) {
+      sink();
     }
   }
 

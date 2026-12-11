@@ -1,9 +1,14 @@
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { buildLetterRows, buildSymbolRows, KeyDef, KEY_HEIGHT_VP } from '../../common/KeyboardLayout';
 import { emitSoftKey, requestHideKeyboard } from '../../common/KeyboardBus';
+import {
+  RimeEngine, panelStorage, KEY_PREEDIT, KEY_CANDIDATES, KEY_HIGHLIGHTED, KEY_LAST_PAGE
+} from '../../common/RimeEngine';
 
 const DOMAIN: number = 0x0A21;
 const TAG: string = 'HmRime/Keyboard';
+/** 组字/候选条的刷新周期：键盘页与扩展同进程，直接轮询面板存储最省事 */
+const TICK_MS = 120;
 
 @Entry
 @Component
@@ -13,28 +18,125 @@ struct KeyboardPage {
   @State shift: boolean = false;
   @State caps: boolean = false;
   @State dark: boolean = true;
+  /** 组字串（键盘模式没有独立候选窗，必须画在键盘自己身上） */
+  @State preedit: string = '';
+  @State candidates: string[] = [];
+  @State highlighted: number = 0;
+  @State hasMore: boolean = false;
   /** 键高由扩展按屏幕高度算好塞进来（平板/折叠/手机同一套布局） */
   @StorageLink('keyHeightVp') keyHeight: number = KEY_HEIGHT_VP;
   /** 长按已消费本次点击，避免 onClick 再补一个基准字符 */
   private longPressed: boolean = false;
+  private tick: number = -1;
+  /** 上次候选 JSON：只用来判断「真的变了」，避免每帧重建列表 */
+  private candRaw: string = '';
+
+  aboutToAppear(): void {
+    this.pull();
+    this.tick = setInterval(() => this.pull(), TICK_MS);
+  }
+
+  aboutToDisappear(): void {
+    if (this.tick >= 0) {
+      clearInterval(this.tick);
+      this.tick = -1;
+    }
+  }
+
+  private pull(): void {
+    const p: string = panelStorage.get<string>(KEY_PREEDIT) ?? '';
+    const raw: string = panelStorage.get<string>(KEY_CANDIDATES) ?? '[]';
+    const h: number = panelStorage.get<number>(KEY_HIGHLIGHTED) ?? 0;
+    const last: boolean = panelStorage.get<boolean>(KEY_LAST_PAGE) ?? true;
+    if (p === this.preedit && h === this.highlighted && raw === this.candRaw) {
+      return;
+    }
+    let list: string[] = [];
+    try {
+      list = JSON.parse(raw) as string[];
+    } catch (e) {
+      list = [];
+    }
+    this.preedit = p;
+    this.candidates = list;
+    this.candRaw = raw;
+    this.highlighted = h;
+    this.hasMore = !last;
+  }
 
   build() {
     Column() {
-      ForEach(this.rows, (row: KeyDef[]) => {
-        Row() {
-          ForEach(row, (k: KeyDef) => {
-            this.KeyButton(k)
-          }, (k: KeyDef, idx: number) => `${k.label}-${idx}`)
-        }
-        .width('100%')
-        .height(this.keyHeight)
-        .margin({ bottom: 6 })
-      }, (row: KeyDef[], idx: number) => `row-${idx}`)
+      if (this.preedit.length > 0 || this.candidates.length > 0) {
+        this.Strip()
+      }
+      Column() {
+        ForEach(this.rows, (row: KeyDef[]) => {
+          Row() {
+            ForEach(row, (k: KeyDef) => {
+              this.KeyButton(k)
+            }, (k: KeyDef, idx: number) => `${k.label}-${idx}`)
+          }
+          .width('100%')
+          .height(this.keyHeight)
+          .margin({ bottom: 6 })
+        }, (row: KeyDef[], idx: number) => `row-${idx}`)
+      }
+      .width('100%')
+      .layoutWeight(1)
+      .justifyContent(FlexAlign.End)
     }
     .width('100%')
     .height('100%')
-    .padding({ left: 8, right: 8, top: 8, bottom: 8 })
+    .padding({ left: 8, right: 8, top: 4, bottom: 8 })
     .backgroundColor(this.dark ? '#1F1F23' : '#E8E8EC')
+  }
+
+  /** 组字 + 候选条：键盘模式下它就是候选窗（平台同类型只允许一个面板） */
+  @Builder
+  Strip() {
+    Row() {
+      Text(this.preedit.length > 0 ? this.preedit : ' ')
+        .fontSize(15)
+        .fontColor('#8AB4F8')
+        .maxLines(1)
+        .margin({ right: 10 })
+      Scroll() {
+        Row() {
+          ForEach(this.candidates, (text: string, i: number) => {
+            Text(`${i + 1}.${text}`)
+              .fontSize(16)
+              .fontColor(i === this.highlighted ? '#FFFFFF' : (this.dark ? '#ECECF1' : '#1A1A1A'))
+              .backgroundColor(i === this.highlighted ? '#0A6CFF' : Color.Transparent)
+              .borderRadius(6)
+              .padding({ left: 8, right: 8, top: 2, bottom: 2 })
+              .margin({ right: 4 })
+              .onClick(() => {
+                // 当前页内 1-based 序号：Rime 的全局序号翻页后会选错行
+                if (RimeEngine.selectFromDigit(i + 1)) {
+                  hilog.info(DOMAIN, TAG, 'strip select %{public}d', i + 1);
+                }
+              })
+          }, (text: string, i: number) => `${i}-${text}`)
+        }
+      }
+      .scrollable(ScrollDirection.Horizontal)
+      .layoutWeight(1)
+      .align(Alignment.Start)
+      if (this.hasMore) {
+        Text('›')
+          .fontSize(18)
+          .fontColor(this.dark ? '#F2F2F5' : '#1A1A1A')
+          .width(28)
+          .textAlign(TextAlign.Center)
+          .onClick(() => {
+            RimeEngine.pageNext();
+          })
+      }
+    }
+    .width('100%')
+    .height(36)
+    .alignItems(VerticalAlign.Center)
+    .padding({ left: 6, right: 6 })
   }
 
   @Builder

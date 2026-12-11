@@ -52,7 +52,7 @@ const CUSTOM_PAD = 16;
 export interface StatusItem {
   /** 唯一 id（ForEach 的 key） */
   id: string;
-  /** toggle=中/英符号按钮 symbol=符号面板 settings=设置 custom=自定义入口 */
+  /** toggle=中/英符号按钮 keyboard=屏幕键盘入口 symbol=符号面板 settings=设置 custom=自定义入口 */
   kind: string;
   /** 显示文字（toggle 为「中」/「英」，custom 为入口名） */
   text: string;
@@ -219,6 +219,7 @@ struct StatusBarPanel {
   private builtinItems(): StatusItem[] {
     const out: StatusItem[] = [];
     out.push({ id: 'toggle', kind: 'toggle', text: this.ascii ? '英' : '中' });
+    out.push({ id: 'keyboard', kind: 'keyboard', text: '⌨' });
     out.push({ id: 'symbol', kind: 'symbol', text: 'Ω' });
     out.push({ id: 'settings', kind: 'settings', text: '⚙' });
     return out;
@@ -398,13 +399,28 @@ struct StatusBarPanel {
           LongPressGesture({ repeat: false })
             .onAction(() => {
               // 长按中/英：召唤/收起屏幕键盘（PC 平板模式没有物理键盘时用）
-              emitStatusDrag(0, 0, 'toggleKeyboard');
+              hilog.info(DOMAIN, TAG, 'long press toggle -> keyboard');
+              RimeEngine.requestKeyboardToggle();
             })
         )
         .onClick(() => {
           hilog.info(DOMAIN, TAG, 'status bar toggle ascii');
           RimeEngine.toggleAscii();
           this.pull();
+        })
+    } else if (slot.item.kind === 'keyboard') {
+      // 屏幕键盘入口：点一下弹/收（长按 中/英 是同一个动作，见上面 toggle 分支）
+      Text('⌨')
+        .fontSize(13)
+        .fontColor(this.colors().accent)
+        .backgroundColor(this.dark ? '#3C4043' : '#FFFFFF')
+        .borderRadius(4)
+        .width(W_ICON)
+        .height(20)
+        .textAlign(TextAlign.Center)
+        .onClick(() => {
+          hilog.info(DOMAIN, TAG, 'status bar keyboard clicked');
+          RimeEngine.requestKeyboardToggle();
         })
     } else if (slot.item.kind === 'symbol') {
       // 符号面板入口：就地展开这个状态窗（比候选行里的小 Ω 好点中）
