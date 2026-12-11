@@ -271,3 +271,5 @@ onexistent config file '.../rime-user/build/luna_pinyin.schema.yaml'，引擎侧
 - 踩坑：UU远程（com.netease.uuremote.hm）全屏窗挡住点击，`aa start notepad` 置前后恢复；点 (1900,1200) 不聚焦，需点 (2000,1000)。
 - **17:20:45 设备上出现用户输入 `preedit="jiu zhe ge"`（用户正在真机打字）；17:21:02 收尾 force-stop 可能打断了用户。**
 - 收尾：`aa force-stop`，pidof 空；无键盘面板；dump 仍见状态条窗口记录；测试字未删。
+
+- [ ] 请求方: lead | 要什么: 诊断首装提示面板不出现（装 `95b5f8b`，卸载重装 → 点一次编辑框 → 抓 `boot gate` / `boot panel created` / `boot panel missing after create` / `deploy status panel shown` / `boot panel release entered`） | 产物: entry\build\default\outputs\default\entry-default-signed.hap（17:23:33） | 占用: 约 90 秒 | 状态: **用户 17:23 说"等忙完再说"***，未获窗口前不得执行
