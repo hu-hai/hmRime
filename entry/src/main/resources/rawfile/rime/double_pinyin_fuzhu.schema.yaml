@@ -59,15 +59,19 @@ engine:
 # 拼写容错（模糊音）：本方案同样只做「全拼层」的 fuzz，插在 algebra 最前面
 # （derive 规则之前），由设置页「模糊音」开关生成 <方案>.custom.yaml 注入。
 speller:
-  alphabet: "zyxwvutsrqponmlkjihgfedcba;"
+  alphabet: "zyxwvutsrqponmlkjihgfedcbaZYXWVUTSRQPONMLKJIHGFEDCBA;"
   delimiter: " '"
   algebra:
-    # 辅助码派生：全码 -> 首码 -> 无码（顺序在其它变换之前）
-    - derive/^([a-z]*);([a-z])[a-z]*$/$1;$2/
-    - derive/^([a-z]*);[a-z]*$/$1/
-    # 直接辅助码：不打分号，拼音后直接接辅码（社区「直接辅助」）
-    - derive/^([a-z]+?);([a-z][a-z])$/$1$2/
-    - derive/^([a-z]+?);([a-z])[a-z]*$/$1$2/
+    # 对齐官方实现（zrm / 魔然），不自造规则：
+    #   1) 三码可用：ni;re -> nire
+    #   2) 裸拼音可用：ni;re -> ni
+    #   3) 大写
+    #   4) 删掉原始带分号的编码（魔然 moran.yaml 的做法）：否则 prism 里残留
+    #      「ni;re」这类不可达编码，裸 ni 反而匹配不到（本次 cands=0 的根因）
+    - derive/^(\w*);(\w)(\w*)$/$1$2/
+    - derive/^(\w*);(\w*)$/$1/
+    - derive/^([a-z].+)$/\U$1/
+    - erase/^(.+);(.+)$/
 
 translator:
   dictionary: double_pinyin_fuzhu

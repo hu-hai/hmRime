@@ -152,7 +152,7 @@ function rimeFiles(context: common.Context): string[] {
  * 清单在，就用清单；清单不在（老包/被裁掉），用这个常量兜底，效果是多铺一次盘。
  * 改动数据后忘了跑 update-rime-data 时，清单的 dataHash 与文件对不上，verify-prebuild 会拦下。
  */
-const DATA_VERSION = '37';
+const DATA_VERSION = '38';
 
 
 /** 递归删除目录/文件（fileIo 的 rmdirSync 只删空目录，旧实现删不掉，导致旧数据一直残留） */
