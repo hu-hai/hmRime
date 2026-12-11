@@ -223,6 +223,22 @@ struct DeployContext {
   std::string error;
 };
 
+// 同步跑一遍 RIME 的部署任务链，返回**真实**结果。
+//
+// 不能再用 start_maintenance() + join_maintenance_thread()：那条路只回答「维护线程起没起」，
+// 任务自己的 false 被 Deployer 吞进一行日志（"3 tasks ran: 2 success, 1 failure"），
+// 于是 workspace_update 报 "schema list not defined" 也照样被当成部署成功。
+// 真机 2026-12-11 卸载重装后首次部署就是这种假成功：deployEngine=true 145ms，
+// build/default.yaml 没编出来，打字没反应，第二次点输入框（新进程）才自愈。
+static bool RunDeployTasks() {
+  rime::Deployer& deployer = rime::Service::instance().deployer();
+  // 与 RimeDeployWorkspace() 完全一致的任务顺序（librime 的 && 短路语义保持不变）
+  return deployer.RunTask("installation_update") &&
+         deployer.RunTask("workspace_update") &&
+         deployer.RunTask("user_dict_upgrade") &&
+         deployer.RunTask("cleanup_trash");
+}
+
 void DeployExecute(napi_env /*env*/, void* data) {
   auto* ctx = static_cast<DeployContext*>(data);
   std::lock_guard<std::mutex> lock(g_mutex);
@@ -232,26 +248,41 @@ void DeployExecute(napi_env /*env*/, void* data) {
     g_deploy_error = ctx->error;
     return;
   }
-  // start_maintenance 返回 false 通常意味着上一次维护线程没退干净（进程被强杀过）。
-  // 等一下再试一次，比直接失败对用户友好；两次都失败才报错。
-  if (!api->start_maintenance(/*full_check=*/1)) {
-    api->join_maintenance_thread();
-    sleep(2);
-    if (!api->start_maintenance(/*full_check=*/1)) {
-      ctx->error = "start_maintenance() failed twice (another deployment holds the lock?)";
-      g_deploy_error = ctx->error;
-      return;
-    }
-  }
-  api->join_maintenance_thread();
-  // 部署完成后必须重新 initialize，才会加载新编译的方案；traits 必须与原初始化一致
-  api->finalize();
+  g_deploy_error.clear();
   RIME_STRUCT(RimeTraits, traits);
   FillTraits(&traits);
+  // 部署前先复位一次：Config 组件按 resource id 缓存 weak<ConfigData>，
+  // 进程里若已经因为「build/default.yaml 还不存在」读过一次 default，
+  // 那份**空** Config 会被存活对象顶住不再失效，部署写盘后再读仍旧是空的
+  // ——这正是首次安装报 "schema list not defined" 的现场。
+  // Registry::Clear() 会把组件（连同缓存）一起丢掉，所以每次尝试前都清一遍。
+  api->finalize();
+  api->setup(&traits);
+  bool ok = false;
+  for (int attempt = 0; attempt < 2 && !ok; ++attempt) {
+    if (attempt > 0) {
+      api->finalize();
+      api->setup(&traits);
+    }
+    // deployer_initialize = SetupDeployer + LoadModules(kDeployerModules)，
+    // 也就是把 workspace_update / user_dict_upgrade 这些任务组件注册进来。
+    api->deployer_initialize(&traits);
+    rime::Service::instance().deployer().RunTask("clean_old_log_files");
+    ok = RunDeployTasks();
+    if (!ok) {
+      g_deploy_error = attempt == 0 ? "部署任务未全部成功（第一次）" : "部署任务未全部成功（重试后仍失败）";
+    }
+  }
+  // 无论成败都要重新初始化：失败时也要有 session，面板才能把错误与「重试」显示出来。
+  // traits 必须与原初始化一致，否则 lua/资源路径会换一份。
+  api->finalize();
   api->setup(&traits);
   api->initialize(&traits);
   g_session = api->create_session();
   g_ready = g_session != 0;
+  if (!ok) {
+    ctx->error = g_deploy_error;
+  }
   if (!g_ready) {
     ctx->error = "create_session() failed after deploy";
     g_deploy_error = ctx->error;

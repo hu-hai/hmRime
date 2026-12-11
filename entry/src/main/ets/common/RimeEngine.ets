@@ -885,14 +885,40 @@ class RimeEngineImpl {
   private ensureUserSchemaList(): void {
     const path: string = this.userDefaultCustom();
     let text: string = '';
+    let absent: boolean = false;
     try {
       text = fs.readTextSync(path);
     } catch (e) {
+      // 首装时这份文件**根本不存在**（以前这里直接 return，什么都不补，只能靠
+      // effectiveSchemaListText 回落到 shared/default.yaml 才不至于缺方案）。
+      // 现在直接建出来，让「用户补丁里一定有 schema_list」成为不变量，
+      // 不再依赖「先由设置链路写 page_size、再由本函数据补」这种时序。
+      absent = true;
+    }
+    if (!absent && (text.length === 0 || text.indexOf('schema_list:') >= 0)) {
       return;
     }
-    if (text.length === 0 || text.indexOf('schema_list:') >= 0) {
-      return;
+    const listText: string = this.schemaListBlock();
+    try {
+      if (absent) {
+        const file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+        fs.writeSync(file.fd, 'patch:\n' + listText + '\n');
+        fs.closeSync(file);
+        hilog.warn(DOMAIN, TAG, 'user patch created with schema_list');
+      } else {
+        const sep: string = text.endsWith('\n') ? '' : '\n';
+        const file = fs.openSync(path, fs.OpenMode.WRITE_ONLY | fs.OpenMode.APPEND);
+        fs.writeSync(file.fd, sep + listText + '\n');
+        fs.closeSync(file);
+        hilog.warn(DOMAIN, TAG, 'schema_list restored into user patch');
+      }
+    } catch (e) {
+      hilog.error(DOMAIN, TAG, 'restore schema_list failed');
     }
+  }
+
+  /** 从 shared/default.custom.yaml 摘出 schema_list 块；摘不到用随包三方案兜底 */
+  private schemaListBlock(): string {
     let listText: string = '';
     try {
       const shared: string = fs.readTextSync(`${this.sharedDir}/default.custom.yaml`);
@@ -921,15 +947,7 @@ class RimeEngineImpl {
       listText = '  schema_list:\n    - schema: luna_pinyin\n    - schema: double_pinyin\n'
         + '    - schema: double_pinyin_fuzhu';
     }
-    try {
-      const sep: string = text.endsWith('\n') ? '' : '\n';
-      const file = fs.openSync(path, fs.OpenMode.WRITE_ONLY | fs.OpenMode.APPEND);
-      fs.writeSync(file.fd, sep + listText + '\n');
-      fs.closeSync(file);
-      hilog.warn(DOMAIN, TAG, 'schema_list restored into user patch');
-    } catch (e) {
-      hilog.error(DOMAIN, TAG, 'restore schema_list failed');
-    }
+    return listText;
   }
 
   private effectiveSchemaListText(): string {
@@ -1000,6 +1018,14 @@ class RimeEngineImpl {
       // 部署还没开始，build 一个字节都没动：不用备份/回滚，直接给可重试的失败
       return this.deployFailed(userDir, '部署失败：缺少方案 ' + missing.join('/'), false);
     }
+    // 部署前取证：这四项一起决定「这次部署有没有可能成功」，出问题时不用再翻两分钟的日志。
+    // userPatch 是用户目录 default.custom.yaml 的字节数（0 = 还没补过 schema_list，
+    // 此时靠 shared 版兜底），buildDefault=0 说明是首装或刚被作废，
+    // compiled=false 说明上一轮的产物不完整，stamp=ok 却缺产物就是「假成功」的现场。
+    hilog.info(DOMAIN, TAG, 'deploy pre state: schemaList=%{public}s userPatch=%{public}d buildDefault=%{public}d compiled=%{public}s stamp=%{public}s',
+      this.listedSchemas().join(','), this.fileSize(this.userDefaultCustom()),
+      this.fileSize(`${userDir}/build/default.yaml`), String(this.compiledSchemasPresent(userDir)),
+      this.readStampState(userDir));
     // 保护带：先备份上次可用的 build 并打 marker。失败或被打断都能回到可用状态，
     // 不再出现「部署失败 → 停在半成品 build → 打字没候选 → 只能重启碰运气」。
     beginDeployGuard(userDir);
@@ -1010,9 +1036,33 @@ class RimeEngineImpl {
     const tick: number = setInterval(() => {
       panelStorage.setOrCreate(KEY_STATUS, `部署中 · ${Math.round((Date.now() - t0) / 1000)}s`);
     }, 1000);
-    const started: boolean = await deployEngine();
+    let started: boolean = await this.callDeploy();
     clearInterval(tick);
-    hilog.info(DOMAIN, TAG, 'deployEngine=%{public}s %{public}dms', String(started), Date.now() - t0);
+    hilog.info(DOMAIN, TAG, 'deployEngine=%{public}s %{public}dms err=%{public}s', String(started), Date.now() - t0, deployLastError());
+    // 部署「报了成功」也要验产物：真机 2026-12-11 卸载重装后出现过
+    // deployEngine=true 只花 145ms、而 build/default.yaml 根本没编出来的假成功
+    // （librime 的 workspace_update 报 "schema list not defined"，任务失败被吞）。
+    // 判据不看返回值、只看盘上有没有东西：缺一次就清掉戳与半成品重编一次。
+    if (started) {
+      let gaps: string[] = this.deployArtifactGaps(userDir);
+      if (gaps.length > 0) {
+        hilog.error(DOMAIN, TAG, 'deploy build missing after deploy, retry once [%{public}s]', gaps.join('|'));
+        this.dropDeployStamp(userDir);
+        this.removeFile(`${userDir}/build/default.yaml`);
+        panelStorage.setOrCreate(KEY_STATUS, '正在重新编译词库…');
+        started = await this.callDeploy();
+        hilog.warn(DOMAIN, TAG, 'deploy retry=%{public}s %{public}dms err=%{public}s',
+          String(started), Date.now() - t0, deployLastError());
+        gaps = started ? this.deployArtifactGaps(userDir) : ['deployEngine 仍然失败'];
+        if (gaps.length > 0) {
+          hilog.error(DOMAIN, TAG, 'deploy retry still incomplete [%{public}s]', gaps.join('|'));
+          return this.deployFailed(userDir, '部署未完成：' + gaps.join('/'), true);
+        }
+      }
+      hilog.info(DOMAIN, TAG, 'deploy post state: buildDefault=%{public}d compiled=%{public}s prebuiltReady=%{public}s',
+        this.fileSize(`${userDir}/build/default.yaml`), String(this.compiledSchemasPresent(userDir)),
+        String(this.buildReady(userDir)));
+    }
     if (!started) {
       // 失败原因从 librime 自己的日志里取最后一条 ERROR —— 比"部署失败"四个字有用得多
       let why: string = deployLastError();
@@ -1081,6 +1131,91 @@ class RimeEngineImpl {
     return false;
   }
 
+  /** 部署调用统一包一层：napi 的 promise 在失败时是 reject，不 catch 会直接把启动流程打断 */
+  private async callDeploy(): Promise<boolean> {
+    try {
+      return await deployEngine();
+    } catch (e) {
+      hilog.error(DOMAIN, TAG, 'deployEngine threw: %{public}s', (e as Error).message);
+      return false;
+    }
+  }
+
+  /** 文件大小，取不到就是 0（只用于取证日志与判据，不抛异常） */
+  private fileSize(path: string): number {
+    try {
+      return fs.statSync(path).size;
+    } catch (e) {
+      return 0;
+    }
+  }
+
+  /** 部署戳的当前内容（取证用：'ok' 的戳 + 缺产物 = 就是假成功） */
+  private readStampState(userDir: string): string {
+    try {
+      const text: string = fs.readTextSync(`${userDir}/.deployed`);
+      return text.indexOf(':ok') >= 0 ? 'ok' : (text.length > 0 ? 'stale' : 'empty');
+    } catch (e) {
+      return 'none';
+    }
+  }
+
+  private removeFile(path: string): void {
+    try {
+      fs.unlinkSync(path);
+    } catch (e) {
+      // 不存在就算了
+    }
+  }
+
+  private dropDeployStamp(userDir: string): void {
+    this.removeFile(`${userDir}/.deployed`);
+  }
+
+  /**
+   * 部署产物的**硬判据**：不看 deployEngine 的返回值，只看盘上有没有编出东西。
+   *
+   * 为什么不信返回值：librime 的维护任务把每个任务的 false 吞进
+   * "N tasks ran: x success, y failure" 一行日志里，napi 侧以前只看
+   * create_session() 成不成，于是「schema list not defined」也报成功。
+   * 为什么只查配置产物、不查 table.bin：词典索引随包预编译（prebuilt），
+   * 部分方案共用词库、部分方案根本没有 table，按「每方案三件套」判会永远缺。
+   */
+  private deployArtifactGaps(userDir: string): string[] {
+    const gaps: string[] = [];
+    const buildDefault: string = `${userDir}/build/default.yaml`;
+    let text: string = '';
+    if (this.fileSize(buildDefault) < 64) {
+      gaps.push('build/default.yaml 缺失或过小');
+    } else {
+      try {
+        text = fs.readTextSync(buildDefault);
+      } catch (e) {
+        text = '';
+      }
+    }
+    if (text.length > 0 && text.indexOf('schema_list:') < 0) {
+      gaps.push('build/default.yaml 无 schema_list');
+    }
+    // 只查「源方案确实存在」的那些 id：清单里可能留着没有源文件的方案
+    // （librime 自己会打 missing input schema 跳过它），那种缺口不该让部署判失败。
+    const missingBuilt: string[] = [];
+    for (const id of this.listedSchemas()) {
+      const hasSource: boolean = this.fileSize(`${this.sharedDir}/${id}.schema.yaml`) >= 32 ||
+        this.fileSize(`${userDir}/${id}.schema.yaml`) >= 32;
+      if (!hasSource) {
+        continue;
+      }
+      if (this.fileSize(`${userDir}/build/${id}.schema.yaml`) < 32) {
+        missingBuilt.push(id);
+      }
+    }
+    if (missingBuilt.length > 0) {
+      gaps.push('未编译方案 ' + missingBuilt.join(','));
+    }
+    return gaps;
+  }
+
   private async deployIfChanged(userDir: string): Promise<boolean> {
     const stampPath: string = userDir + '/.deployed';
     const fp: string = this.fingerprint(userDir);
@@ -1095,13 +1230,16 @@ class RimeEngineImpl {
       // 光看戳不够：数据版本变化时 seedPrebuild 会重建 build 目录，
       // 目录里可能只剩词典索引、没有编译好的 <schema>.schema.yaml，
       // 此时戳却是新的 —— 典型症状是 schemaId() 退化成 ".default"、按键全透传。
-      if (this.compiledSchemasPresent(userDir)) {
+      if (this.compiledSchemasPresent(userDir) && this.deployArtifactGaps(userDir).length === 0) {
         hilog.info(DOMAIN, TAG, 'deploy skipped (fingerprint unchanged)');
         this.diag('deploy skipped (fingerprint unchanged)');
         panelStorage.setOrCreate(KEY_STATUS, '');
         return true;
       }
-      hilog.info(DOMAIN, TAG, 'deploy stamp ok but build lacks compiled schema, redeploy');
+      // 戳是 ok 但产物不齐 —— 典型就是「部署假成功」留下的现场：
+      // build/default.yaml 没编出来（或没有 schema_list），必须重新部署而不是跳过。
+      hilog.info(DOMAIN, TAG, 'deploy stamp ok but build incomplete [%{public}s], redeploy',
+        this.deployArtifactGaps(userDir).join('|'));
     }
     // 预编译索引只是「词典表」，部署还必须跑一次：只有部署才会
     // 编译出 build/default.yaml 等配置，并让会话拿到真正的方案；

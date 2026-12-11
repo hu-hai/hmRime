@@ -212,3 +212,18 @@ onexistent config file '.../rime-user/build/luna_pinyin.schema.yaml'，引擎侧
    - 键盘是否可点开、输入 `nihao` 是否出「你好」
 5. 若首装仍假成功：立即回滚安装旧包（`entry-default-signed.hap` 保留一份到 `.tmp/`），并记录日志。
 6. 顺带补 P0-2 采样：点编辑区后 t≈1s/2s/3s 各 `dumpLayout` 一次（提示面板应在，文字「正在准备词库…」），部署结束后再 dump 一次（应已释放）。
+
+### 2026-12-11 15:59 engine-data —— 修复已交付，构建通过（等 lead 派设备）
+- 包：`entry\build\default\outputs\default\entry-default-signed.hap`（**16:02:08** assembleHap，EXIT=0；native 已重编：新字符串 `部署任务未全部成功` 在 `libhmrime.so` 里，旧字符串 `start_maintenance() failed twice` 已消失；ArkTS 新日志 `deploy pre state` / `deploy build missing after deploy` / `user patch created with schema_list` / `未编译方案` 都在 `modules.abc` 里）。
+- 改动要点（影响日志，验收时按下面对号）：
+  1. C++ `DeployExecute` 不再用 `start_maintenance()+join()`，改为同步 `deployer.RunTask(installation_update→workspace_update→user_dict_upgrade→cleanup_trash)`，**返回真实结果**；每次尝试前 `finalize()+setup()` 复位 Registry，失败自动重试一次。
+  2. ArkTS 部署后**验产物**：`build/default.yaml` ≥64 字节且含 `schema_list:`、且每个启用方案有 `build/<id>.schema.yaml`；缺则删戳与 `build/default.yaml` 重编一次，仍缺才算失败。
+- 首装应看到的新日志（要抓的判据）：
+  - `user patch created with schema_list`（首装建补丁；若设置先写过文件则是 `schema_list restored into user patch`）
+  - `deploy pre state: schemaList=luna_pinyin,double_pinyin,double_pinyin_fuzhu userPatch=<字节数> buildDefault=0 compiled=false stamp=...`
+  - `deployEngine=true ####ms`（首装真编译应 **≥5000ms**，不再是 145ms）
+  - `deploy post state: buildDefault=<>1000 compiled=true prebuiltReady=...`
+  - **不应**再出现 `deploy build missing after deploy, retry once` / `deploy retry=`
+  - rime 日志里 **不应**再出现 `schema list not defined.`
+- 失败路径（若有）：`deploy failed: 部署未完成：...` 或 `部署失败：...`，面板保留错误+重试；此时把整段 `hilog -x | grep -E 'deploy (pre|post)|deployEngine=|deploy retry|deploy failed'` 和 rime 日志末尾 40 行一起贴回来。
+- 回滚：`.tmp/` 里没有旧包；若本次更坏，`git stash`/重建即可（本次只动 `napi_init.cpp` + `RimeEngine.ets`）。
