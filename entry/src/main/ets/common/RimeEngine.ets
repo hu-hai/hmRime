@@ -11,7 +11,7 @@ import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import {
   prepareRimeData, prepareUserData, prepareCustomData, packagedDataVersion, seedPrebuild,
-  beginDeployGuard, commitDeployGuard, rollbackDeployGuard, healInterruptedDeploy
+  beginDeployGuard, commitDeployGuard, rollbackDeployGuard, healInterruptedDeploy, fileSha256
 } from './EngineData';
 import { syncFuzzyPatches, BUILTIN_SCHEMAS, SchemaEntry } from './SchemeImport';
 import { currentSettings, loadSettings, saveSettings, RimeSettings } from './Settings';
@@ -831,16 +831,20 @@ class RimeEngineImpl {
       if (!n.endsWith('.schema.yaml') && !n.endsWith('.dict.yaml')) {
         continue;
       }
+      const path: string = `${this.sharedDir}/${n}`;
       let size: number = 0;
       try {
-        size = fs.statSync(`${this.sharedDir}/${n}`).size;
+        size = fs.statSync(path).size;
       } catch (e) {
         size = 0;
       }
-      parts.push(`${n}=${size}`);
+      // 只看尺寸挡不住「同尺寸换内容」（重导同名词库、手改 schema 后大小不变），补内容哈希。
+      // sha256 不可用时退回纯尺寸（空哈希），保持旧行为而不是每次启动都判「变了」。
+      const hash: string = fileSha256(path);
+      parts.push(`${n}=${size}:${hash.length > 0 ? hash.substring(0, 16) : ''}`);
     }
     parts.sort();
-    // 指纹 = librime 版本 + 打包数据版本（清单算出，随数据自动变）+ 定制文件戳 + 沙箱里的方案文件尺寸
+    // 指纹 = librime 版本 + 打包数据版本（清单算出，随数据自动变）+ 定制文件戳 + 沙箱里的方案文件（尺寸 + 内容哈希）
     return head + ':c' + this.customStamp + ':' + parts.join(',');
   }
 

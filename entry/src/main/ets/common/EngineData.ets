@@ -80,7 +80,7 @@ function sha256Hex(data: Uint8Array): string {
 }
 
 /** 读文件全文（二进制）后算 sha256；读失败返回空串 */
-function fileSha256(path: string): string {
+export function fileSha256(path: string): string {
   let fd: fs.File | null = null;
   try {
     const size: number = fs.statSync(path).size;
@@ -771,7 +771,10 @@ export function prepareCustomData(context: common.Context): string {
     try {
       const st = fs.statSync(src);
       fs.copyFileSync(src, dst);
-      parts.push(`${name}:${st.size}:${st.mtime}`);
+      // 指纹要含内容：size+mtime 在同秒重写同长文件时会漏判 → 用户改了配置却不部署
+      // （本机 hdc 推文件、脚本批量改、导入覆盖都可能落在同一秒）。sha256 不可用时退回 size。
+      const hash: string = fileSha256(dst);
+      parts.push(`${name}:${st.size}:${hash.length > 0 ? hash : 'm' + st.mtime}`);
       hilog.info(DOMAIN, TAG, 'custom override %{public}s (%{public}d bytes)', name, st.size);
     } catch (e) {
       hilog.error(DOMAIN, TAG, 'custom %{public}s failed: %{public}s', name, (e as BusinessError).message);
@@ -791,7 +794,8 @@ export function prepareCustomData(context: common.Context): string {
         try {
           const st = fs.statSync(`${luaSrc}/${name}`);
           fs.copyFileSync(`${luaSrc}/${name}`, `${luaDst}/${name}`);
-          parts.push(`lua/${name}:${st.size}:${st.mtime}`);
+          const hash: string = fileSha256(`${luaDst}/${name}`);
+          parts.push(`lua/${name}:${st.size}:${hash.length > 0 ? hash : 'm' + st.mtime}`);
           hilog.info(DOMAIN, TAG, 'custom lua %{public}s', name);
         } catch (e) {
           hilog.error(DOMAIN, TAG, 'custom lua %{public}s failed: %{public}s', name,
