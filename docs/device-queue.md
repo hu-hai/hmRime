@@ -154,3 +154,61 @@ dumpLayout: TextInput [350,166][2471,234] focused=true text='nihao'   （原文�
 15:11:16.527 toggle visible=false → 16.554 keyboard panel 3058x676 → KB=[31,1404][3089,2080]
 ```
 - 备注: 需 `hilog -b D -D 0x0A21` 才能看到这两条；D 级下风暴仍占日志缓冲，但频率降为 1/30。设备留干净态（⌨ 收起后 force-stop：键盘窗消失、notepad 前台 `[405,491][2496,1885]`、watchdog 总数停在 2）。
+
+### 2026-12-11 15:21 — lead: P0-1 长词命中率取证（15:09 包，只取证不改代码）
+- 命令: `updateTime 2026-12-11 15:09:49`（未重装，已是 15:09 包）→ 设置页 ⚙(248,29) 确认方案 → `uitest uiInput keyEvent <code>` 硬件码经 IME 打词（a=2017…z=2042, ESC=2070）→ `hilog -x | grep 'publish preedit'`
+- 方案: **明月拼音**（设置窗 `[487,151][2577,1545]` 内 Select `[2315,399][2518,475]` 文本=明月拼音，非双拼）
+- 六组候选（`cands=5` 即 limit=5；`all=` 仅第一页 5 条）:
+  - `ni hao` → 你好|妳哈哦|铌哈哦|你浩|妳好（15:17:18）
+  - `zhong guo` → 中国|种过|种果|忠果|中古（15:17:36）
+  - `wo men` → 我们|我|窝|握|喔（15:18:05）
+  - `shi jie` → 世界|师姐|拾芥|时节|视界（15:18:10）
+  - `xie xie` → 谢谢|泄泻|写写|歇歇|写些（15:18:15）
+  - `ren min ri bao` → 人民日报|人民日报社|人民日报海外版|人民|人（15:18:23）
+  - 追加 `zhong hua ren min gong he guo` → 中华人民共和国|中华人民共和国企业所得税|…（首候选即长词，15:19:40）
+  - 简拼 `n h` → 你好|…；`r m r b` → 人民日报|…（15:21:08/12）
+- 选词: `digit n=1 page=0 candLen=5 limit=5 cand0=你好` + `commit len=2` + `insertTextSync len=2`；`cand0=人民日报 commit len=4 insertTextSync len=4`
+- 结论: **无法复现「长词几乎不出」**——六组首选全是词组，8 音节长词与简拼也命中；词库侧不存在「数据未进索引 / 权重排序」问题。剩余风险仅 limit=5 只显示 5 个候选（排名 >5 的生僻长词不可见）与 37,586 条词组的覆盖面。根因方向更像**旧包**或用户输入的具体词超出现有候选页，需用户提供确切拼音 + 当时包版本才能定位。
+- 设备: notepad 遗留测试文本未删；收尾 ESC + ⌨ 收起 + `aa force-stop`。
+
+### 2026-12-11 15:33 — editor: P0-2 首装部署提示，待真机验收（15:33 包）
+- 包: D:\09code\hmRime\entry\build\default\outputs\default\entry-default-signed.hap（15:33:10 assembleHap BUILD SUCCESSFUL）
+- 目的: 首装/升级后部署 40~60s 期间屏上要有「正在准备词库…（首次约需 1 分钟，只此一次）」静态面板，而不是空白。
+- 命令（必须卸载重装：rime 指纹未变不会重新部署）:
+```
+hdc -t 172.28.117.52:37579 uninstall org.hmrime.ime
+hdc -t 172.28.117.52:37579 install D:\09code\hmRime\entry\build\default\outputs\default\entry-default-signed.hap
+hdc -t 172.28.117.52:37579 shell "aa force-stop org.hmrime.ime"
+hdc -t 172.28.117.52:37579 shell "hilog -r; hilog -b D -D 0x0A21"
+```
+- 步骤: 起 notepad → 点编辑区（触发 inputStart/首装部署）→ **3 秒内** `uitest dumpLayout -p /data/local/tmp/boot.json` 并 pull → 部署结束后输入 `ni hao` 验证候选条。
+- 通过标准:
+  1) 3s 内 dumpLayout 存在 visible=true 的 org.hmrime.ime 窗口，内容含「正在准备词库」；
+  2) 部署结束该窗口自行消失，`ni hao` 出候选，候选条与旧包行为一致；
+  3) hilog 含 `deploy status panel shown before deploy`、`deployEngine=`…`ms`、`deploy status panel released`，无 `boot panel create failed` / `deploy status panel show failed`；
+  4) 部署失败时面板保留错误条+重试，日志 `deploy status panel released (error kept)`。
+- 已知: 首帧按 caret=(0,0) 摆在 (0,6)，有 cursorContextChange 后会修正；首装场景可接受，请如实记录 dumpLayout/截图落盘。
+
+### 2026-12-11 15:46 device — P0-2 首装部署提示验收（15:34 包，全新 uninstall+install）
+- 环境: uninstall → install（7.1s）→ force-stop → ime -e org.hmrime.ime -f → ime -s org.hmrime.ime（重装后默认会回落华为输入法，必须先设默认）→ 再 force-stop → hilog -r → 点 notepad 编辑区。
+- **提示面板出现很快**: inputStart 15:40:38.535 → panel ready 607.999992x137 15:40:38.621 → deploy status panel shown before deploy 15:40:38.627（比 inputStart 晚 92ms，t≤3s 满足）。面板窗 dump 矩形 [1558,977][2166,1114] = 608×137px（320×72vp，density 1.9），在光标上方。
+- **但首次部署本身是失败的**: deployEngine=true 145ms（15:40:38.973）→ deploy status panel released 15:40:38.976（提示仅挂 ~0.35s）。rime 日志 [deployment_tasks.cc:189] schema list not defined、
+onexistent config file '.../rime-user/build/luna_pinyin.schema.yaml'，引擎侧 compiled schema missing: luna_pinyin / PROBE3 schema fail No such file or directory。之后键入无组字（ev action=1 code=2029 已进 handleKeyEvent，publish 仍 preedit=""），点 ⌨ 报 create keyboard panel failed code=12800003（无输入会话）。
+- **二次会话能自愈**: force-stop 后再点编辑区 → deploy stamp ok but build lacks compiled schema, redeploy → deployEngine=true 13757ms（15:44:00.960）→ engine ready=true + deploy status panel released，之后可正常组字。
+- 根因方向（给 lead）: 首装时 default.custom.yaml 还没写 schema_list（schema_list missing in user patch, restoring 直到下一次 inputStart 15:41:15 才出现），deploy 拿不到 schema list 就跳过编译 → 145ms「假成功」；第二次会话才补齐并重建 13.7s。建议在 ensureReady 前把 schema_list 落盘，或 deploy 后校验 build/luna_pinyin.schema.yaml 不存在就强制重部署。
+- 文字「正在准备词库…」无法从设备侧自证: 模型无图像输入、host 无 tesseract/WinRT OCR，只能靠窗口存在 + DEPLOY_WAIT_TEXT 常量（InputMethodExtAbility.ets:55）+ deploy status panel shown 日志。截图已存 .tmp/device/p1000..p4.jpeg、d1..d3.json。
+- **现场事件**: 15:44:5x 用户已在上机（siyuan/workbuddy 窗口在前台），我的点击/按键与用户键入重叠，可能把 nihao 打进了用户 siyuan 窗口；已立即停手，未再做任何 hdc 操作，设备留给用户。
+
+## 2026-12-11 15:50 待执行：首装部署假成功修复验收（engine-data 交付后）
+
+前置：engine-data 提交修复并构建通过，lead 通知。
+
+1. `hdc -t 172.28.117.52:37579 uninstall org.hmrime.ime`
+2. `hdc ... install -r entry\build\default\outputs\default\entry-default-signed.hap`
+3. `hdc ... shell "aa force-stop org.hmrime.ime"`；`ime -e org.hmrime.ime -f`；`ime -s org.hmrime.ime`
+4. 打开记事本点编辑区，**只点一次**，抓：
+   - `deploy status panel shown before deploy` 到 `deployEngine=true` 的耗时（应 ≥5s，真编译）
+   - 是否存在 `schema list not defined` / `build lacks compiled schema`（应无）
+   - 键盘是否可点开、输入 `nihao` 是否出「你好」
+5. 若首装仍假成功：立即回滚安装旧包（`entry-default-signed.hap` 保留一份到 `.tmp/`），并记录日志。
+6. 顺带补 P0-2 采样：点编辑区后 t≈1s/2s/3s 各 `dumpLayout` 一次（提示面板应在，文字「正在准备词库…」），部署结束后再 dump 一次（应已释放）。
