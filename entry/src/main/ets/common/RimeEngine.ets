@@ -417,7 +417,9 @@ class RimeEngineImpl {
         ctx.preedit, ctx.page, this.bufferPage);
       this.bufferPreedit = ctx.preedit;
       this.bufferPage = ctx.page;
-      this.pageBase = 0;
+      // pageBase 必须跟随引擎页推进：翻到第 2 页时全局首序号应是 9，
+      // 否则 select() 里 k = index - pageBase 会算回第 1 页（日志实证：bufferPage=1 而 pageBase=0）。
+      this.pageBase = ctx.page * (ctx.candidates.length > 0 ? ctx.candidates.length : 1);
       this.windowOffset = 0;
       this.pageTexts = [];
       this.pageComments = [];
