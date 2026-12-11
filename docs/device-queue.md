@@ -227,3 +227,20 @@ onexistent config file '.../rime-user/build/luna_pinyin.schema.yaml'，引擎侧
   - rime 日志里 **不应**再出现 `schema list not defined.`
 - 失败路径（若有）：`deploy failed: 部署未完成：...` 或 `部署失败：...`，面板保留错误+重试；此时把整段 `hilog -x | grep -E 'deploy (pre|post)|deployEngine=|deploy retry|deploy failed'` 和 rime 日志末尾 40 行一起贴回来。
 - 回滚：`.tmp/` 里没有旧包；若本次更坏，`git stash`/重建即可（本次只动 `napi_init.cpp` + `RimeEngine.ets`）。
+
+## 2026-12-11 16:09 首装部署提示修复 · 设备复验（engine e90a563 / 16:02:08 包 41434946B）
+
+- 流程：`uninstall org.hmrime.ime` → `install -r entry-default-signed.hap` → `aa force-stop` → `ime -e org.hmrime.ime -f` → `ime -s org.hmrime.ime`；共装两次（9.0s、11.4s）。
+- **结论：145ms 假成功未复现。** 首装首部署真实编译：
+  - `16:03:44 deploy pre state: schemaList=luna_pinyin,double_pinyin,double_pinyin_fuzhu userPatch=1013 buildDefault=0 compiled=false stamp=none`
+  - `16:04:07 deployEngine=true 13149ms err=`；`deploy post state: buildDefault=5137 compiled=true prebuiltReady=true`；`engine ready=true`
+  - 第二轮（16:08:30–16:08:44）：`deployEngine=true 14176ms`，post 同上
+- 提示面板窗口实测：`[1554,977][2162,1114]`（608×137＝320×72vp，density 1.9），`deploy status panel released` 正常收起。
+- 输入通路：`publish preedit="ni hao" cands=5 all=你好|妳好|逆号|拟好|你` → `digit n=1 page=0 candLen=5 limit=5 cand0=你好` → `commit len=2` → `insertTextSync len=2`。
+- 键盘：`keyboard panel 3058x676 keyH=54`，窗 `[31,1404][3089,2080]`（3058×676），**贴底无退化**。
+- 异常/待办：
+  1. 16:06:09 hdc 瞬断（`Device not found or connected`，`hdc list targets` 空），16:06:30 `hdc tconn 172.28.117.52:37579` 恢复；断裂点导致当时那轮 1/2/3s dump 全失败（p2_d1..d3.json 不存在）。
+  2. 重装后默认输入法回落到华为 `BASIC_MODE`，必须重新 `ime -s org.hmrime.ime`（已重设回 hmRime）。
+  3. 「点击编辑框后 1/2/3s 采样」两次都没拿到提示面板：一次断连、一次采样窗口内 root 无 IME 窗（本轮 deploy 起于点击后约 8s）。需在用户不在场时补一次干净采样。
+  4. 部署期出现双会话并发：`deployEngine 14176ms` 与 `14348ms` 并存，`deploy status panel released` 后 10ms 又 `shown` —— 是否有面板残留需留意。
+  5. 设备上用户在用（WPS/微信/思源窗口）；测试字未删；无遗留键盘面板（进程已退出）。
