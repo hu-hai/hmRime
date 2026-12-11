@@ -200,6 +200,10 @@ class RimeEngineImpl {
   /** 用户的「每页候选数」（1–9）：同时决定部署时的 menu/page_size 与本页显示条数 */
   private candidateLimit: number = 5;
   private initializing: Promise<boolean> | undefined = undefined;
+  /** 部署单例：会话重启 / 双击编辑框会并发触发部署，只有第一个真部署，后来者复用同一个任务 */
+  private deployTask: Promise<boolean> | null = null;
+  /** 并入当前部署的调用数（只用于日志与面板归属判断，不影响结果） */
+  private deployJoins: number = 0;
   private commitSink: ((text: string) => void) | undefined = undefined;
   private resizeSink: ((vpWidth: number) => void) | undefined = undefined;
   private heightSink: ((vpHeight: number) => void) | undefined = undefined;
@@ -1004,10 +1008,32 @@ class RimeEngineImpl {
     return missing;
   }
   /**
-   * 真正执行一次部署并给出可读结论。
-   * 部署/等待/失败原因这三步以前散落在三处，改一处漏一处，现在只留这一份。
+   * 部署单例入口：并发调用（会话重启 / 双击编辑框）只有第一个真正执行，其余复用同一个任务。
+   * 真机 2026-12-11 的现象是两次部署重叠 172ms，面板 `released` 后 10ms 又被 `shown`，
+   * 首开闪两次面板 —— 所以除了任务去重，面板状态也只由 owner 那一次写。
    */
-  private async runDeploy(userDir: string): Promise<boolean> {
+  private runDeploy(userDir: string): Promise<boolean> {
+    const running: Promise<boolean> | null = this.deployTask;
+    if (running !== null) {
+      this.deployJoins = this.deployJoins + 1;
+      hilog.info(DOMAIN, TAG, 'deploy joined in-flight task (joins=%{public}d)', this.deployJoins);
+      return running;
+    }
+    const task: Promise<boolean> = this.runDeployOnce(userDir);
+    this.deployTask = task;
+    this.deployJoins = 0;
+    task.then((done: boolean): void => {
+      this.deployTask = null;
+      hilog.info(DOMAIN, TAG, 'deploy in-flight cleared ok=%{public}s', String(done));
+    }, (err: Error): void => {
+      this.deployTask = null;
+      hilog.error(DOMAIN, TAG, 'deploy in-flight cleared by error: %{public}s', err.message);
+    });
+    return task;
+  }
+
+  private async runDeployOnce(userDir: string): Promise<boolean> {
+    // 部署/等待/失败原因这三步以前散落在三处，改一处漏一处，现在只留这一份。
     // 用户目录的 default.custom.yaml 会**整体遮蔽** shared 版：它一旦不含 schema_list，
     // librime 就回落到上游 default.yaml 的 bopomofo/cangjie5/…，整次部署报
     // `missing input schema`（真机 2026-12-10 导入只带 menu/page_size 的配置后复现）。
@@ -1092,8 +1118,12 @@ class RimeEngineImpl {
     panelStorage.setOrCreate<string>(KEY_ERROR, '');
     panelStorage.setOrCreate(KEY_STATUS, '部署完成');
     // 状态文字只做一次性提示，8 秒后自动消失，避免残留在空候选框里。
+    // 但只清「自己写的这条」：期间若已有新部署置成「部署中…」或失败写了错误文案，
+    // 这条过期定时器不能把更新的状态抹掉（部署并发时这就是闪屏/丢提示的来源）。
     setTimeout(() => {
-      panelStorage.setOrCreate(KEY_STATUS, '');
+      if (panelStorage.get<string>(KEY_STATUS) === '部署完成') {
+        panelStorage.setOrCreate(KEY_STATUS, '');
+      }
     }, 8000);
     try {
       const file = fs.openSync(userDir + '/.deployed',
@@ -1217,6 +1247,13 @@ class RimeEngineImpl {
   }
 
   private async deployIfChanged(userDir: string): Promise<boolean> {
+    // 已有部署在跑：只并入，不重复读戳/不重复清面板（否则第二个调用会把面板状态放掉）
+    const running: Promise<boolean> | null = this.deployTask;
+    if (running !== null) {
+      this.deployJoins = this.deployJoins + 1;
+      hilog.info(DOMAIN, TAG, 'deploy joined in-flight task (joins=%{public}d)', this.deployJoins);
+      return running;
+    }
     const stampPath: string = userDir + '/.deployed';
     const fp: string = this.fingerprint(userDir);
     this.diag(`deploy check fp=${fp.slice(0, 48)} userDir=${userDir}`);
