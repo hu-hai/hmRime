@@ -472,6 +472,31 @@ napi_value SelectCandidate(napi_env env, napi_callback_info info) {
   return MakeBool(env, Api()->select_candidate(g_session, static_cast<size_t>(index)) != 0);
 }
 
+// ---------------------------------------------------------------- selectCandidateOnCurrentPage
+
+// 与 selectCandidate 的区别（librime rime_api_impl.h:986-1003）：
+//   select_candidate(index)                  —— index 是**整个上下文**的全局序号；
+//   select_candidate_on_current_page(index)  —— index 是**当前页内**序号（page_start + index）。
+// 面板显示的是「本页第 n 个」，所以数字键/点选必须走这个，否则第 2 页按 2 会选到第 1 页第 2 个。
+napi_value SelectCandidateOnCurrentPage(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value args[1] = {nullptr};
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+
+  int32_t index = -1;
+  if (argc < 1 || !GetNumberArg(env, args[0], &index)) {
+    napi_throw_type_error(env, nullptr, "selectCandidateOnCurrentPage(index) requires a number");
+    return nullptr;
+  }
+
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (!EnsureReady()) {
+    return MakeBool(env, false);
+  }
+  return MakeBool(env,
+    Api()->select_candidate_on_current_page(g_session, static_cast<size_t>(index)) != 0);
+}
+
 // ---------------------------------------------------------------- 其他小工具
 
 napi_value ClearComposition(napi_env env, napi_callback_info /*info*/) {
@@ -726,6 +751,7 @@ napi_property_descriptor desc[] = {
     {"getContext", nullptr, GetContext, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"getCommit", nullptr, GetCommit, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"selectCandidate", nullptr, SelectCandidate, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"selectCandidateOnCurrentPage", nullptr, SelectCandidateOnCurrentPage, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"clearComposition", nullptr, ClearComposition, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"lastError", nullptr, LastError, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"hasComponent", nullptr, HasComponent, nullptr, nullptr, nullptr, napi_default, nullptr},

@@ -15,10 +15,10 @@ import {
 } from './EngineData';
 import { syncFuzzyPatches, BUILTIN_SCHEMAS, SchemaEntry } from './SchemeImport';
 import { currentSettings, loadSettings, saveSettings, RimeSettings } from './Settings';
-import { PatchBlock, patchKeysAt, rimeFilesRoot, ENGINE_PAGE_SIZE } from './RimeConfigWriter';
+import { PatchBlock, patchKeysAt, rimeFilesRoot, MAX_PAGE_SIZE } from './RimeConfigWriter';
 import {
   initEngine, deployEngine, deployLastError, processKey, getContext, getCommit,
-  selectCandidate, clearComposition, lastError, getOption, setOption, rimeVersion, selectSchema, schemaId,
+  selectCandidateOnCurrentPage, clearComposition, lastError, getOption, setOption, rimeVersion, selectSchema, schemaId,
   userDictExport,
   userDictImport,
   userDictBackup, hasComponent } from 'libhmrime.so';
@@ -28,6 +28,22 @@ const DOMAIN = 0x0A21;
 const TAG = 'HmRime/Engine';
 /** 改动 rawfile/rime 下的方案数据时 +1，已装设备才会重新部署 */
 const DATA_VERSION = 3;
+
+/**
+ * `syncDeployTimeSettings` 的三种结果。
+ *
+ * 早先它返回 boolean，调用方只能区分「要不要部署」，写补丁失败会被当成「本来就一致」
+ * 而打出 `(in sync)`：候选数 9→5 时补丁没写进去，引擎仍一页 9 条，面板只显示 5 条、
+ * 翻页被 `pageSynced` 挡掉，用户既翻不到 6–9 也看不到任何错误。失败必须单独成一态。
+ */
+enum PageSizeSync {
+  /** 编译产物与设置一致，什么都不用做 */
+  IN_SYNC = 0,
+  /** 已重写补丁并作废部署戳，调用方紧随的 deployIfChanged 会编进去 */
+  CHANGED = 1,
+  /** 补丁写入/模糊音同步失败：别部署、别报成功，下次会话再试 */
+  FAILED = 2
+}
 
 /** librime 用的 X11 keysym（mask 恒为 0） */
 export const XK_BACKSPACE = 0xFF08;
@@ -160,45 +176,29 @@ export function initPanelState(): void {
 }
 
 /**
- * 候选窗口：引擎一页固定 9 个候选（见 ENGINE_PAGE_SIZE），显示层按用户的
- * candidateLimit 切窗口；翻页优先在窗口内滑动，滑到头才让引擎翻页。
+ * 候选窗口：就是引擎当前页，一条不多一条不少（`menu/page_size` 跟随
+ * candidateLimit 部署，见 RimeConfigWriter.MAX_PAGE_SIZE）。
  *
- * `firstIndex` 是窗口第一个候选的**全局序号**（0 起，一次组合内单调递增），
- * 选词一律用它换算，避免「翻到第 3 页按 1 却选中本页第 1 个」这类错位。
+ * 翻页直接走引擎的 page_next/page_prev，所以不做窗口缓冲、不用全局序号换算：
+ * 面板第 i 个（0 起）就是引擎本页第 i 个，数字键 n 就是第 n-1 个。
  */
 export interface CandidatePage {
-  /** 当前窗口里要显示的候选文本（长度 ≤ candidateLimit） */
+  /** 本页要显示的候选文本 */
   candidates: string[];
   /** 与 candidates 一一对应的注释（可能为空串） */
   comments: string[];
-  /** 窗口第一个候选的全局序号；select() 收的就是这个数 */
-  firstIndex: number;
-  /** 引擎页码（1 起） */
+  /** 引擎页码（0 起，与 RIME 的 menu.page_no 一致） */
   page: number;
-  /** 是否还有下一页（窗口内还有剩余，或引擎还有下一页） */
+  /** 是否还有下一页 */
   hasMore: boolean;
-  /** 是否还有上一页（窗口前有剩余，或引擎不在第一页） */
+  /** 是否还有上一页 */
   hasPrev: boolean;
-  /** 本次组合已知的候选总数；-1 表示后面还有未知的（没翻到末页） */
-  knownTotal: number;
 }
 
 class RimeEngineImpl {
   private ready: boolean = false;
-  /** 用户的「每页候选数」（1–9，显示层截断用）：引擎页大小恒为 ENGINE_PAGE_SIZE */
+  /** 用户的「每页候选数」（1–9）：同时决定部署时的 menu/page_size 与本页显示条数 */
   private candidateLimit: number = 5;
-  // ---- 候选窗口缓冲（见 CandidatePage）----
-  /** 引擎当前页的候选全文（最多 ENGINE_PAGE_SIZE 条） */
-  private pageTexts: string[] = [];
-  private pageComments: string[] = [];
-  /** 引擎当前页第一个候选的全局序号 */
-  private pageBase: number = 0;
-  /** 窗口在引擎页内的起点 */
-  private windowOffset: number = 0;
-  /** 缓冲对应的组合串：变了就说明是新的输入，缓冲整体失效 */
-  private bufferPreedit: string = '';
-  /** 引擎当前页码（1 起），用于判断 hasPrev/hasMore */
-  private bufferPage: number = 1;
   private initializing: Promise<boolean> | undefined = undefined;
   private commitSink: ((text: string) => void) | undefined = undefined;
   private resizeSink: ((vpWidth: number) => void) | undefined = undefined;
@@ -266,89 +266,55 @@ class RimeEngineImpl {
     return this.ready;
   }
 
-  /** 当前生效的「每页候选数」= 显示层截断条数（1–9；引擎页固定 ENGINE_PAGE_SIZE） */
+  /** 当前生效的「每页候选数」（1–9）：既是部署期 menu/page_size，也是本页显示条数 */
   limit(): number {
     return this.candidateLimit;
   }
 
   /**
-   * 设置显示条数。只影响窗口切法，**不触发部署**：
-   * 引擎页大小恒为 ENGINE_PAGE_SIZE（部署期固定 9），用户改候选数只是显示层的事。
+   * 设置每页候选数。引擎页大小跟随它一起部署（不一致时 applyPageSize 重部署），
+   * 这里只更新显示用的条数并立刻刷新面板。
    */
   setCandidateLimit(n: number): void {
-    const v: number = Math.max(1, Math.min(9, Math.round(n)));
+    const v: number = Math.max(1, Math.min(MAX_PAGE_SIZE, Math.round(n)));
     if (v === this.candidateLimit) {
       return;
     }
     this.candidateLimit = v;
-    // 条数变了，窗口重切：回到引擎页首页，避免出现「窗口第 1 条不是候选 1」
-    this.windowOffset = 0;
     this.publish();
   }
 
-  /** 只读当前窗口（面板重绘/首帧可用；不改 buffer 语义，只做必要的失效同步） */
+  /** 只读当前窗口（面板重绘/首帧可用） */
   view(): CandidatePage {
     return this.viewOf(this.context());
   }
 
   /** publish() 已经拿过 context，复用同一份，省一次 NAPI 往返 */
   private viewOf(ctx: RimeContext): CandidatePage {
-    this.syncBuffer(ctx);
     return this.buildView(ctx);
   }
 
-  /** 新的一次输入/上屏/清空之后调用，丢弃上一个组合的窗口状态 */
-  resetView(): void {
-    this.bufferPreedit = '';
-    this.pageTexts = [];
-    this.pageComments = [];
-    this.pageBase = 0;
-    this.windowOffset = 0;
-    this.bufferPage = 1;
-  }
-
   /**
-   * 下一页：先在引擎当前页的 9 个候选里滑动窗口（不跳词），滑到头才让引擎翻页
-   * （processKey XK_Page_Down）。返回 null 表示已到末页——调用方据此吞掉按键。
+   * 下一页：直接让引擎翻页（processKey XK_Page_Down），引擎页就是显示页。
+   * 返回 null 表示不在组合态、已到末页，或部署还没跟上（见 pageSynced）——
+   * 调用方据此吞掉按键。
    */
   pageNext(): CandidatePage | null {
     if (!this.ready) {
       return null;
     }
-    let ctx: RimeContext = this.context();
-    this.syncBuffer(ctx);
-    if (this.pageTexts.length === 0) {
+    const cur: RimeContext = this.context();
+    if (cur.preedit.length === 0 || cur.isLastPage || !this.pageSynced(cur)) {
       return null;
     }
-    if (this.windowOffset + this.candidateLimit < this.pageTexts.length) {
-      this.windowOffset += this.candidateLimit;
-      // 窗口滑动了：候选表变了但引擎没翻页，必须自己推一次，否则面板停在旧窗口
-      this.publish();
-      return this.buildView(ctx);
-    }
-    if (ctx.isLastPage) {
-      return null;
-    }
-    const oldLen: number = this.pageTexts.length;
     const consumed: boolean = processKey(0xFF56, 0);
     if (!consumed) {
       return null;
     }
     this.flushCommit();
-    ctx = this.context();
-    this.pageTexts = [];
-    this.pageComments = [];
-    for (let i = 0; i < ctx.candidates.length; i++) {
-      this.pageTexts.push(ctx.candidates[i].text);
-      const cm: string | undefined = ctx.candidates[i].comment;
-      this.pageComments.push(cm === undefined ? '' : cm);
-    }
-    this.pageBase += oldLen;
-    this.windowOffset = 0;
-    this.bufferPage = ctx.page;
-    this.bufferPreedit = ctx.preedit;
+    const ctx: RimeContext = this.context();
     this.publish();
-    return this.buildView(ctx);
+    return this.viewOf(ctx);
   }
 
   /** 上一页：与 pageNext 对称（引擎翻页用 XK_Page_Up） */
@@ -356,15 +322,8 @@ class RimeEngineImpl {
     if (!this.ready) {
       return null;
     }
-    let ctx: RimeContext = this.context();
-    this.syncBuffer(ctx);
-    if (this.windowOffset > 0) {
-      this.windowOffset = Math.max(0, this.windowOffset - this.candidateLimit);
-      // 同上：窗口内回退也要推一次
-      this.publish();
-      return this.buildView(ctx);
-    }
-    if (this.bufferPage <= 1) {
+    const cur: RimeContext = this.context();
+    if (cur.preedit.length === 0 || cur.page <= 0 || !this.pageSynced(cur)) {
       return null;
     }
     const consumed: boolean = processKey(0xFF55, 0);
@@ -372,94 +331,76 @@ class RimeEngineImpl {
       return null;
     }
     this.flushCommit();
-    ctx = this.context();
-    this.pageTexts = [];
-    this.pageComments = [];
-    for (let i = 0; i < ctx.candidates.length; i++) {
-      this.pageTexts.push(ctx.candidates[i].text);
-      const cm: string | undefined = ctx.candidates[i].comment;
-      this.pageComments.push(cm === undefined ? '' : cm);
-    }
-    // 回退：按引擎页号推 base（末页可能不满 9 条，所以不能简单减）
-    this.pageBase = (ctx.page - 1) * ENGINE_PAGE_SIZE;
-    this.windowOffset = 0;
-    this.bufferPage = ctx.page;
-    this.bufferPreedit = ctx.preedit;
+    const ctx: RimeContext = this.context();
     this.publish();
-    return this.buildView(ctx);
+    return this.viewOf(ctx);
   }
 
   /**
-   * 数字键选词：n 是窗口内的 1-based 序号。返回 false 表示 n 超出窗口
-   * （调用方应吞掉这个按键，而不是把它交给宿主）。
+   * 引擎页大小是否已经等于显示条数。
+   *
+   * 改候选数后要重新部署（1~3 秒），这期间引擎仍按旧 page_size 出候选：用户设 5 而引擎
+   * 一页 9 条时，直接 page_next 会整页跳、把 6–9 号候选跳过，所以**翻页等部署完成**。
    */
-  selectFromDigit(n: number): boolean {
-    const page: CandidatePage = this.view();
-    const first: string = this.pageTexts.length > 0 ? this.pageTexts[0] : '(empty)';
-    hilog.info(0x0A21, 'HmRime/Engine',
-      'digit n=%{public}d winFirst=%{public}d pageBase=%{public}d bufferPage=%{public}d bufLen=%{public}d buf0=%{public}s',
-      n, page.firstIndex, this.pageBase, this.bufferPage, this.pageTexts.length, first);
-    if (n < 1 || n > page.candidates.length) {
-      return false;
+  private pageSynced(ctx: RimeContext): boolean {
+    if (ctx.candidates.length <= this.candidateLimit) {
+      return true;
     }
-    return this.select(page.firstIndex + n - 1);
+    hilog.info(0x0A21, 'HmRime/Engine', 'paging waits: engine page=%{public}d limit=%{public}d (deploy pending)',
+      ctx.candidates.length, this.candidateLimit);
+    return false;
   }
 
-  /** 缓冲与当前上下文对齐：组合串变了就整体重置；引擎自己翻了页就重读 */
-  private syncBuffer(ctx: RimeContext): void {
-    // pageTexts 为空也要（重）读：会话刚建立、preedit 还是空串时，单靠 preedit 比较
-    // 不会触发装载，面板会把「有候选但缓冲空」误当成没有候选。
-    // 翻页时 preedit 不变，只按 preedit 判断会导致候选缓冲停在旧页：
-    // 之后按数字键「1」会选中上一页的第 1 条（现象：翻页后选字仍上屏第一页的字）。
-    if (ctx.preedit !== this.bufferPreedit || this.pageTexts.length === 0
-      || ctx.page !== this.bufferPage) {
-      hilog.info(0x0A21, 'HmRime/Engine', 'syncBuffer refresh preedit=%{public}s page=%{public}d oldPage=%{public}d',
-        ctx.preedit, ctx.page, this.bufferPage);
-      this.bufferPreedit = ctx.preedit;
-      this.bufferPage = ctx.page;
-      // pageBase 必须跟随引擎页推进：翻到第 2 页时全局首序号应是 9，
-      // 否则 select() 里 k = index - pageBase 会算回第 1 页（日志实证：bufferPage=1 而 pageBase=0）。
-      this.pageBase = ctx.page * (ctx.candidates.length > 0 ? ctx.candidates.length : 1);
-      this.windowOffset = 0;
-      this.pageTexts = [];
-      this.pageComments = [];
-      for (let i = 0; i < ctx.candidates.length; i++) {
-        this.pageTexts.push(ctx.candidates[i].text);
-        const cm: string | undefined = ctx.candidates[i].comment;
-        this.pageComments.push(cm === undefined ? '' : cm);
-      }
-      return;
+  /**
+   * 数字键选词：n 是**引擎本页**内 1-based 序号（面板上第 n 个就是它，没有全局序号换算）。
+   * 返回 false 表示 n 超出本页条数——调用方应吞掉按键，而不是把它交给宿主。
+   */
+  selectFromDigit(n: number): boolean {
+    const ctx: RimeContext = this.context();
+    if (ctx.preedit.length === 0) {
+      return false;
     }
-    if (ctx.page !== this.bufferPage) {
-      // 引擎被别处翻了页（如 key_binder 绑定）：按页号重算 base，窗口归零
-      this.bufferPage = ctx.page;
-      this.pageBase = (ctx.page - 1) * ENGINE_PAGE_SIZE;
-      this.windowOffset = 0;
-      this.pageTexts = [];
-      this.pageComments = [];
-      for (let i = 0; i < ctx.candidates.length; i++) {
-        this.pageTexts.push(ctx.candidates[i].text);
-        const cm: string | undefined = ctx.candidates[i].comment;
-        this.pageComments.push(cm === undefined ? '' : cm);
-      }
+    // 以引擎本页条数为准，再按显示条数收紧：部署没跟上时也别选到看不见的候选
+    const count: number = Math.min(ctx.candidates.length, this.candidateLimit);
+    const first: string = ctx.candidates.length > 0 ? ctx.candidates[0].text : '(empty)';
+    hilog.info(0x0A21, 'HmRime/Engine',
+      'digit n=%{public}d page=%{public}d candLen=%{public}d limit=%{public}d cand0=%{public}s',
+      n, ctx.page, ctx.candidates.length, this.candidateLimit, first);
+    if (n < 1 || n > count) {
+      return false;
     }
+    return this.selectAt(n - 1);
+  }
+
+  /** 引擎本页内 0-based 序号选词：上屏后刷新面板 */
+  private selectAt(k: number): boolean {
+    // 必须是「当前页内序号」：selectCandidate(k) 是全局序号，第 2 页按 2 会选到第 1 页
+    // 第 2 个（真机 2026-12-11：page=1 按 2 上屏「你」而不是第 2 页第 2 个）。
+    if (!selectCandidateOnCurrentPage(k)) {
+      return false;
+    }
+    this.flushCommit();
+    this.publish();
+    return true;
   }
 
   private buildView(ctx: RimeContext): CandidatePage {
-    const start: number = Math.min(this.windowOffset, this.pageTexts.length);
-    const end: number = Math.min(start + this.candidateLimit, this.pageTexts.length);
-    const hasMoreInPage: boolean = end < this.pageTexts.length;
-    const hasMore: boolean = hasMoreInPage || !ctx.isLastPage;
-    const hasPrev: boolean = start > 0 || this.bufferPage > 1;
-    const knownTotal: number = hasMore ? -1 : this.pageBase + this.pageTexts.length;
+    const texts: string[] = [];
+    const comments: string[] = [];
+    const n: number = Math.min(ctx.candidates.length, this.candidateLimit);
+    for (let i = 0; i < n; i++) {
+      texts.push(ctx.candidates[i].text);
+      const cm: string | undefined = ctx.candidates[i].comment;
+      comments.push(cm === undefined ? '' : cm);
+    }
     return {
-      candidates: this.pageTexts.slice(start, end),
-      comments: this.pageComments.slice(start, end),
-      firstIndex: this.pageBase + start,
-      page: this.bufferPage,
-      hasMore: hasMore,
-      hasPrev: hasPrev,
-      knownTotal: knownTotal
+      candidates: texts,
+      comments: comments,
+      page: ctx.page,
+      // 部署没跟上（引擎页比显示条数大）时不要显示「还有下一页」：翻了会跳词
+      hasMore: texts.length > 0 && !ctx.isLastPage && ctx.candidates.length <= this.candidateLimit,
+      // 部署没跟上时 pagePrev 同样会被 pageSynced 挡回 null，这里保持一致
+      hasPrev: texts.length > 0 && ctx.page > 0 && ctx.candidates.length <= this.candidateLimit
     };
   }
 
@@ -721,7 +662,7 @@ class RimeEngineImpl {
         hilog.warn(DOMAIN, TAG, 'boot settings read failed: %{public}s', (e as Error).message);
       }
       this.candidateLimit = bootSettings.candidateLimit;
-      this.syncDeployTimeSettings(context, userDir, bootSettings);
+      this.syncDeployTimeSettings(context, userDir);
       const deployed: boolean = await this.deployIfChanged(userDir);
       hilog.info(DOMAIN, TAG, 'deployEngine=%{public}s %{public}dms err=%{public}s',
         String(deployed), Date.now() - started, lastError());
@@ -1655,33 +1596,15 @@ class RimeEngineImpl {
     }
   }
 
-  /**
-   * 选词。index 是**全局序号**（窗口的 firstIndex + 窗口内偏移），不是引擎页内序号：
-   * 翻过页之后「按 1」必须选窗口第 1 条，而不是引擎页第 1 条，所以这里统一换算。
-   */
-  select(index: number): boolean {
-    if (!this.ready) {
-      return false;
-    }
-    const k: number = index - this.pageBase;
-    let ok: boolean = false;
-    if (k >= 0 && k < this.pageTexts.length) {
-      ok = selectCandidate(k);
-    } else {
-      // 缓冲没建（或调用方本来传的就是页内序号）：保持旧语义
-      ok = selectCandidate(index);
-    }
-    this.flushCommit();
-    this.resetView();
-    this.publish();
-    return ok;
-  }
-
-  /** 面板点击回调：index 是**窗口内偏移**（面板不关心全局页码），内部换算成全局序号 */
+  /** 面板点击回调：index 是**引擎本页内偏移**（面板不关心全局页码），直接就是候选序号 */
   selectFromPanel(index: number): void {
-    const page: CandidatePage = this.view();
-    if (index >= 0 && index < page.candidates.length) {
-      this.select(page.firstIndex + index);
+    if (!this.ready) {
+      return;
+    }
+    const ctx: RimeContext = this.context();
+    const count: number = Math.min(ctx.candidates.length, this.candidateLimit);
+    if (index >= 0 && index < count) {
+      this.selectAt(index);
     }
   }
 
@@ -1952,8 +1875,9 @@ class RimeEngineImpl {
   applyLiveSettings(s: RimeSettings): boolean {
     hilog.info(DOMAIN, TAG, 'applyLive dark=%{public}s skin=%{public}s limit=%{public}d ready=%{public}s',
       s.darkMode, s.skin, s.candidateLimit, String(this.ready));
-    // 候选数上限缓存：librime 的 page_size 是部署期编译的（当前 9），
-    // 用户把它调小以后只能在我们这一层过滤，键盘选择也要按这个上限判断。
+    // 候选数缓存：引擎页 = 显示页（menu/page_size 跟随这个数部署），这里存的是
+// 显示条数上限。刚改完设置、重部署还没跟上时，引擎本页可能还是旧值，
+// 所以显示与数字选词都要按这个上限收紧（见 buildView / selectFromDigit）。
     this.candidateLimit = s.candidateLimit;
     if (!this.ready) {
       return false;
@@ -2024,8 +1948,8 @@ class RimeEngineImpl {
     // rime-user/default.custom.yaml（官方补丁文件）之后点一次重新部署就能生效（配置即真相）。
     try {
       const want: RimeSettings = loadSettings(context);
-      // 引擎页恒为 9：这里只把「用户候选数」当显示层设置，不再写进 patch
-      this.writePageSizePatch(String(ENGINE_PAGE_SIZE));
+      // 引擎页大小 = 用户候选数：翻页直接走引擎，两者必须一致
+      this.writePageSizePatch(this.pageSizeWant(want));
       // 模糊音同样属于「部署期配置」：开关变了就要把 patch 同步进沙箱再部署
       syncFuzzyPatches(context);
       hilog.info(DOMAIN, TAG, 'redeploy sync page_size=%{public}d fuzzy=%{public}s',
@@ -2037,14 +1961,12 @@ class RimeEngineImpl {
     hilog.info(DOMAIN, TAG, 'maintenance redeploy done=%{public}s', String(ok));
   }
 
-  /**
-   * 修改每页候选数（menu/page_size）。
-   *
-   * 沿用 rime 的语义：这是部署期编译进配置的值，运行期改不了。这里把新值写进
-   * 沙箱的 default.custom.yaml，只作废「编译后的配置」（build/default.yaml）再部署，
-   * 词典索引不动，所以 1–3 秒即可生效，不需要重跑几分钟的建表。
-   */
-  /** 读编译产物里的 menu/page_size；读不到返回 'unreadable'，没有该字段返回 'none' */
+  /** menu/page_size 想要的值：跟随用户候选数（1–9），引擎页 = 显示页 */
+  private pageSizeWant(s: RimeSettings): string {
+    const v: number = Math.max(1, Math.min(MAX_PAGE_SIZE, Math.round(s.candidateLimit)));
+    return String(v);
+  }
+
   /**
    * 编译产物里的模糊音状态：build/luna_pinyin.schema.yaml 的 speller/algebra 里有没有
    * `fuzz/` 规则。模糊音是**部署期**配置（speller/algebra 补丁），运行期没有对应 option
@@ -2073,22 +1995,37 @@ class RimeEngineImpl {
    * 让调用方紧随其后的 deployIfChanged 在同一次部署里编进去。
    *
    * 覆盖两类：
-   *  - menu/page_size：候选数。设置页写 5、编译产物还是 9 时，引擎只会按 9 出候选。
+   *  - menu/page_size：= 用户候选数。翻页走引擎 page_next/page_prev，引擎页必须等于
+   *    显示页，否则设置 5 而引擎一页 9 条时翻页会整页跳、漏掉 6–9 号候选。
    *  - 模糊音（hmrime/fuzzy）：speller/algebra 补丁，必须部署；不是 setOption 能解决的。
    *
    * 不做「每会话触发」：比对的是编译产物里的实际值，一致就什么都不做；只有真不一致
    * （刚改过设置/补丁被覆盖）才会作废 .deployed 触发一次部署，成功后自然一致，不会抖动。
    */
-  private syncDeployTimeSettings(context: common.Context, userDir: string, s: RimeSettings): boolean {
+  private syncDeployTimeSettings(context: common.Context, userDir: string): PageSizeSync {
     let dirty: boolean = false;
-    // 引擎页大小恒为 ENGINE_PAGE_SIZE：用户改候选数只影响显示层，不再参与部署对账
-    const compiledLimit: string = this.compiledPageSize(userDir);
-    const capLimit: string = String(ENGINE_PAGE_SIZE);
-    if (compiledLimit !== capLimit) {
-      if (this.writePageSizePatch(capLimit)) {
+    let failed: boolean = false;
+    // 读「此刻」的设置，不用调用方手里的快照：改候选数后 applyPageSize 与
+    // reconcilePageSize 可能先后跑，旧快照会把已经保存的新值写回去（真机日志里出现过
+    // 5 → 9 → 5 的连续三次部署）。在这里统一刷新显示条数，面板不会停在旧值上。
+    //
+    // 必须 force 读盘：本进程的 Settings 缓存是启动时的快照，设置页在另一进程写文件，
+    // 不重读就会拿旧值把用户刚存的候选数写回去（真机 2026-12-11：设 5、本函数读到 9，
+    // 反写补丁再部署一次，表现为「改不下去」）。
+    const s: RimeSettings = loadSettings(context, true);
+    this.candidateLimit = s.candidateLimit;
+    const wantLimit: string = this.pageSizeWant(s);
+    const gotLimit: string = this.compiledPageSize(userDir);
+    if (gotLimit !== wantLimit) {
+      if (this.writePageSizePatch(wantLimit)) {
         dirty = true;
-        hilog.info(DOMAIN, TAG, 'page_size sync cap %{public}s (compiled=%{public}s) before deploy',
-          capLimit, compiledLimit);
+        hilog.info(DOMAIN, TAG, 'page_size sync want=%{public}s (compiled=%{public}s) before deploy',
+          wantLimit, gotLimit);
+      } else {
+        // 写失败就是失败：部署一次也只会把旧的 page_size 再编一遍
+        failed = true;
+        hilog.error(DOMAIN, TAG, 'page_size sync FAILED want=%{public}s (compiled=%{public}s)',
+          wantLimit, gotLimit);
       }
     }
     const wantFuzzy: string = String(s.fuzzy === true);
@@ -2100,11 +2037,16 @@ class RimeEngineImpl {
         hilog.info(DOMAIN, TAG, 'fuzzy sync want=%{public}s compiled=%{public}s before deploy',
           wantFuzzy, gotFuzzy);
       } catch (e) {
-        hilog.warn(DOMAIN, TAG, 'fuzzy sync failed: %{public}s', (e as Error).message);
+        failed = true;
+        hilog.error(DOMAIN, TAG, 'fuzzy sync failed: %{public}s', (e as Error).message);
       }
     }
+    if (failed) {
+      // 作废部署戳也不做：编出来的还是旧值，白等 1~3 秒
+      return PageSizeSync.FAILED;
+    }
     if (!dirty) {
-      return false;
+      return PageSizeSync.IN_SYNC;
     }
     // 只作废「编译后的配置」与部署戳：词典索引（13MB）保持复用，部署 1~3s 即可
     try {
@@ -2117,7 +2059,7 @@ class RimeEngineImpl {
     } catch (e) {
       // 同上
     }
-    return true;
+    return PageSizeSync.CHANGED;
   }
 
   /**
@@ -2145,6 +2087,7 @@ class RimeEngineImpl {
     }
   }
 
+  /** 读编译产物里的 menu/page_size；读不到返回 'unreadable'，没有该字段返回 'none' */
   private compiledPageSize(userDir: string): string {
     try {
       const text: string = fs.readTextSync(userDir + '/build/default.yaml');
@@ -2165,7 +2108,7 @@ class RimeEngineImpl {
   private writePageSizePatch(value: string): boolean {
     // 落盘路径也打进日志：真机排查「设置写了但引擎没变」时，先要确认写的是不是
     // 扩展真正在用的那份文件（App 与扩展可能是两个沙箱，见 logDirDiagnostics）。
-    // value 现在恒为 ENGINE_PAGE_SIZE（字符串形式），可写成 `9` 或 `menu/page_size: 9`。
+    // value 是用户的候选数（1–9）：翻页走引擎，所以它就是 menu/page_size。
     const target: string = this.userDefaultCustom();
     const ok: boolean = patchKeysAt(target,
       [{ key: 'menu/page_size', lines: ['  menu/page_size: ' + value] } as PatchBlock]);
@@ -2178,12 +2121,11 @@ class RimeEngineImpl {
   }
 
   /**
-   * 让当前进程的编译产物与设置里的每页候选数保持一致。
+   * 对外暴露的部署对账：让扩展在会话开始/维护结束后都能把编译产物拉回设置值。
    *
    * 这一步必须在**每个进程**启动时做：设置页的公共事件可能只被另一份扩展进程收到，
    * 本进程的 build 就还停在旧值（真机现象：设置成 4，仍然只返回 5 个候选）。
    */
-  /** 对外暴露的部署对账：让扩展在会话开始/维护结束后都能把编译产物拉回设置值 */
   async reconcilePageSize(context: common.Context, userDir: string): Promise<void> {
     // 引擎没初始化时不能部署（deployEngine 会被引擎拒绝，反而把「部署失败」写到面板上）。
     // 扩展在 inputStart 里会在 ensureReady 之前调一次这里，先返回；ensureReady 部署前会
@@ -2191,11 +2133,18 @@ class RimeEngineImpl {
     if (!this.ready) {
       return;
     }
-    const s: RimeSettings = loadSettings(context);
+    const s: RimeSettings = loadSettings(context, true);
     this.candidateLimit = s.candidateLimit;
-    if (!this.syncDeployTimeSettings(context, userDir, s)) {
+    const synced: PageSizeSync = this.syncDeployTimeSettings(context, userDir);
+    if (synced === PageSizeSync.IN_SYNC) {
       hilog.info(DOMAIN, TAG, 'page_size want=%{public}d compiled=%{public}s (in sync)',
-        s.candidateLimit, this.compiledPageSize(userDir));
+        this.candidateLimit, this.compiledPageSize(userDir));
+      return;
+    }
+    if (synced === PageSizeSync.FAILED) {
+      // 补丁没写进去：重部署只会编出旧值。下次会话/下次改设置会再对账。
+      hilog.error(DOMAIN, TAG, 'page_size sync failed want=%{public}d compiled=%{public}s, skip deploy',
+        this.candidateLimit, this.compiledPageSize(userDir));
       return;
     }
     const ok: boolean = await this.deployIfChanged(userDir);
@@ -2218,10 +2167,10 @@ class RimeEngineImpl {
     }
     try {
       const userDir: string = prepareUserData(context);
-      const s: RimeSettings = loadSettings(context);
+      const s: RimeSettings = loadSettings(context, true);
       this.candidateLimit = s.candidateLimit;
-      // 引擎页恒为 9；只有编译产物还是旧值（比如别的版本写的 7）时才补一次部署
-      const wantLimit: string = String(ENGINE_PAGE_SIZE);
+      // 引擎页 = 用户候选数：编译产物不是这个值就补一次部署（1~3s）
+      const wantLimit: string = this.pageSizeWant(s);
       const gotLimit: string = this.compiledPageSize(userDir);
       const wantFuzzy: string = String(s.fuzzy === true);
       const gotFuzzy: string = this.compiledFuzzy(userDir);
@@ -2248,38 +2197,39 @@ class RimeEngineImpl {
   }
 
   /**
-   * 设置页改了「每页候选数」后调用。现在只是**显示层截断**：引擎页恒为
-   * ENGINE_PAGE_SIZE（9），改候选数不需要重新部署（旧实现在这里写 patch + 重部署 1~3s）。
-   * 唯一例外：设备上编译产物还是旧的页大小（老版本写的 7/8），才顺手对齐一次。
+   * 设置页改了「每页候选数」后调用：更新显示条数，并让引擎页大小跟上。
+   *
+   * 引擎页 = 显示页（翻页直接走 page_next/page_prev），所以 menu/page_size 变了必须
+   * 重部署；沿用「只作废编译后的配置」的路子，词典索引复用，1~3s 即可生效。
+   *
+   * 返回「引擎页真的跟上了没有」：写补丁失败/部署失败都回 false，调用方不要报成功。
    */
-  async applyPageSize(context: common.Context, n: number): Promise<void> {
+  async applyPageSize(context: common.Context, n: number): Promise<boolean> {
     this.setCandidateLimit(n);
     if (!this.ready) {
-      return;
+      // 引擎还没初始化：会话开始时 reconcilePageSize/ensureReady 会统一对齐
+      return true;
     }
     try {
       const userDir: string = prepareUserData(context);
-      if (this.compiledPageSize(userDir) === String(ENGINE_PAGE_SIZE)) {
-        return;
+      const synced: PageSizeSync = this.syncDeployTimeSettings(context, userDir);
+      if (synced === PageSizeSync.IN_SYNC) {
+        hilog.info(DOMAIN, TAG, 'page_size want=%{public}d compiled=%{public}s (in sync)',
+          this.candidateLimit, this.compiledPageSize(userDir));
+        return true;
       }
-      if (!this.writePageSizePatch(String(ENGINE_PAGE_SIZE))) {
-        return;
-      }
-      try {
-        fs.unlinkSync(userDir + '/build/default.yaml');
-      } catch (e) {
-        // 不存在就算了
-      }
-      try {
-        fs.unlinkSync(userDir + '/.deployed');
-      } catch (e) {
-        // 同上
+      if (synced === PageSizeSync.FAILED) {
+        hilog.error(DOMAIN, TAG, 'page_size sync failed want=%{public}d compiled=%{public}s',
+          this.candidateLimit, this.compiledPageSize(userDir));
+        return false;
       }
       const ok: boolean = await this.deployIfChanged(userDir);
-      hilog.info(DOMAIN, TAG, 'page_size cap redeploy=%{public}s compiled=%{public}s',
+      hilog.info(DOMAIN, TAG, 'page_size redeploy=%{public}s compiled=%{public}s',
         String(ok), this.compiledPageSize(userDir));
+      return ok && this.compiledPageSize(userDir) === this.pageSizeWant(currentSettings());
     } catch (e) {
-      hilog.warn(DOMAIN, TAG, 'applyPageSize cap sync skipped: %{public}s', (e as Error).message);
+      hilog.warn(DOMAIN, TAG, 'applyPageSize sync skipped: %{public}s', (e as Error).message);
+      return false;
     }
   }
 
@@ -2395,8 +2345,8 @@ class RimeEngineImpl {
       hilog.info(DOMAIN, TAG, 'first candidate after %{public}dms since first key (session->key %{public}dms)',
         this.firstCandidateAt - base, base - this.sessionStart);
     }
-    // 只推「当前窗口」：引擎页固定 9 条，显示层按 candidateLimit 切，翻页由
-    // pageNext/pagePrev 滑动窗口完成，面板不需要知道全局页号。
+    // 只推「当前页」：引擎页 = 显示页，翻页由 pageNext/pagePrev 让引擎自己翻，
+    // 面板看到的就是参数里的这一页，不需要任何窗口/全局序号。
     const page: CandidatePage = this.viewOf(ctx);
     const texts: string[] = page.candidates;
     const comments: string[] = page.comments;

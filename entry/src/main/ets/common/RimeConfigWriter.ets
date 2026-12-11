@@ -28,14 +28,15 @@ const TAG = 'HmRime/ConfigWriter';
 export const DEFAULT_CUSTOM = 'default.custom.yaml';
 
 /**
- * 引擎页大小（部署期固定值）：librime 的 menu/page_size 只决定「引擎一页给几个候选」，
- * 而且改它必须重新部署。用户要的「每页候选数」是显示层的事，所以引擎侧永远按 9 部署
- * （= 官方 luna_pinyin 的默认值，也是 librime 菜单的上限），显示层再按用户的
- * candidateLimit 截断、用缓冲翻页（见 RimeEngine 的候选缓冲）。
- * 固定 9 的好处：用户改候选数不再触发 1~3s 的配置重部署，也不需要和存量部署对账。
+ * 每页候选数上限（1–9）：既是设置项 `hmrime/candidate_limit` 的合法范围上界，
+ * 也是 `menu/page_size` 的上限（官方 luna_pinyin 默认 9，librime 菜单最多 9 条）。
+ *
+ * 为什么不再固定 9：翻页现在直接走引擎的 page_next/page_prev，引擎「页」必须等于
+ * 用户看到的「页」，否则设置 5 时引擎一页 9 条、翻页会整页跳并漏掉 6–9 号候选。
+ * 于是 `menu/page_size` 跟随 candidateLimit 一起部署（改候选数会触发一次重部署）。
  * 这里是叶子模块的常量，Settings/RimeEngine 共用，避免循环依赖。
  */
-export const ENGINE_PAGE_SIZE = 9;
+export const MAX_PAGE_SIZE = 9;
 
 /** 沙箱统一完成标记：放在共享根目录下，存在即不再迁移 */
 const UNIFIED_MARK = '.sandbox-unified';

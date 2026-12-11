@@ -1,20 +1,20 @@
-# Offline regression test for the candidate-window buffer in RimeEngine.ets.
+﻿# Offline regression test for candidate paging in RimeEngine.ets.
 #
-# Why: after the 2026-12-10 change the engine page is fixed at 9 (ENGINE_PAGE_SIZE) and the
-# user's "candidates per page" (1-9, hmrime/candidate_limit) is a display window that slides
-# inside the engine page; pageNext/pagePrev only ask the engine for a new page when the window
-# hits the edge. That sliding/selection arithmetic is easy to break (seen: the window did not
-# move because publish() was skipped), so we slice the real methods out of the .ets source and
-# run them against a fake RimeContext.
+# Why: since the 2026-12-11 B plan there is no display-side window buffer anymore.
+# The engine page IS the visible page (menu/page_size follows the user's
+# hmrime/candidate_limit), so pageNext/pagePrev must ask the engine (page_next/page_prev)
+# and selectFromDigit(n) must select slot n-1 of the CURRENT engine page. These rules are
+# exactly what broke before (window slid while the engine stayed on page 1), so we slice
+# the real methods out of the .ets source and run them against a fake RimeContext.
 #
-# Usage: powershell -ExecutionPolicy Bypass -File scripts\test-candidate-buffer.ps1
+# Usage: powershell -ExecutionPolicy Bypass -File scripts\test-candidate-paging.ps1
 $ErrorActionPreference = 'Stop'
 chcp 65001 | Out-Null
 
 $root = Split-Path -Parent $PSScriptRoot
 $engineSrc = Join-Path $root 'entry\src\main\ets\common\RimeEngine.ets'
 $tmpDir = Join-Path $root 'scripts\.tmp'
-$tmp = Join-Path $tmpDir 'candidate-buffer-test.ts'
+$tmp = Join-Path $tmpDir 'candidate-paging-test.ts'
 New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
 
 $text = (Get-Content $engineSrc -Encoding UTF8) -join "`n"
@@ -23,70 +23,80 @@ $ifaceMatch = [regex]::Match($text, '(?ms)^export interface CandidatePage \{.*?^
 if (-not $ifaceMatch.Success) { throw 'CandidatePage interface not found' }
 $iface = $ifaceMatch.Value
 
-# limit/setCandidateLimit/view/viewOf/resetView/pageNext/pagePrev/selectFromDigit/syncBuffer/buildView
+# limit/setCandidateLimit/view/viewOf/pageNext/pagePrev/selectFromDigit/selectAt/buildView
 $start = $text.IndexOf('  limit(): number')
 $end = $text.IndexOf('  ensureReady(', $start)
-if ($start -lt 0 -or $end -lt 0) { throw 'buffer method markers not found' }
+if ($start -lt 0 -or $end -lt 0) { throw 'paging method markers not found' }
 $slice = $text.Substring($start, $end - $start)
-foreach ($marker in @('pageNext', 'pagePrev', 'selectFromDigit', 'buildView', 'syncBuffer')) {
+foreach ($marker in @('pageNext', 'pagePrev', 'selectFromDigit', 'selectAt', 'buildView')) {
   if ($slice.IndexOf($marker) -lt 0) { throw "slice missing $marker (markers moved?)" }
 }
+# 缓冲层被删掉后不应再出现在这段代码里
+foreach ($gone in @('windowOffset', 'pageTexts', 'firstIndex', 'syncBuffer', 'resetView')) {
+  if ($slice.IndexOf($gone) -ge 0) { throw "stale buffer reference '$gone' came back into the paging slice" }
+}
 
-# select(): maps a global index to the engine page slot (selectFromDigit depends on it)
-$selStart = $text.IndexOf('  select(index: number): boolean {')
-$selEnd = $text.IndexOf('  selectFromPanel(', $selStart)
-if ($selStart -lt 0 -or $selEnd -lt 0) { throw 'select() markers not found' }
-$selectBody = $text.Substring($selStart, $selEnd - $selStart)
+# selectFromPanel 在文件后半段（面板点击回调），单独切出来塞进 Fake，否则它永远没被测到
+$panelStart = $text.IndexOf('  selectFromPanel(index: number): void {')
+if ($panelStart -lt 0) { throw 'selectFromPanel not found' }
+$panelEnd = $text.IndexOf("`n  }", $panelStart)
+if ($panelEnd -lt 0) { throw 'selectFromPanel end not found' }
+$panel = $text.Substring($panelStart, $panelEnd + 4 - $panelStart)
 
 $stub = @'
 import assert from 'node:assert/strict';
 
-// ---- module-level napi stubs (the extracted code calls these bare) ----
-const ENGINE_PAGE_SIZE = 9;
-let PAGES = [];
-let enginePage = 1;
-let selected = -1;
+// ---- napi / hilog stubs (the extracted code calls these bare) ----
+const MAX_PAGE_SIZE = 9;
+const hilog = { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} };
 
-function currentPage() { return PAGES[enginePage - 1]; }
+let enginePages = [];
+let enginePage = 0;
+let selected = -1;
+let processKeys = 0;
+let panelled = -1;
+
+function cur() { return enginePages[enginePage] ?? []; }
 
 const processKey = (code, _mask) => {
+  processKeys++;
   if (code === 0xFF56) {
-    if (enginePage >= PAGES.length) { return false; }
+    if (enginePage >= enginePages.length - 1) { return false; }
     enginePage++;
     return true;
   }
   if (code === 0xFF55) {
-    if (enginePage <= 1) { return false; }
+    if (enginePage <= 0) { return false; }
     enginePage--;
     return true;
   }
   return false;
 };
 
-const selectCandidate = (k) => {
-  if (k < 0 || k >= currentPage().length) { return false; }
+const PAGE = 9;
+
+// 引擎「当前页内序号」选词：native 侧 select_candidate_on_current_page 自己加 page_start。
+// 这里同时记下换算后的全局序号 (panelled)，用来证明第 2 页按 1 选的是全局 10 号而不是 1 号。
+const selectCandidateOnCurrentPage = (k) => {
+  if (k < 0 || k >= cur().length) { return false; }
   selected = k;
+  panelled = enginePage * PAGE + k;
   return true;
 };
 
 class Fake {
   ready = true;
   candidateLimit = 5;
-  pageTexts = [];
-  pageComments = [];
-  pageBase = 0;
-  windowOffset = 0;
-  bufferPreedit = '';
-  bufferPage = 1;
-  fakePreedit = '';
   publishes = 0;
+  preedit = '';
+  lastErrorText = '';
 
   context() {
     return {
-      preedit: this.fakePreedit,
+      preedit: this.preedit,
       page: enginePage,
-      isLastPage: enginePage >= PAGES.length,
-      candidates: currentPage().map((c) => ({ text: c.text, comment: c.comment }))
+      isLastPage: enginePage >= enginePages.length - 1,
+      candidates: cur().map((c) => ({ text: c.text, comment: c.comment }))
     };
   }
   publish() { this.publishes++; }
@@ -95,106 +105,196 @@ class Fake {
 
 $tests = @'
 
-// ---- tests ----
-function ninePage() {
+function pageOf(n, prefix) {
   const out = [];
-  for (let i = 1; i <= 9; i++) { out.push({ text: 'c' + i }); }
-  return out;
-}
-function partialPage(n) {
-  const out = [];
-  for (let i = 0; i < n; i++) { out.push({ text: 'd' + i }); }
+  for (let i = 1; i <= n; i++) { out.push({ text: prefix + i }); }
   return out;
 }
 
-// 1) window inside a full page: 5 of 9, no prev, has more
-PAGES = [ninePage()];
-enginePage = 1;
-const f = new Fake();
+function load(pages, limit) {
+  enginePages = pages;
+  enginePage = 0;
+  selected = -1;
+  processKeys = 0;
+  const f = new Fake();
+  // paging/selection only happen inside a composition in real usage
+  f.preedit = 'ni';
+  if (limit !== undefined) { f.setCandidateLimit(limit); }
+  return f;
+}
+
+// 1) engine page size = limit (5): no prev, page 2 exists so hasMore, page stays 0
+const f = load([pageOf(5, 'c'), pageOf(4, 'd')]);
 const v1 = f.view();
 assert.deepEqual(v1.candidates, ['c1', 'c2', 'c3', 'c4', 'c5']);
-assert.equal(v1.firstIndex, 0);
-assert.equal(v1.page, 1);
+assert.equal(v1.page, 0);
 assert.equal(v1.hasPrev, false);
 assert.equal(v1.hasMore, true);
-assert.equal(v1.knownTotal, -1);
+assert.equal(v1.firstIndex, undefined, 'firstIndex must be gone from CandidatePage');
+assert.equal(v1.knownTotal, undefined, 'knownTotal must be gone from CandidatePage');
 
-// 2) pageNext slides the window inside the page and publishes
-const p1 = f.pageNext();
-assert.deepEqual(p1.candidates, ['c6', 'c7', 'c8', 'c9']);
-assert.equal(p1.firstIndex, 5);
-assert.equal(p1.hasMore, false);
-assert.equal(p1.knownTotal, 9);
-assert.equal(p1.hasPrev, true);
-assert.ok(f.publishes >= 1, 'sliding window must publish (panel would otherwise stay on the old window)');
+// 2) pageNext asks the engine for the next page (0 -> 1), never slides a local window
+const p2 = f.pageNext();
+assert.equal(enginePage, 1, 'pageNext must move the engine page');
+assert.equal(p2.page, 1);
+assert.deepEqual(p2.candidates, ['d1', 'd2', 'd3', 'd4']);
+assert.equal(p2.hasMore, false);
+assert.equal(p2.hasPrev, true);
+assert.equal(f.publishes, 1, 'pageNext must publish the new page once');
+assert.equal(processKeys, 1);
 
-// 3) at the end of the last page pageNext returns null (caller swallows the key)
+// 3) at the end of the last page pageNext returns null without touching the engine
 assert.equal(f.pageNext(), null);
+assert.equal(enginePage, 1);
+assert.equal(processKeys, 1, 'no page_down when already on the last page');
 
-// 4) pagePrev slides back and publishes
-const p2 = f.pagePrev();
-assert.deepEqual(p2.candidates, ['c1', 'c2', 'c3', 'c4', 'c5']);
-assert.equal(p2.firstIndex, 0);
-assert.equal(p2.hasPrev, false);
+// 4) pagePrev moves the engine back
+const p1 = f.pagePrev();
+assert.equal(enginePage, 0);
+assert.deepEqual(p1.candidates, ['c1', 'c2', 'c3', 'c4', 'c5']);
+assert.equal(p1.hasPrev, false);
+assert.equal(f.publishes, 2);
 
-// 5) digit selection is window-relative, mapped to a global index
+// 5) pagePrev on the first page is a no-op and returns null
+assert.equal(f.pagePrev(), null);
+assert.equal(enginePage, 0);
+
+// 6) digit selection is engine-page-relative and bounded by the limit
 selected = -1;
 assert.equal(f.selectFromDigit(2), true);
-assert.equal(selected, 1, 'window digit 2 on page 1 selects candidate #2');
+assert.equal(selected, 1, 'digit 2 on the visible page selects slot 1');
 selected = -1;
-assert.equal(f.selectFromDigit(9), false, 'digit outside the window is rejected');
+assert.equal(f.selectFromDigit(9), false, 'digit outside the limit is rejected');
+assert.equal(selected, -1);
+assert.equal(f.selectFromDigit(0), false);
+
+// 7) on engine page 2, digit 1 selects that page's first slot (no global offset math)
+enginePage = 1;
+selected = -1;
+assert.equal(f.selectFromDigit(1), true);
+assert.equal(selected, 0, 'digit 1 on page 2 selects the first candidate of page 2');
+selected = -1;
+assert.equal(f.selectFromDigit(5), false, 'page 2 only has 4 candidates');
+
+// 8) digit is rejected when there is no composition (preedit empty)
+const g = load([pageOf(5, 'c')]);
+g.preedit = '';
+selected = -1;
+assert.equal(g.selectFromDigit(1), false);
 assert.equal(selected, -1);
 
-// 6) multiple engine pages: page 2 with a partial last page
-PAGES = [ninePage(), partialPage(4)];
-enginePage = 1;
-const g = new Fake();
-g.view();
-const g2 = g.pageNext();
-assert.deepEqual(g2.candidates, ['c6', 'c7', 'c8', 'c9']);
-const g3 = g.pageNext();
-assert.deepEqual(g3.candidates, ['d0', 'd1', 'd2', 'd3']);
-assert.equal(g3.firstIndex, 9, 'engine page 2 starts at global index 9');
-assert.equal(g3.page, 2);
-assert.equal(g3.hasMore, false);
-assert.equal(g3.knownTotal, 13);
-selected = -1;
-assert.equal(g.selectFromDigit(3), true);
-assert.equal(selected, 2, 'page 2 digit 3 selects the third of that page');
+// 9) pageNext is a no-op when not composing: the key must go back to the host
+const h = load([pageOf(5, 'c')]);
+h.preedit = '';
+assert.equal(h.pageNext(), null);
+assert.equal(processKeys, 0, 'no page_down without a composition');
+assert.equal(h.publishes, 0);
 
-// 7) pagePrev from page 2 goes back to engine page 1 and recounts base
-const g4 = g.pagePrev();
-assert.deepEqual(g4.candidates, ['c1', 'c2', 'c3', 'c4', 'c5']);
-assert.equal(g4.firstIndex, 0);
-assert.equal(g4.page, 1);
-
-// 8) limit can be the full engine page (9) -> one window, no more
-PAGES = [ninePage()];
-enginePage = 1;
-const h = new Fake();
-h.setCandidateLimit(9);
-const v9 = h.view();
+// 10) limit 9 = the whole engine page, single page, nothing to page
+const k = load([pageOf(9, 'c')], 9);
+const v9 = k.view();
 assert.equal(v9.candidates.length, 9);
 assert.equal(v9.hasMore, false);
-assert.equal(h.pageNext(), null);
+assert.deepEqual(v9.comments, new Array(9).fill(''));
 
-// 9) a new preedit resets the window to the first page
-PAGES = [ninePage(), partialPage(4)];
+// 11) limit is clamped to 1..MAX_PAGE_SIZE
+const m = load([pageOf(5, 'c')], 99);
+assert.equal(m.limit(), 9, 'candidate limit clamps to MAX_PAGE_SIZE');
+m.setCandidateLimit(0);
+assert.equal(m.limit(), 1, 'candidate limit clamps to 1');
+
+// 12) changing the limit republishes so the panel never shows stale candidates
+const q = load([pageOf(3, 'c')]);
+q.setCandidateLimit(3);
+assert.equal(q.publishes, 1);
+assert.equal(q.limit(), 3);
+
+// 13) last page with fewer candidates: every page shows exactly its own candidates
+const n = load([pageOf(5, 'c'), pageOf(4, 'd')]);
+assert.equal(n.view().candidates.length, 5);
+const n2 = n.pageNext();
+assert.equal(n2.page, 1);
+assert.deepEqual(n2.candidates, ['d1', 'd2', 'd3', 'd4']);
+assert.equal(n2.hasMore, false);
+selected = -1;
+assert.equal(n.selectFromDigit(4), true);
+assert.equal(selected, 3, 'digit 4 on the last page selects the 4th of that page');
+assert.equal(n.pageNext(), null);
+const n1 = n.pagePrev();
+assert.equal(n1.page, 0);
+assert.deepEqual(n1.candidates, ['c1', 'c2', 'c3', 'c4', 'c5']);
+
+// 14) transient mismatch right after a limit change (engine still compiled at 9):
+//     the view truncates to the visible limit, paging waits for the redeploy (~1-3s)
+const t = load([pageOf(9, 'c')]);
+assert.equal(t.view().candidates.length, 5);
+assert.equal(t.view().hasMore, false, 'stale engine page reports no more pages');
+assert.equal(t.pageNext(), null);
+
+// 14b) same mismatch but the stale engine page really has a next page: pageNext must NOT
+//      jump a whole 9-slot engine page (that would skip candidates 6-9 of the visible page)
+const stale = load([pageOf(9, 'c'), pageOf(9, 'd')], 5);
+assert.equal(stale.view().candidates.length, 5);
+assert.equal(stale.view().hasMore, false, 'no paging while engine page (9) > limit (5)');
+assert.equal(stale.view().hasPrev, false, 'hasPrev agrees with pagePrev during the deploy window');
+assert.equal(stale.pageNext(), null);
+assert.equal(enginePage, 0, 'no engine page flip during the deploy window');
+assert.equal(processKeys, 0);
+assert.equal(stale.pagePrev(), null, 'pagePrev waits for the deploy too');
+assert.equal(stale.selectFromDigit(6), false, 'digit 6 is invisible while limit is 5');
+assert.equal(stale.selectFromDigit(5), true, 'digit 5 still works on the visible page');
+assert.equal(selected, 4);
+
+// 14c) once the redeploy lands (engine page = limit) paging is live again
+const synced = load([pageOf(5, 'c'), pageOf(5, 'd')], 5);
+assert.equal(synced.view().hasMore, true);
+assert.equal(synced.pageNext().page, 1);
+
+// 14d) stale engine already sitting on page 1: hasPrev must be false, matching pagePrev (null)
+const stalePrev = load([pageOf(9, 'c'), pageOf(9, 'd'), pageOf(9, 'e')], 5);
 enginePage = 1;
-const j = new Fake();
-j.fakePreedit = 'ni';
-j.view();
-j.pageNext();
-const j2 = j.view();
-assert.equal(j2.firstIndex, 5);
-j.fakePreedit = 'nihao';
-const j3 = j.view();
-assert.equal(j3.firstIndex, 0, 'new preedit starts from the first window');
+assert.equal(stalePrev.view().page, 1);
+assert.equal(stalePrev.view().hasPrev, false, 'hasPrev false while engine page (9) > limit (5)');
+assert.equal(stalePrev.pagePrev(), null, 'pagePrev waits for the deploy from page 1 too');
+assert.equal(enginePage, 1, 'no engine page flip backwards during the deploy window');
+enginePage = 0;
 
-console.log('ALL CANDIDATE-BUFFER TESTS PASSED');
+// 16) panel clicks use the same engine-page-relative slot as the digit keys
+const p = load([pageOf(5, 'c'), pageOf(5, 'd')]);
+selected = -1;
+p.selectFromPanel(2);
+assert.equal(selected, 2, 'panel click 2 selects the third candidate of the page');
+selected = -1;
+p.selectFromPanel(5);
+assert.equal(selected, -1, 'panel click past the limit is ignored');
+p.selectFromPanel(-1);
+assert.equal(selected, -1);
+
+// 15) empty engine page (fresh session): nothing to show, nothing to page
+const e = load([[]]);
+const ve = e.view();
+assert.deepEqual(ve.candidates, []);
+assert.equal(ve.hasMore, false);
+assert.equal(ve.hasPrev, false);
+assert.equal(e.pageNext(), null);
+
+// 17) page-local index must be lifted to the engine's global slot by the native layer:
+//     page 2 digit 1 => global 9 (0-based), i.e. the 10th candidate overall — the bug was
+//     that select_candidate(0) on page 2 selected global 0 (page 1 slot 1, i.e. 你/逆).
+const pageTwo = load([pageOf(5, 'c'), pageOf(5, 'd')]);
+enginePage = 1;
+panelled = -1;
+assert.equal(pageTwo.selectFromDigit(1), true);
+assert.equal(panelled, 9, 'page 2 digit 1 must map to global slot 9, not 0');
+panelled = -1;
+assert.equal(pageTwo.selectFromDigit(2), true);
+assert.equal(panelled, 10, 'page 2 digit 2 must map to global slot 10');
+enginePage = 0;
+
+console.log('ALL CANDIDATE-PAGING TESTS PASSED');
 '@
 
-$content = $iface + "`n" + $stub + "`n" + $slice + "`n" + $selectBody + "`n" + "}`n" + $tests
+$content = $iface + "`n" + $stub + $panel + "`n" + $slice + "`n" + "}`n" + $tests
 Set-Content -Path $tmp -Value $content -Encoding UTF8
 try {
   & node '--experimental-strip-types' '--no-warnings' $tmp

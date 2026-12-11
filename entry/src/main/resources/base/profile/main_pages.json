@@ -2,6 +2,7 @@
   "src": [
     "pages/Settings",
     "inputmethod/pages/Panel",
-    "inputmethod/pages/StatusBar"
+    "inputmethod/pages/StatusBar",
+    "inputmethod/pages/Keyboard"
   ]
 }

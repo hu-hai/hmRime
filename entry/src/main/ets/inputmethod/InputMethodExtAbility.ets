@@ -47,6 +47,8 @@ const PANEL_HEIGHT = 72;
 const STATUS_BAR_PANEL_ENABLED = true;
 
 /** @ohos.multimodalInput.keyCode 常用值 */
+const KEYCODE_0 = 2000;
+const KEYCODE_9 = 2009;
 const KEYCODE_A = 2017;
 const KEYCODE_Z = 2042;
 const KEYCODE_COMMA = 2043;
@@ -178,19 +180,27 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       const applied: boolean = RimeEngine.applyLiveSettings(next);
       // 扩展与设置窗口的 filesDir 其实是两个沙箱，这里把收到的值存进扩展自己那份，
       // 冷启动时才能恢复用户的设置
-      persistSettings(this.context, next);
+      if (!persistSettings(this.context, next)) {
+        hilog.error(DOMAIN, TAG, 'settings persist failed (restore may fall back to old values)');
+      }
       // 学习开关：applyLiveSettings 里没有 user_dict，这里补上，改完当次就生效。
       if (applied) {
         this.applyLearnOption(next.learn);
       }
       this.appliedSettingsVersion = settingsVersion();
       hilog.info(DOMAIN, TAG, 'engine live apply=%{public}s', String(applied));
-      // 每页候选数是 librime 部署期编译进配置的（menu/page_size），运行期改不了；
-      // 沿用 rime 的语义：改了候选数就落配置并重新部署一次，让引擎自己按新值返回候选。
+      // 每页候选数同时决定引擎页大小（menu/page_size）：翻页直接走引擎，两者必须一致，
+      // 所以改了候选数就落配置并重新部署一次（只作废编译产物，1~3s）。
       if (next.candidateLimit !== prevLimit) {
         RimeEngine.applyPageSize(this.context, next.candidateLimit)
-          .then(() => {
-            hilog.info(DOMAIN, TAG, 'page_size %{public}d deployed', next.candidateLimit);
+          .then((done: boolean) => {
+            if (done) {
+              hilog.info(DOMAIN, TAG, 'page_size %{public}d deployed', next.candidateLimit);
+            } else {
+              // 写补丁或部署失败：引擎页还是旧值，面板会截断显示、翻页等重部署
+              hilog.error(DOMAIN, TAG, 'page_size %{public}d NOT applied (retry on next session)',
+                next.candidateLimit);
+            }
           })
           .catch((err: Error) => {
             hilog.error(DOMAIN, TAG, 'page_size deploy failed: %{public}s', err.message);
@@ -232,8 +242,6 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
         // 引擎里会残留上一段 preedit，面板就会"自己又冒出来"。
         // 这里主动清会话，保证新焦点是干净状态。
         RimeEngine.clear();
-        // 新焦点=新组合：上一个输入框的候选窗口缓冲不能带过来
-        RimeEngine.resetView();
         this.reloadIfRebuilt();
         this.refreshEditorPrivacy(textClient);
         this.refreshEditorAscii(textClient);
@@ -277,7 +285,6 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     ime.on('inputStop', () => {
       hilog.info(DOMAIN, TAG, 'inputStop');
       RimeEngine.clear();
-      RimeEngine.resetView();
       RimeEngine.clearPanelStorage();
       this.preeditLen = 0;
       this.clearLastCommit();
@@ -638,10 +645,22 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       hilog.debug(DOMAIN, TAG, 'delete without composition, pass through');
       return false;
     }
-    // 翻页：走引擎的候选窗口缓冲，不再把 Prior/Next 直接塞给 processKey。
-    // 引擎一页固定 9 条、显示层按「每页候选数」切窗口，直接翻引擎页会整页跳，
-    // 把窗口里的第二屏漏掉。pageNext/pagePrev 返回 null = 没有更多，
-    // 这时**吞掉按键**（返回 true）：否则 PageUp/PageDown 会跑去滚宿主页面。
+    // `=` / `-`（组合态且有候选）：也走引擎翻页，和 PageUp/PageDown 同一条路。
+    // rime 的 key_binder 原本把 equal/minus 绑成 Page_Down/Page_Up（rawfile/rime/default.yaml），
+    // 那条路绕开 pageNext/pagePrev 的「部署期等待 + publish」：面板页号滞后、错配期整页跳。
+    // 现在 rime 侧绑定已删，翻页只在这里发生一次。
+    if ((sym === 0x3D || sym === 0x2D) && RimeEngine.context().candidates.length > 0) {
+      const eqPage: CandidatePage | null = sym === 0x3D ? RimeEngine.pageNext() : RimeEngine.pagePrev();
+      hilog.info(DOMAIN, TAG, 'page %{public}s moved=%{public}s (key %{public}s)',
+        sym === 0x3D ? 'next' : 'prev', String(eqPage !== null), sym === 0x3D ? '=' : '-');
+      this.recentResult.set(sym, true);
+      this.syncEditor(true);
+      this.updatePanelVisibility();
+      return true;
+    }
+    // 翻页：直接走引擎的 page_next/page_prev（引擎页 = 显示页）。
+    // pageNext/pagePrev 返回 null = 没有更多（或不在组合态），这时**吞掉按键**（返回 true）：
+    // 否则 PageUp/PageDown 会跑去滚宿主页面。
     if (sym === XK_NEXT || sym === XK_PRIOR) {
       const preedit: string = RimeEngine.context().preedit;
       if (preedit.length === 0) {
@@ -653,15 +672,12 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       hilog.info(DOMAIN, TAG, 'page %{public}s moved=%{public}s',
         sym === XK_NEXT ? 'next' : 'prev', String(page !== null));
       this.recentResult.set(sym, true);
-      // 窗口内滑动这条路径 RimeEngine.pageNext/pagePrev 不 publish（只有引擎翻页才推），
-      // 这里补一次，否则面板还停在旧窗口上，按 PageDown 看着像没反应。
-      RimeEngine.publish();
+      // pageNext/pagePrev 成功时已经 publish 过，这里只同步编辑器与面板可见性。
       this.syncEditor(true);
       this.updatePanelVisibility();
       return true;
     }
-    // 数字键选词：用引擎的窗口换算（firstIndex + n - 1），不自己算 ——
-    // 翻到第 3 屏后按 1 必须是屏幕第 1 个，不能是候选 1。
+    // 数字键选词：n 就是**引擎本页**第 n 个（面板上第 n 个），不做全局序号换算。
     // 越界（设置 5 条却按 7）返回 false，这里吞掉：既不选中看不见的候选，
     // 也不把数字打进输入框。
     if (sym >= 0x31 && sym <= 0x39 && RimeEngine.context().candidates.length > 0) {
@@ -670,8 +686,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       hilog.info(DOMAIN, TAG, 'digit %{public}d picked=%{public}s', digit, String(picked));
       this.recentResult.set(sym, true);
       this.clearLastCommit();
-      // select() 内部已在选完后 resetView；越界（picked=false）时**不能**reset，
-      // 否则「按 7 无效」会把窗口弹回第一屏。
+      // 越界（picked=false）时**不能**清组合，否则「按 7 无效」会把手心输入的候选清掉。
       this.syncEditor(picked);
       this.updatePanelVisibility();
       return true;
@@ -688,11 +703,9 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   }
 
   /**
-   * 候选数上限（M4 缺陷修复）。
+   * 读输入框的隐私属性（密码框在 privateMode 下不进历史、不学习）。
    *
-   * librime 每页候选数由部署期编译的 `menu/page_size` 决定（当前 9），设置里改成
-   * 5 只能截断显示；键盘的数字键、上下方向键仍能选到第 6–9 个。这里在送引擎前
-   * 拦掉越界的选择，让「显示几个就只能选几个」成立。
+   * 与候选数无关：候选数/翻页的说明见 `onSettingsChanged`（applyPageSize 那一段）。
    */
   private refreshEditorPrivacy(client: inputMethodEngine.InputClient): void {
     client.getEditorAttribute()
@@ -706,7 +719,6 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
         this.privateMode = sensitive;
         if (sensitive) {
           RimeEngine.clear();
-          RimeEngine.resetView();
           this.hidePanel();
         }
       })
@@ -832,6 +844,17 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     if (code === KEYCODE_SPACE) {
       return 0x20;
     }
+    // 数字与字母：真机键盘通常带 unicodeChar（toKeysym 第一优先级就会用上），
+    // 但注入器、部分把按键按物理键位转发的客户端只给 keyCode、unicodeChar 恒 0。
+    // 这两段让它们也能拼音输入/数字选字——否则这类客户端在输入法里等于「打字没反应」。
+    // 字母按小写算（与 comboKeysym 的口径一致，key_binder 也写小写）；
+    // 大写由上屏路径的 Shift 语义处理，不在这里猜。
+    if (code >= KEYCODE_0 && code <= KEYCODE_9) {
+      return 0x30 + (code - KEYCODE_0);
+    }
+    if (code >= KEYCODE_A && code <= KEYCODE_Z) {
+      return 0x61 + (code - KEYCODE_A);
+    }
     if (code === KEYCODE_DEL) {
       return XK_BACKSPACE;
     }
@@ -955,9 +978,6 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     }
     // 记下「刚上屏的这一段」：组合态为空时按一次退格可以整段撤回
     this.rememberCommit(text);
-    // 上屏即组合结束：候选窗口状态（窗口偏移/引擎页）作废，否则下一段组合
-    // 会从上一次的「窗口第 2 屏」开始，出现「刚打完字第一页只有第 6 个候选」
-    RimeEngine.resetView();
     this.enqueueEditorOp(async () => {
       await this.deletePreeditAsync(client);
       // 先用同步接口；Web 类编辑框（浏览器地址栏）上同步接口会“返回成功但不写入”，
@@ -1576,7 +1596,10 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       }
       hilog.info(DOMAIN, TAG, 'reapply after maintenance limit=%{public}d ok=%{public}s',
         s.candidateLimit, String(ok));
-      RimeEngine.applyPageSize(this.context, s.candidateLimit).then(() => {
+      RimeEngine.applyPageSize(this.context, s.candidateLimit).then((done: boolean) => {
+        if (!done) {
+          hilog.warn(DOMAIN, TAG, 'page_size %{public}d not applied after maintenance', s.candidateLimit);
+        }
         RimeEngine.publish();
         // 部署/重置完成不等于「用户正在输入」：这里如果直接 showPanel，
         // 就会弹出一个只有占位文字（鸿蒙 Rime · 就绪）的空面板。

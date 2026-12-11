@@ -43,8 +43,10 @@ export const processKey: (keycode: number, mask: number) => boolean;
 export const getContext: () => string;
 /** 取已上屏文本，无则为空串 */
 export const getCommit: () => string;
-/** 选择候选词 */
+/** 选择候选词（index 是全局序号，跨页；面板请用 selectCandidateOnCurrentPage） */
 export const selectCandidate: (index: number) => boolean;
+/** 选择当前页内第 index 个候选（0-based；数字键/点选用这个，避免跨页偏移） */
+export const selectCandidateOnCurrentPage: (index: number) => boolean;
 /** 清空当前组合 */
 export const clearComposition: () => boolean;
 /** 最近一次错误描述 */

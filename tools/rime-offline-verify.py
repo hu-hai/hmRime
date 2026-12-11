@@ -20,8 +20,8 @@
 
 注意：
   - 查询时会话必须能自己完成一次部署；所以 query 之前要么先跑 deploy，要么用 all。
-  - page_size 必须与引擎默认一致（当前 RimeEngine.candidateLimit = 9），
-    否则 table.bin 的 page_size 字段对不上，设备会判定索引失效并重建。
+  - page_size 必须与设置写入的 menu/page_size 一致（跟随候选数 1–9、默认 5，上限
+    MAX_PAGE_SIZE=9），否则 table.bin 的 page_size 字段对不上，设备会判定索引失效并重建。
 """
 import argparse
 import ctypes
@@ -217,7 +217,7 @@ def prepare_workspace(work, shared_src, page_size):
     user = os.path.join(src, 'user.yaml')
     with open(user, 'w', encoding='utf-8', newline='\n') as f:
         f.write('var:\n  last_build_time: 0\n')
-    # 部署时 page_size 由 default.custom.yaml 决定，必须与引擎默认 9 一致。
+    # 部署时 page_size 由设置注入 default.custom.yaml（跟随候选数 1–9、默认 5，上限 MAX_PAGE_SIZE=9），不是引擎常量。
     # schema_list 不自己写死：直接继承随包的 default.custom.yaml（真实首装时用户目录
     # 没有这个文件，生效的就是随包那份；引擎 ensureUserSchemaList 也只是把它追加进用户补丁），
     # 这样「默认方案」的验证结果才和设备一致。

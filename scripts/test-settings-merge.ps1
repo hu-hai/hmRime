@@ -130,15 +130,31 @@ store.delete(PATH);
 cache = parse('');
 writeSettings(ctx, { ...DEFAULT_SETTINGS } as RimeSettings, false);
 t = get(PATH);
-assert.ok(t.includes('menu/page_size: 9'), 'fresh file gets defaults');
+assert.ok(t.includes('menu/page_size: 5'), 'fresh file gets defaults (page_size mirrors candidate_limit)');
 assert.ok(t.includes('style/color_scheme: light'));
 assert.ok(t.includes('hmrime/deploy_seq: 0'));
 
 // ---------------------------------------------------------------- range guard
 put(PATH, 'patch:\n  menu/page_size: 42\n  hmrime/simplified: false\n');
 cache = parse(get(PATH));
-assert.equal(cache.candidateLimit, 9, 'page_size out of 3..9 falls back to default');
+assert.equal(cache.candidateLimit, 9, 'page_size out of 1..9 is clamped to MAX_PAGE_SIZE');
 assert.equal(cache.simplified, false);
+
+// ---------------------------------------------------------------- two page_size keys that disagree
+// Real disk state can hold `menu/page_size: 7` next to `hmrime/candidate_limit: 5`. Reading is
+// last-line-wins, so which one is effective depends on line order; a save must normalize both.
+put(PATH, `patch:
+  menu/page_size: 7
+  style/color_scheme: light
+  hmrime/candidate_limit: 5
+`);
+cache = parse(get(PATH));
+assert.equal(cache.candidateLimit, 5, 'flat: the later key wins on read');
+writeSettings(ctx, { ...cache } as RimeSettings, false);
+t = get(PATH);
+assert.ok(t.includes('menu/page_size: 5'), 'conflicting menu/page_size is rewritten');
+assert.ok(t.includes('hmrime/candidate_limit: 5'), 'conflicting hmrime/candidate_limit stays 5');
+assert.ok(!t.includes('page_size: 7'), 'the stale 7 is gone');
 
 console.log('ALL SETTINGS-MERGE TESTS PASSED');
 '@

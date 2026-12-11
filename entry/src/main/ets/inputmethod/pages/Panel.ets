@@ -277,10 +277,9 @@ struct CandidatePanel {
   /**
    * 候选列表按「设置里的候选数」截断后再显示。
    *
-   * 每页候选数由 librime 的 menu/page_size 决定，但改设置后要重新部署才生效，
-   * 在那之前引擎仍会返回 9 条；不截断就会出现「设置写了 5 条、面板还是 9 条」。
-   * 数字键由扩展侧同步拦截越界选择（InputMethodExtAbility.processSymbol），
-   * 两边用同一个 candLimit，保证「显示几个就只能选几个」。
+   * 引擎页大小（menu/page_size）跟随候选数部署，正常情况下引擎就只返回这么多条；
+   * 截断只是重部署那 1~3 秒内的兜底（此时引擎仍是旧页大小），也保证
+   * 「显示几个就只能选几个」与扩展侧 selectFromDigit 的边界一致。
    */
   private visibleCandidates(): string[] {
     const all: string[] = this.candidates();
