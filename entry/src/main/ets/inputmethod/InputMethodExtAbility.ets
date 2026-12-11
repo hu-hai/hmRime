@@ -29,7 +29,7 @@ import type { KeyDef } from '../common/KeyboardLayout';
 import { getOption, setOption } from 'libhmrime.so';
 import { loadSettings, persistSettings, subscribeSettings, settingsVersion, RimeSettings, requestSettings, publishSnapshot, subscribeSettingsRequest } from '../common/Settings';
 import {
-  RimeEngine, CandidatePage, initPanelState, panelStorage, KEY_STATUS,
+  RimeEngine, CandidatePage, initPanelState, panelStorage, KEY_STATUS, KEY_ERROR,
   XK_BACKSPACE, XK_RETURN, XK_ESCAPE, XK_LEFT, XK_UP, XK_RIGHT, XK_DOWN, XK_PRIOR, XK_NEXT
 } from '../common/RimeEngine';
 
@@ -47,6 +47,12 @@ const KEYBOARD_STRIP_VP = 44;
  * 做不到「脱离输入常驻」，因此先搁置。详见 docs/任务拆解.md 的遗留项。
  */
 const STATUS_BAR_PANEL_ENABLED = true;
+
+/**
+ * 首装/升级后第一次输入要先部署 40~60s。部署是同步阻塞 NAPI，期间 JS 线程停住，
+ * 面板页也刷新不了，所以部署前先亮一块静态文案，让用户知道在准备词库而不是坏了。
+ */
+const DEPLOY_WAIT_TEXT = '正在准备词库…（首次约需 1 分钟，只此一次）';
 
 /** @ohos.multimodalInput.keyCode 常用值 */
 const KEYCODE_0 = 2000;
@@ -117,6 +123,12 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   /** 空面板看门狗：面板可见但引擎上下文为空时强制收起 */
   private panelWatchdog: number = -1;
   private panelVisible: boolean = false;
+  /**
+   * 首装/升级时主动 show 的「正在准备词库」静态面板还在屏幕上。
+   * 它和普通候选面板一样没有组合串/候选，但部署期间不能被空上下文收网（看门狗、
+   * applyPanelHeight 的空收、forceHidePanel 的 clearPanelStorage）误收。
+   */
+  private deployStatusPanel: boolean = false;
   /** 上次观察到的 subtype id：只在它“变化”时切方案，冷启动仍以设置文件里的方案为准 */
   private lastSubtypeId: string = '';
   /** 光标位置（px，来自 cursorContextChange） */
@@ -252,39 +264,10 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
         this.refreshEditorAscii(textClient);
         hilog.info(DOMAIN, TAG, 'inputStart private=%{public}s asciiField=%{public}s',
           String(this.privateMode), String(this.asciiField));
-        // 设置必须在建会话前读：候选数/注释/皮肤都在 init 时被用掉，
-        // 先 init 后读会先按默认值（9 条）渲染一帧。
-        loadSettings(this.context);
-        RimeEngine.reconcilePageSize(this.context, prepareUserData(this.context));
-        if (STATUS_BAR_PANEL_ENABLED) {
-          // 状态栏面板只能在会话内显示（脱离会话 show() 报 12800003），所以在 inputStart 创建
-          this.createStatusBarOnce();
-        }
-        RimeEngine.setCommitSink((text: string) => {
-          this.insertAndClear(text);
-        });
-        RimeEngine.ensureReady(this.context)
-          .then((ok: boolean) => {
-            hilog.info(DOMAIN, TAG, 'engine ready=%{public}s', String(ok));
-            if (!ok) {
-              hilog.error(DOMAIN, TAG, 'engine unavailable: %{public}s', RimeEngine.errorMessage());
-            }
-            this.lastDeployedStamp = this.deployedStamp();
-            RimeEngine.publish();
-            this.syncSubtypeSchema();
-          })
-          .catch((err: Error) => {
-            hilog.error(DOMAIN, TAG, 'ensureReady failed: %{public}s', err.message);
-          });
-        this.startSettingsPolling();
-        this.startUserDictPolling();
-        // 与 rime 一致：候选窗只在「有组合、有候选」时出现。
-        // 获得焦点就弹窗会一直挂在编辑区上方挡住内容，所以这里先确保它是收起的，
-        // 等第一次按键产生 preedit/候选时由 updatePanelVisibility() 拉起。
-        // 用 force 版本：切窗时 panelVisible 标志可能是失真的（上一会话未收到 inputStop）。
-        this.forceHidePanel();
-        // 切窗/重新聚焦时，上一会话留下的「部署完成」「部署中」会挂在空候选框里，先清空。
-        panelStorage.setOrCreate(KEY_STATUS, '');
+        // 首装/升级时引擎未就绪：先在部署前把「正在准备词库」面板亮出来，再起引擎。
+        // 顺序不能反——ensureReady 里的部署是同步阻塞 NAPI（真机 40~60s），一旦开始，
+        // 这一帧之后的 await/setTimeout 全跑不到，面板再想 show 也没机会。
+        this.startSession();
       });
 
     ime.on('inputStop', () => {
@@ -292,6 +275,8 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       RimeEngine.clear();
       RimeEngine.clearPanelStorage();
       this.preeditLen = 0;
+      // 会话结束时首装提示随面板一起作废，避免下次 inputStart 把 flag 带进来
+      this.deployStatusPanel = false;
       this.clearLastCommit();
       // 切走时可能还按着 Shift（keyUp 收不到）：复位，否则回来以后字母全变大写直上屏
       this.shiftDownAt = 0;
@@ -1452,6 +1437,148 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     }
   }
 
+  /**
+   * inputStart 的续段：首装/升级时先把「正在准备词库」面板亮出来，再起引擎。
+   *
+   * 拆成 async 是因为面板 show 本身是异步的，而 ensureReady 里的部署是同步阻塞
+   * NAPI（真机 40~60s 才返回）：必须等面板真正显示、页面渲染过一帧后再调
+   * ensureReady，否则用户在整个部署期间只能看到一块空白。
+   */
+  private async startSession(): Promise<void> {
+    const bootPending: boolean = !RimeEngine.isReady() && !this.privateMode && !this.asciiField
+      && !this.keyboardVisible && !this.keyboardSwitching;
+    if (!bootPending) {
+      this.startEngineInit();
+      return;
+    }
+    await this.showDeployStatusPanel();
+    if (this.client === undefined) {
+      // 等面板的这一下里会话已经结束（inputStop）：不要再起引擎、也不要再动面板
+      this.deployStatusPanel = false;
+      return;
+    }
+    // 面板 show 完不等于页面已经画过：再让出一帧，否则部署的同步阻塞会把首帧渲染一起吃掉。
+    // 这里用 setTimeout 而不是 await Promise：部署一旦开始就永远等不到后者的回调。
+    setTimeout(() => {
+      this.startEngineInit();
+    }, 200);
+  }
+
+  /** 真正起引擎：必须在首装提示显示完（或本就不需要提示）之后调用 */
+  private startEngineInit(): void {
+    if (this.client === undefined) {
+      this.deployStatusPanel = false;
+      return;
+    }
+    // 设置必须在建会话前读：候选数/注释/皮肤都在 init 时被用掉，
+    // 先 init 后读会先按默认值（9 条）渲染一帧。
+    loadSettings(this.context);
+    RimeEngine.reconcilePageSize(this.context, prepareUserData(this.context));
+    if (STATUS_BAR_PANEL_ENABLED) {
+      // 状态栏面板只能在会话内显示（脱离会话 show() 报 12800003），所以在 inputStart 创建
+      this.createStatusBarOnce();
+    }
+    RimeEngine.setCommitSink((text: string) => {
+      this.insertAndClear(text);
+    });
+    RimeEngine.ensureReady(this.context)
+      .then((ok: boolean) => {
+        hilog.info(DOMAIN, TAG, 'engine ready=%{public}s', String(ok));
+        if (!ok) {
+          hilog.error(DOMAIN, TAG, 'engine unavailable: %{public}s', RimeEngine.errorMessage());
+        }
+        this.lastDeployedStamp = this.deployedStamp();
+        RimeEngine.publish();
+        this.syncSubtypeSchema();
+        // 部署结束（成功或失败）都要把首装提示交还给候选条/看门狗
+        this.releaseBootPanel();
+      })
+      .catch((err: Error) => {
+        hilog.error(DOMAIN, TAG, 'ensureReady failed: %{public}s', err.message);
+        this.releaseBootPanel();
+      });
+    this.startSettingsPolling();
+    this.startUserDictPolling();
+    // 与 rime 一致：候选窗只在「有组合、有候选」时出现。
+    // 获得焦点就弹窗会一直挂在编辑区上方挡住内容，所以这里先确保它是收起的，
+    // 等第一次按键产生 preedit/候选时由 updatePanelVisibility() 拉起。
+    // 用 force 版本：切窗时 panelVisible 标志可能是失真的（上一会话未收到 inputStop）。
+    // 首装提示还挂在屏上时绝不能走这里：forceHidePanel 会 clearPanelStorage 把提示清掉。
+    if (!this.deployStatusPanel) {
+      this.forceHidePanel();
+      // 切窗/重新聚焦时，上一会话留下的「部署完成」「部署中」会挂在空候选框里，先清空。
+      panelStorage.setOrCreate(KEY_STATUS, '');
+    }
+  }
+
+  /**
+   * 引擎未就绪（首装/升级）时，在开始部署之前先把「正在准备词库」静态面板亮出来。
+   *
+   * 关键顺序：写状态 → 建窗 → show → 让页面渲染一帧 → 再调用方去 ensureReady。
+   * 部署一旦开始，JS 线程就停在 deployEngine 里，这之后任何 await/setTimeout
+   * 都跑不到，面板再想 show 也没机会——用户看到的就是一片空白。
+   */
+  private async showDeployStatusPanel(): Promise<void> {
+    this.deployStatusPanel = true;
+    // 不用 forceHidePanel：它会 hide().then(shrink 4x4)，和下面的 resize+show 抢同一个窗口，
+    // 慢到的 4x4 会把刚显示的提示裁成一个小点。这里只复位标志与内容，窗口复用。
+    this.panelVisible = false;
+    this.keyboardVisible = false;
+    this.keyboardSwitching = false;
+    this.lastPanelHideAt = Date.now();
+    RimeEngine.clearPanelStorage();
+    panelStorage.setOrCreate(KEY_STATUS, DEPLOY_WAIT_TEXT);
+    try {
+      await this.createPanelOnce();
+    } catch (e) {
+      this.deployStatusPanel = false;
+      hilog.warn(DOMAIN, TAG, 'boot panel create failed: %{public}s', (e as Error).message);
+      return;
+    }
+    const panel = this.panel;
+    if (panel === undefined) {
+      this.deployStatusPanel = false;
+      return;
+    }
+    try {
+      await this.ensurePanelSize(panel);
+      await panel.show();
+      this.panelVisible = true;
+      // 光标位置通常还没到（inputStart 先于 cursorContextChange），先按已知坐标摆；
+      // 收到 cursorContextChange 时 panelVisible 会让 placePanel 再修正一次。
+      this.placePanel();
+      hilog.info(DOMAIN, TAG, 'deploy status panel shown before deploy');
+    } catch (e) {
+      this.deployStatusPanel = false;
+      hilog.warn(DOMAIN, TAG, 'deploy status panel show failed: %{public}s', (e as Error).message);
+    }
+  }
+
+  /**
+   * 引擎就绪/失败后释放首装提示：有组合态就交回候选条，否则收起面板。
+   * 部署失败时保留错误条与「重试」，不能一收了之。
+   */
+  private releaseBootPanel(): void {
+    if (!this.deployStatusPanel) {
+      return;
+    }
+    this.deployStatusPanel = false;
+    const err: string = String(panelStorage.get<string>(KEY_ERROR) ?? '');
+    if (err.length > 0) {
+      hilog.info(DOMAIN, TAG, 'deploy status panel released (error kept)');
+      this.updatePanelVisibility();
+      return;
+    }
+    panelStorage.setOrCreate(KEY_STATUS, '');
+    const ctx = RimeEngine.context();
+    if (ctx.preedit.length > 0 || ctx.candidates.length > 0) {
+      this.updatePanelVisibility();
+      return;
+    }
+    this.forceHidePanel();
+    hilog.info(DOMAIN, TAG, 'deploy status panel released');
+  }
+
   private async createPanelOnce(): Promise<void> {
     if (this.panelReady) {
       return;
@@ -1560,7 +1687,9 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
         .then(() => {
           hilog.info(DOMAIN, TAG, 'panel height -> vp=%{public}d px=%{public}d', clamped, h);
           const ctx = RimeEngine.context();
-          const empty: boolean = ctx.preedit.length === 0 && ctx.candidates.length === 0;
+          // 首装提示还在屏上时不算空：这是部署前唯一能看到进度的地方
+          const empty: boolean = ctx.preedit.length === 0 && ctx.candidates.length === 0
+            && !this.deployStatusPanel;
           if (empty) {
             // 空内容还挂在屏幕上（切窗、提交完成、状态文字过期）看起来就像"输入法卡住"，
             // 面板自己报高度时就是收网的时机：窗口还在但已经没内容了，直接收起。
@@ -1723,6 +1852,10 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       // 部署过程中也不收：状态文字就是用户唯一能看到进度的界面
       const status: string = String(panelStorage.get(KEY_STATUS) ?? '');
       if (status.startsWith('部署')) {
+        return;
+      }
+      // 首装提示是 inputStart 在部署前主动 show 的静态面板：上下文为空是常态，别收
+      if (this.deployStatusPanel) {
         return;
       }
       // 不看 panelVisible：平台有时会在我们不知情时把已有窗口重新亮起来，
@@ -1944,7 +2077,8 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     // 部署中是「有内容」的特例：此时没有组合串也没有候选，
     // 但用户必须在面板里看到「部署中 N/M」，否则会以为输入法卡死。
     const status: string = String(panelStorage.get(KEY_STATUS) ?? '');
-    const busy: boolean = status.startsWith('部署');
+    // 首装提示只有状态文字、没有组合串，但它是 inputStart 主动 show 的，算「有内容」
+    const busy: boolean = status.startsWith('部署') || this.deployStatusPanel;
     const composing: boolean = ctx.preedit.length > 0 || ctx.candidates.length > 0 || busy;
     if (!composing) {
       // 空面板（只剩状态文字）在切窗后很像「输入法卡住」，一律收起。
