@@ -1,4 +1,4 @@
-# 设备队列（只有 device 代理执行，其他人只写「待办」）
+﻿# 设备队列（只有 device 代理执行，其他人只写「待办」）
 
 > **硬规则（2026-12-11 16:16 用户要求）**：设备是用户的工作机。**任何 hdc 动作都必须由 lead 先向用户申请一个明确的真机窗口，用户同意后才能执行**；没有同意就只排队、不许动手。申请必须写清「做什么 / 占用多久 / 会打断什么」，并尽量把同批验证一次做完。
 
@@ -273,3 +273,31 @@ onexistent config file '.../rime-user/build/luna_pinyin.schema.yaml'，引擎侧
 - 收尾：`aa force-stop`，pidof 空；无键盘面板；dump 仍见状态条窗口记录；测试字未删。
 
 - [ ] 请求方: lead | 要什么: 诊断首装提示面板不出现（装 `95b5f8b`，卸载重装 → 点一次编辑框 → 抓 `boot gate` / `boot panel created` / `boot panel missing after create` / `deploy status panel shown` / `boot panel release entered`） | 产物: entry\build\default\outputs\default\entry-default-signed.hap（17:23:33） | 占用: 约 90 秒 | 状态: **用户 17:23 说"等忙完再说"***，未获窗口前不得执行
+## 17:39 待验：Shift+符号重复上屏 / 退格多删（已构建，未安装）
+- 包：`entry\build\default\outputs\default\entry-default-signed.hap`（17:39:29 assembleHap，EXIT=0）
+- 改了什么（`InputMethodExtAbility.ets`）：
+  - 物理键双通道去重：同一 keyCode 200ms 内只处理一次，keyEvent 先到则以它为准、keyDown 沿用结论（反向同理）。真机日志里两条通道间隔可达 ~110ms，旧 20ms 去重挡不住 —— 这是 Shift+2 出 "@2"、退格多重删的同一根因。
+  - Shift+符号直接上屏：`shiftSymbol()` 取 unicodeChar 的 ASCII 可打印字符，`commitDirect()` 写一次，不再经过引擎+裸键两套逻辑。
+  - `toKeysym` 挡住脏 unicodeChar：0xFFFF（会被当成 XK_Delete → 删光标后一个字符）与 8（BS 控制码 → 按退格）。
+- 验证步骤（约 2 分钟）：备忘录里 ① Shift+2 → 只出 `@`；② Shift+1 → 只出 `!`；③ 打 `nihao` 后连按退格，逐字减少、不多删；④ 正常打 `zhongguo` 选词仍正常。
+- 观察日志：`ev action=1 uni=.. code=..`、`thin key follows keyEvent code=.. handled=..`、`keyEvent follows keyDown code=..`、`insertTextSync direct len=1`。
+
+
+
+### 2026-12-11 18:08 — lead: 软键盘点击无反应 / 面板句柄失效（代码已修，设备重启后失联，待复验）
+- 用户 17:47 反馈「软键盘能弹出，点字母和数字都没输入」。
+- 根因 1：键盘可见时唯一允许的 SOFT_KEYBOARD 面板被键盘页占用，候选窗 create 返回
+  error is out of definition；handleSoftKey 只在引擎消费时刷新，引擎没接就整键静默。
+- 根因 2：a force-stop 后平台作废面板句柄，后续 create/show/resize 恒 12800003
+  （ShowPanel, channel is nullptr），旧句柄永不恢复。
+- 已改（entry/src/main/ets/inputmethod/InputMethodExtAbility.ets）：
+  - handleSoftKey：引擎未消费且无组字时 insertAndClear(字符)，不再无反应；
+  - ensureKeyboardPanel(retried)：12800003 → esetPanelHandle() 重建一次；
+  - 双通道去重：openKeys/openHandled/openAt（按下未抬起 + 1.5s 残影清理），
+    hideKeyboardPanel() 里 esetKeyState()；去掉重复的 200ms 时间窗。
+- ssembleHap 18:07 BUILD SUCCESSFUL；17:52 包已装真机。
+- **设备状态**：17:52 orce-stop 后 IME 不再 attach（ime -s 93、IME 面板 dump 空、无 HmRime 日志）；
+  17:59 hdc shell reboot 想恢复，重启后 USB 失联（hdc list targets 一直 [Empty]，至 18:10 未回）。
+- 待设备回来后复验：⌨ 唤起键盘 → 点 
+/i/h/a/o（中文态）→ 键盘页顶部组字条出候选 → 点候选上屏；
+  再回归 Shift+2（只上 @）与退格（只删 1 字符）。

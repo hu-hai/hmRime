@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 输入法扩展：把物理键盘事件转给 librime，并把结果写回宿主编辑框。
  *
  * 按键约定（真机 API 24 实测）：
@@ -164,6 +164,22 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   /** Ctrl/Alt 组合键：keyEvent 通道能拿到修饰键，keyDown 拿不到，用它桥接 */
   private ctrlSuppressSym: number = -1;
   private ctrlSuppressUntil: number = 0;
+  /**
+   * 同一个物理键会从两条通道各来一次（keyEvent 带 unicodeChar/修饰键，keyDown 只有
+   * 裸 keyCode），真机实测两次间隔可达 ~110ms，远超按键去重窗口。
+   *
+   * 真机 2026-12-11 两个 bug 都出在这里：
+   *  · Shift+2 上屏 "@2"——keyEvent 写 '@'，100ms 后 keyDown 又按裸数字键写 '2'；
+   *  · 退格删掉两个位置——keyEvent 处理完，keyDown 再把同一个退格送一遍。
+   * 所以按「物理键按下未抬起」去重（见 openKeys/openHandled/openAt），keyEvent 先到就以
+   * 它为准，keyDown 直接沿用结论（该吞的吞、该放行的放行）；不用纯时间窗，快速连打
+   * 同一个字母（"aa"）才不会被误去重。
+   */
+  private openKeys: Set<number> = new Set<number>();
+  /** 每个 open 键在 keyEvent 通道的处理结论 */
+  private openHandled: Map<number, boolean> = new Map<number, boolean>();
+  /** open 键的按下时刻：超过 1.5s 视为 keyUp 丢失，清残影 */
+  private openAt: Map<number, number> = new Map<number, number>();
   /** 内存采样定时器（60s 一次，只打日志） */
   private memTimer: number = -1;
   /** 设置轮询：设置页在另一个进程写 preferences，扩展这边定时重读 */
@@ -351,25 +367,49 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
    * 真机实测：空格/回车/退格/ESC 不走 keyEvent 通道，只能从这里进引擎。
    */
   private processThinKey(code: number): boolean {
-        // 空格/回车/退格/ESC 不走 keyEvent 通道（真机实测），这里补一条通路。
-        const sym: number = this.keyCodeToSym(code);
-        if (sym < 0) {
-          return false;
-        }
-        // 该键刚被识别为 Ctrl/Alt 组合（keyEvent 通道先到），这里放行给宿主
-        if (sym === this.ctrlSuppressSym && Date.now() < this.ctrlSuppressUntil) {
-          return false;
-        }
-        const consumed: boolean = this.processSymbol(sym);
-        if (sym === XK_RETURN || code === KEYCODE_SPACE) {
-          // 浏览器地址栏：真机日志里「回车」上报的 keyCode 是 2050（与空格同码），
-          // 而 keyUp 时浏览器自己会拿它去导航。所以组合态下按下的
-          // 「回车/空格」都要记下**实际的 keyCode**，keyUp 才能配对吃掉。
-          this.enterConsumedAt = consumed ? Date.now() : 0;
-          this.enterCode = consumed ? code : 0;
-          hilog.info(DOMAIN, TAG, 'enter keyDown code=%{public}d consumed=%{public}s preedit=%{public}d',
-            code, String(consumed), RimeEngine.preeditLength());
-        }
+    // 该物理键正由 keyEvent 通道持有（按下未抬起）：沿用它的结论，不能重复处理
+    const at: number = this.openAt.get(code) ?? 0;
+    if (this.openKeys.has(code) && Date.now() - at < 1500) {
+      const handled: boolean = this.openHandled.get(code) ?? false;
+      hilog.debug(DOMAIN, TAG, 'thin key follows keyEvent code=%{public}d handled=%{public}s',
+        code, String(handled));
+      return handled;
+    }
+    // 超过 1.5s 还在「按下未抬起」，说明 keyUp 丢了（切窗口、宿主吞事件）：
+    // 清掉残影按新键处理，否则这个键之后会被永久吞掉。
+    this.openKeys.delete(code);
+    this.openHandled.delete(code);
+    this.openAt.delete(code);
+    return this.processThinKeyInner(code);
+  }
+
+  /** 会话结束/键盘收起：丢掉所有「按下未抬起」的残影，避免下一个会话首个按键被吞 */
+  private resetKeyState(): void {
+    this.openKeys.clear();
+    this.openHandled.clear();
+    this.openAt.clear();
+  }
+
+  private processThinKeyInner(code: number): boolean {
+    // 空格/回车/退格/ESC 不走 keyEvent 通道（真机实测），这里补一条通路。
+    const sym: number = this.keyCodeToSym(code);
+    if (sym < 0) {
+      return false;
+    }
+    // 该键刚被识别为 Ctrl/Alt 组合（keyEvent 通道先到），这里放行给宿主
+    if (sym === this.ctrlSuppressSym && Date.now() < this.ctrlSuppressUntil) {
+      return false;
+    }
+    const consumed: boolean = this.processSymbol(sym);
+    if (sym === XK_RETURN || code === KEYCODE_SPACE) {
+      // 浏览器地址栏：真机日志里「回车」上报的 keyCode 是 2050（与空格同码），
+      // 而 keyUp 时浏览器自己会拿它去导航。所以组合态下按下的
+      // 「回车/空格」都要记下**实际的 keyCode**，keyUp 才能配对吃掉。
+      this.enterConsumedAt = consumed ? Date.now() : 0;
+      this.enterCode = consumed ? code : 0;
+      hilog.info(DOMAIN, TAG, 'enter keyDown code=%{public}d consumed=%{public}s preedit=%{public}d',
+        code, String(consumed), RimeEngine.preeditLength());
+    }
     return consumed;
   }
 
@@ -412,10 +452,18 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       return;
     }
     // Shift 传 kShiftMask(=1)，由 librime 自己决定大小写，避免两层都转一次
-    if (sym > 0 && this.safeKey(sym, shift ? 1 : 0)) {
-      this.syncEditor(true);
-      this.updatePanelVisibility();
+    const consumed: boolean = sym > 0 && this.safeKey(sym, shift ? 1 : 0);
+    // 引擎没接这个字符（会话断开、ascii 态、引擎拒绝）时必须自己上屏，
+    // 否则用户看到的就是「点键盘没有任何反应」（真机 2026-12-11 17:49 复现）。
+    if (!consumed && !composing) {
+      const after = RimeEngine.context();
+      if (after.preedit.length === 0 && after.candidates.length === 0) {
+        this.insertAndClear(shift ? base.toUpperCase() : base);
+        return;
+      }
     }
+    this.syncEditor(true);
+    this.updatePanelVisibility();
   }
 
   /**
@@ -426,7 +474,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
    * "error is out of definition"，按键有引擎响应但用户看不到组字/候选，观感就是「没输入」）。
    * 所以键盘可见时用同一个面板承载全部 UI：页面换成 Keyboard，组字与候选画在键盘页顶部。
    */
-  private async ensureKeyboardPanel(): Promise<boolean> {
+  private async ensureKeyboardPanel(retried: boolean = false): Promise<boolean> {
     this.keyboardSwitching = true;
     try {
       await this.createPanelOnce();
@@ -460,10 +508,25 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     } catch (e) {
       const err = e as BusinessError;
       hilog.error(DOMAIN, TAG, 'create keyboard panel failed code=%{public}d', err.code);
+      // 会话断开后平台会把面板句柄作废：之后 show/resize 一律 12800003，
+      // 只能杀进程。这里丢掉旧句柄重建一次（键盘页不会掩盖这个错误）。
+      if (!retried) {
+        this.resetPanelHandle();
+        return this.ensureKeyboardPanel(true);
+      }
       return false;
     } finally {
       this.keyboardSwitching = false;
     }
+  }
+
+  /** 平台作废面板句柄后的复位：下次 createPanelOnce 会重新 createPanel */
+  private resetPanelHandle(): void {
+    this.panel = undefined;
+    this.panelReady = false;
+    this.panelVisible = false;
+    this.keyboardVisible = false;
+    this.keyboardSwitching = false;
   }
 
   private showKeyboardPanel(): void {
@@ -476,6 +539,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     if (!this.keyboardVisible) {
       return;
     }
+    this.resetKeyState();
     this.keyboardVisible = false;
     const panel = this.panel;
     if (panel === undefined) {
@@ -510,7 +574,27 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     RimeEngine.publish();
   }
 
+  /**
+   * keyEvent 通道入口：处理成功且带修饰键时，记下物理键码，让并行的 keyDown 通道放行。
+   * （keyDown 拿不到 unicodeChar/修饰键，同一物理键会被当裸键再处理一遍 → 重复上屏。）
+   */
   private handleKeyEvent(event: InputKeyEvent): boolean {
+    const handled: boolean = this.handleKeyEventInner(event);
+    const code: number = event.key.code;
+    if (event.action === Action.DOWN) {
+      this.openKeys.add(code);
+      this.openHandled.set(code, handled);
+      this.openAt.set(code, Date.now());
+    } else if (event.action === Action.UP) {
+      this.openKeys.delete(code);
+      this.openHandled.delete(code);
+      this.openAt.delete(code);
+    }
+    return handled;
+  }
+
+  private handleKeyEventInner(event: InputKeyEvent): boolean {
+
     hilog.debug(DOMAIN, TAG, 'ev action=%{public}d uni=%{public}d code=%{public}d ctrl=%{public}s alt=%{public}s shift=%{public}s',
       event.action, event.unicodeChar, event.key.code, String(event.ctrlKey), String(event.altKey),
       String(event.shiftKey));
@@ -593,6 +677,16 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
         this.commitDirect(upper);
         return true;
       }
+      // Shift+符号（Shift+2 = '@'、Shift+1 = '!'…）：同样不经引擎，直接写这个符号。
+      // 以前这里漏了，符号走 processSymbol 被引擎上屏一次、裸键通道再写一次数字/标点。
+      const shifted: string = this.shiftSymbol(event);
+      if (shifted.length > 0) {
+        if (this.shiftDownAt > 0) {
+          this.otherKeyDuringShift = true;
+        }
+        this.commitDirect(shifted);
+        return true;
+      }
     }
     const sym: number = this.toKeysym(event);
     if (sym < 0) {
@@ -601,10 +695,6 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     return this.processSymbol(sym);
   }
 
-  /**
-   * 两条通道（keyEvent / keyDown）可能同时送来同一个键：
-   * 同一 keysym 在 20ms 内只处理一次，避免重复上字。
-   */
   /** 未就绪时的候选窗提示：首次部署/重新部署/崩溃恢复都走这一条 */
   private readyHint(): string {
     if (!RimeEngine.isReady()) {
@@ -942,8 +1032,15 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
 
   /** multimodal KeyEvent → X11 keysym；无法映射返回 -1 */
   private toKeysym(event: InputKeyEvent): number {
-    if (event.unicodeChar !== undefined && event.unicodeChar > 0) {
-      return event.unicodeChar;
+    const uc: number = event.unicodeChar;
+    // unicodeChar 有三种脏值要挡：0（没有）、0xFFFF（无效占位，直接当 keysym 会变成
+    // XK_Delete，退格被当成「删光标后一个字符」——真机 2026-12-11 17:12 复现）、
+    // 8（BS 控制码，等价于退格）。
+    if (uc !== undefined && uc > 0 && uc !== 0xFFFF) {
+      if (uc === 8) {
+        return XK_BACKSPACE;
+      }
+      return uc;
     }
     const code: number = event.key.code;
     if (code === KEYCODE_DEL) {
@@ -1121,6 +1218,22 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       }
     });
     return true;
+  }
+
+  /**
+   * 按住 Shift 时的符号键：取 unicodeChar 里的 ASCII 可打印字符（0x21–0x7E），
+   * 排除字母（字母走 shiftLetter）与空格。不是可打印符号返回空串。
+   */
+  private shiftSymbol(event: InputKeyEvent): string {
+    const uc: number = event.unicodeChar;
+    if (uc === undefined || uc < 0x21 || uc > 0x7E) {
+      return '';
+    }
+    const ch: string = String.fromCharCode(uc);
+    if ((uc >= 0x41 && uc <= 0x5A) || (uc >= 0x61 && uc <= 0x7A)) {
+      return '';
+    }
+    return ch;
   }
 
   /** 按住 Shift 时的字母键：keyCode → 大写字母；不是 A–Z 返回空串 */
