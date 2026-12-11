@@ -461,8 +461,11 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       const heightPx: number = Math.round((keyboardHeightVp(true, keyHeightVp) + KEYBOARD_STRIP_VP) * density);
       await panel.setUiContent('inputmethod/pages/Keyboard', panelStorage);
       await panel.resize(widthPx, heightPx);
-      await panel.moveTo(Math.round((d.width - widthPx) / 2),
-        Math.max(0, d.height - heightPx - Math.round(8 * density)));
+      // 记下键盘窗尺寸：placePanel() 在键盘模式下会按这个尺寸重新钉到底部
+      // （面板被系统挪动/重排时也能回到原位）。
+      this.panelVpWidth = widthPx / density;
+      this.panelVpHeight = heightPx / density;
+      this.placeKeyboardPanel(panel);
       await panel.show();
       this.panelVisible = true;
       this.keyboardVisible = true;
@@ -1727,8 +1730,14 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       // 但要节流：原本每 150ms 无脑 hide + 打日志，日志把 hilog 环形缓冲刷满，
       // 真正的初始化/按键日志被冲掉，排查时抓不到现场。
       if (this.panel !== undefined && Date.now() - this.lastPanelHideAt > 1000) {
+        // 已经收过了就别再收：平台在窗口已隐藏时可能仍保留一个 4×4 的「幽灵窗」，
+        // 旧逻辑每次都会再 hide 一次 → 15:07 真机出现每 ~1.05s 一条的 watchdog 风暴，
+        // hilog 环形缓冲被刷满。已隐藏状态下降频到 30s 一次，且只打 debug。
+        if (!this.panelVisible && Date.now() - this.lastPanelHideAt < 30000) {
+          return;
+        }
         this.lastPanelHideAt = Date.now();
-        hilog.info(DOMAIN, TAG, 'watchdog: empty panel, force hide');
+        hilog.debug(DOMAIN, TAG, 'watchdog: empty panel, force hide');
         this.forceHidePanel();
       }
     }, 150);
@@ -1893,6 +1902,11 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   /** 不看内部标志，无条件把候选窗隐藏 */
   private forceHidePanel(): void {
     this.panelVisible = false;
+    // 状态一起复位：真机 2026-12-11 15:01 出现过「窗口被系统藏了、keyboardVisible 仍是 true」
+    // 的失步，之后点 ⌨ 弹不回来，只能 force-stop。这里兜住。
+    this.keyboardVisible = false;
+    this.keyboardSwitching = false;
+    this.lastPanelHideAt = Date.now();
     // 先清内容再藏窗口：平台若在这个间隙把窗口亮起来，看到的是空态（透明）
     RimeEngine.clearPanelStorage();
     const panel = this.panel;
@@ -1950,6 +1964,13 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     if (panel === undefined) {
       return;
     }
+    // 键盘模式：窗口必须钉在屏幕底部，不能跟着光标跑。
+    // 真机 2026-12-11 14:45：提交一个字之后键盘跳到光标那一行，
+    // 因为走的是候选窗的「贴着光标」摆位。
+    if (this.keyboardVisible) {
+      this.placeKeyboardPanel(panel);
+      return;
+    }
     try {
       const d = display.getDefaultDisplaySync();
       const density: number = d.densityPixels > 0 ? d.densityPixels : 1;
@@ -1965,6 +1986,28 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       });
     } catch (e) {
       hilog.error(DOMAIN, TAG, 'placePanel failed');
+    }
+  }
+
+  /**
+   * 键盘窗固定贴屏幕底部、水平居中；高度用当前窗口高度（= keyboardHeightVp + 组字条）。
+   * 抽出来给「建窗」和「每次重排」共用，避免两处算出不同的位置。
+   */
+  private placeKeyboardPanel(panel: inputMethodEngine.Panel): void {
+    try {
+      const d = display.getDefaultDisplaySync();
+      const density: number = d.densityPixels > 0 ? d.densityPixels : 1;
+      const panelW: number = Math.round(this.panelVpWidth * density);
+      const panelH: number = Math.round(this.panelVpHeight * density);
+      const left: number = Math.max(0, Math.round((d.width - panelW) / 2));
+      // 完全贴屏幕底：PC/2in1 没有手势条，留缝会露出后面的应用内容
+      const bottomGap: number = 0;
+      const top: number = Math.max(0, d.height - panelH - bottomGap);
+      panel.moveTo(left, top).catch((err: Error) => {
+        hilog.error(DOMAIN, TAG, 'keyboard moveTo failed: %{public}s', err.message);
+      });
+    } catch (e) {
+      hilog.error(DOMAIN, TAG, 'placeKeyboardPanel failed');
     }
   }
 

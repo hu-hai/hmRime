@@ -99,3 +99,58 @@ dumpLayout: TextInput [350,166][2471,234] focused=true text='nihao'   （原文�
 - 两本账仍在：`12:04:18.449` 设置页 `loaded limit=5`，而扩展 `12:03:42` 已存 9 → 两个进程的 settings 状态不一致（同一分钟，一读 5 一存 9）。12:04:37 两边同时 `saved limit=9` 后一致。
 - 顺带：`=` 翻页会把 preedit `ni ha o` 重渲染成 `nihao`；页内选字后 preedit 里保留已选文字（`铌ha o`）——显示层小瑕疵，不影响断言。`kill -9 <pid>` 无权限，force-stop 用 `aa force-stop org.hmrime.ime`。
 - 设备候选数已恢复 9（滑杆 hint 9，`saved limit=9` 两个进程各一条）。设备队列交回。
+
+### 2026-12-11 15:03 — lead: 键盘窗固定贴底验证（新包 14:53:24 构建，device 首装）
+- 命令: `install -r entry-default-signed.hap`（updateTime 2026-12-11 14:53:55）→ `aa force-stop org.hmrime.ime`；`aa start -a MainAbility -b com.huawei.hmos.notepad`；`uitest uiInput click/keyEvent`（h/a/o = 2024/2017/2031，选第 1 候选 = 按 `1`=2001，或点候选 `[125,1424][210,1466]`）；每步 `uitest dumpLayout -p /data/local/tmp/l.json -d 0` + `hdc file recv` 解析窗口矩形；`hilog -b D -D 0x0A21`
+- 结论: **贴底 PASS**。软键盘窗在 5 个采样点（建窗后、连续 3 次点选提交后、光标在文档首行时的数字选词提交后）恒为 `[31,1404][3089,2080]` = 3058×676、y=1404（=2080-676，与 `InputMethodExtAbility.ets:1985-2001` 的 `d.height-panelH` 一致），提交前后无一次位移；hilog 全量 **0 条** `keyboard moveTo failed / placeKeyboardPanel failed / moveTo failed`。
+  光标放在文档**最上方**（正文 `袅袅娜娜哦…` → 提交后 `袅袅娜浩娜…`，插入点在第 7 字）时窗口仍在 y=1404 —— 这正是旧版「提交后跳光标那一行」最易复现的位置，现已不复现。
+- 日志:
+```
+14:54:50.523 Ext: keyboard panel 3058x676 keyH=54        → dump KB=[31,1404][3089,2080]
+14:55:50.730 Ext: insertTextSync len=1                   （第 3 次点选提交后）KB=[31,1404][3089,2080]
+15:01:44.556 Ext: preedit="ha" cands=5                   （光标在首行）KB=[31,1404][3089,2080]
+15:01:46.026 Engine: digit n=1 page=0 candLen=5 limit=5 cand0=浩 / commit len=1
+15:01:46.026 Ext: digit 1 picked=true  → insertTextSync len=1
+15:01:48     dump: KB=[31,1404][3089,2080]               正文变 袅袅娜浩娜…
+```
+- 设备事实（本包）: 候选数 = **5**（`limit=5`、`cands=5`），不是历史记录的 9；本包未改设置，滑杆值维持 5。
+- 备注（操作坑）: 记事本实际编辑区是 `RichEditor [1453,874][2466,1674]`；点 x<1453 的侧栏、或窗顶 y≈520 的标题条都不进编辑器、会把键盘收起——排查时别用 (1400,900) 这类坐标。
+
+#### 附带异常（同一次真机操作，均为输入法窗/状态条侧，未改码）
+- **异常 1 · 点正文不自动弹键盘**：14:54:33 点进记事本编辑区，无键盘窗；必须点状态条 `⌨`（`[102,10][152,48]`）才出（14:54:50）。桌面 2in1 上属预期交互，仅记录。
+- **异常 2 · ⌨ 状态与窗口失步后键盘弹不回来**：扩展内部 `keyboardVisible=true` 但实际没有窗时再按 `⌨` → `keyboard toggle requested visible=true` 走 hide 分支，把页切回 `Panel` 并 force hide；随后 `watchdog: empty panel, force hide` 每 ~1.05s 刷一条且**键盘不再弹出**，只能 `aa force-stop` 恢复。两次现场：14:58:42–14:58:54（13 条）、15:01:00–15:01:09（10 条）。
+  ```
+  15:00:59.978 Ext: keyboard toggle requested visible=true
+  15:01:00.009 Panel: panel page aboutToAppear          （切回候选页）
+  15:01:00.047 Ext: watchdog: empty panel, force hide   → 之后每 1.05s 一条
+  ```
+- **异常 3 · 隐藏后残留 4×4 幽灵窗**：面板收起后 dumpLayout 里仍有一个 `org.hmrime.ime` 根窗 `[31,1404][35,1408]`（14:56:2x、15:01:0x、15:02:49 均见），有时又完全消失；视觉上无影响，但会让「键盘是否还在」的自动化断言误判。
+- **异常 4 · 状态条窗偶发消失**：14:59:06 那次 dumpLayout 里 `[0,0][308,57]` 的 IME 状态条窗整条不见（系统状态条变回 `[0,0][3120,75]`），此时点 (127,29) 无任何反应、无 `keyboard toggle` 日志。
+- 备注: 未改源码、未重装第二遍、未 commit；测试期间 WPS（`cn.wps.office.hap`，全屏 `[0,75][3120,1953]`）与记事本被来回切过，notepad 正文里留了测试字（`…浩浩浩`、`…袅袅娜浩娜…`）。
+
+### 2026-12-11 15:08 — lead: 失步兜底复测（新包 15:04:05，forceHidePanel 复位 keyboardVisible/keyboardSwitching + lastPanelHideAt）
+- 命令: `install -r`（`updateTime 2026-12-11 15:04:51`）→ `aa force-stop org.hmrime.ime` → `hilog -r` 清日志 → 起 notepad、点编辑区、点状态条 ⌨；再做「⌨ 收起 → ⌨ 弹回」「点桌面切走 → 回 notepad → ⌨ 弹回」两轮；每步 `dumpLayout` 取键盘窗矩形
+- 结论: **失步不再卡死（修复生效）**。3 轮「收起/切走 → 弹回」全部成功：收起后仍会先刷若干 `watchdog: empty panel, force hide`（~1.05s 一条），但之后点 ⌨ 的日志是 `keyboard toggle requested visible=false`（说明 `forceHidePanel()` 已把 `keyboardVisible` 复位），键盘能重新创建并贴底；旧版同样场景下 `keyboardVisible` 卡在 true，点 ⌨ 走 hide 分支、键盘再也弹不回来。
+- 证据:
+```
+15:05:19–23 watchdog ×5（切到桌面）→ 15:05:23.759 toggle visible=false → 23.807 keyboard panel 3058x676 → KB=[31,1404][3089,2080]
+15:06:06.010 toggle visible=true（收起）→ storm ×3 → 15:06:10.203 toggle visible=false → 10.232 keyboard panel → KB=[31,1404][3089,2080]
+15:07:07–11 storm ×5（点桌面切走）→ 15:07:11.516 toggle visible=false → create keyboard panel failed code=12800003（无输入焦点，非失步场景）
+15:07:40 notepad 回前台 inputStart → 15:07:45.976 toggle visible=false → 46.012 keyboard panel 3058x676 → KB=[31,1404][3089,2080]
+```
+- 贴底未退化: 5 次重建后键盘窗恒 `[31,1404][3089,2080]`（3058×676，y=1404），`keyboard panel 3058x676 keyH=54` 每次一致；0 条 `moveTo failed / placeKeyboardPanel failed`。
+- 仍存在（新发现）: ① **watchdog 风暴仍在且不会自停**：键盘收起期间每 ~1.05s 一条（15:07:12–15:07:45 连续 34 条，6 秒内 62→65→66），150ms 轮询 + 1s 节流属设计内行为，但没有「面板不可见/无焦点就 return」的短路，长期挂着会刷满 hilog 环形缓冲（建议 owner 线加条件）；② **无输入焦点时点 ⌨** 触发 `create keyboard panel failed code=12800003`（15:07:11、15:07:29），键盘弹不出，属预期但日志是 error 级；③ 状态条窗本轮一直在 `[0,0][308,57]`，未复现异常 4。
+- 收尾: ⌨ 收起后 `aa force-stop`，键盘窗消失、notepad 前台、风暴停止（watchdog count 停在 65）；notepad 测试字保留未删。
+
+### 2026-12-11 15:11 — lead: 看门狗风暴降频复测（新包 15:09:35）
+- 命令: `install -r`（`updateTime 2026-12-11 15:09:49`）→ `aa force-stop` → `hilog -r; hilog -b D -D 0x0A21` → 起 notepad、点编辑区、点 ⌨ 弹键盘 → 点 ⌨ 收起 → 静置 65s → `hilog -x` 数条 → 点 ⌨ 弹回 → `force-stop` 收尾
+- 结论: **风暴降频生效**。键盘收起后 `watchdog: empty panel, force hide` 每 **30s 一条**、级别 **D（debug，默认 hilog 级别看不到）**；30s 窗口内 1 条（旧包同条件约 28 条 info，15:07 曾连刷 34 条）。弹回正常，键盘窗仍 `[31,1404][3089,2080]`；0 条 `moveTo failed / placeKeyboardPanel failed / create keyboard panel failed`。
+- 证据:
+```
+15:09:59.673 keyboard panel 3058x676 keyH=54     → KB=[31,1404][3089,2080]
+15:10:03.920 keyboard toggle requested visible=true（收起）
+15:10:34.088 D watchdog: empty panel, force hide   ← 收起后第一条，间隔 30.17s
+15:11:04.196 D watchdog: empty panel, force hide   ← 与上一条间隔 30.108s
+15:11:16.527 toggle visible=false → 16.554 keyboard panel 3058x676 → KB=[31,1404][3089,2080]
+```
+- 备注: 需 `hilog -b D -D 0x0A21` 才能看到这两条；D 级下风暴仍占日志缓冲，但频率降为 1/30。设备留干净态（⌨ 收起后 force-stop：键盘窗消失、notepad 前台 `[405,491][2496,1885]`、watchdog 总数停在 2）。
