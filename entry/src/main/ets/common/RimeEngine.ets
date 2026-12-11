@@ -405,7 +405,10 @@ class RimeEngineImpl {
   private syncBuffer(ctx: RimeContext): void {
     // pageTexts 为空也要（重）读：会话刚建立、preedit 还是空串时，单靠 preedit 比较
     // 不会触发装载，面板会把「有候选但缓冲空」误当成没有候选。
-    if (ctx.preedit !== this.bufferPreedit || this.pageTexts.length === 0) {
+    // 翻页时 preedit 不变，只按 preedit 判断会导致候选缓冲停在旧页：
+    // 之后按数字键「1」会选中上一页的第 1 条（现象：翻页后选字仍上屏第一页的字）。
+    if (ctx.preedit !== this.bufferPreedit || this.pageTexts.length === 0
+      || ctx.page !== this.bufferPage) {
       this.bufferPreedit = ctx.preedit;
       this.bufferPage = ctx.page;
       this.pageBase = 0;
