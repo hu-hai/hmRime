@@ -1745,11 +1745,14 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     try {
       const d = display.getDefaultDisplaySync();
       const density: number = d.densityPixels > 0 ? d.densityPixels : 1;
-      const w: number = Math.min(Math.round(this.panelVpWidth * density), d.width);
+      // 面板还没上报过宽度时 panelVpWidth 可能是 0，resize(0,h) 会让 show() 直接报
+      // 「error is out of definition」——表现就是中文组合态候选窗永远弹不出来。
+      const wantVp: number = this.panelVpWidth > 8 ? this.panelVpWidth : 320;
+      const w: number = Math.max(1, Math.min(Math.round(wantVp * density), d.width));
       // 高度必须用面板上报过的 panelVpHeight。原来固定写 PANEL_HEIGHT(72)：
       // 面板页在 setUiContent 时已经算好并 resize 成竖排高度，这里又给压回 72vp，
       // 于是「冷启动第一次输入」候选被裁、要等下一次内容变化重新上报才恢复。
-      const h: number = Math.round(Math.max(PANEL_HEIGHT, this.panelVpHeight) * density);
+      const h: number = Math.max(1, Math.round(Math.max(PANEL_HEIGHT, this.panelVpHeight) * density));
       await panel.resize(w, h);
     } catch (e) {
       hilog.warn(DOMAIN, TAG, 'ensurePanelSize failed');
