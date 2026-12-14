@@ -146,6 +146,8 @@ let seenKeys: string[] = [];
 /** 上次读到的文件戳（mtime*1e3 + size），用来判断要不要重新解析 */
 let stamp: number = -1;
 let lastText: string = '';
+/** 本进程是否已经尝试过补写 schema_list（见 loadSettings 里的自愈分支） */
+let healTried: boolean = false;
 
 /** 当前生效的设置（内存缓存，读不到存储时的兜底也是它） */
 export function currentSettings(): RimeSettings {
@@ -488,9 +490,23 @@ export function loadSettings(context: common.Context, force: boolean = false): R
     // 自愈：用户目录的 default.custom.yaml 遮蔽了 shared 版，一旦它没有 schema_list，
     // librime 就回落到上游 default.yaml（bopomofo/cangjie5/…）→ `missing input schema`。
     // 只落盘不广播（persistSettings），避免「写盘→广播→再进来」的自我循环。
-    if (seenKeys.indexOf('schema_list') < 0) {
-      hilog.warn(DOMAIN, TAG, 'schema_list missing in user patch, restoring');
+    if (seenKeys.indexOf('schema_list') < 0 && !healTried) {
+      // 只补一次：真机 2026-12-14 日志里这个分支每 5 秒刷一遍，连带把用户补丁反复重写
+      // （mtime 一直变）。写不进去就停下来，把文件里实际的键打出来供定位——无休止重写
+      // 只会让部署指纹一直变，用户看到的是「改个候选数，部署失败两次」。
+      healTried = true;
+      hilog.warn(DOMAIN, TAG, 'schema_list missing in user patch, restoring (keys=%{public}s)',
+        seenKeys.join(','));
       persistSettings(context, cache);
+      let healed: boolean = false;
+      try {
+        healed = fs.readTextSync(path).indexOf('schema_list') >= 0;
+      } catch (e) {
+        healed = false;
+      }
+      if (!healed) {
+        hilog.error(DOMAIN, TAG, 'schema_list restore FAILED, patch=%{public}s', path);
+      }
     }
   } catch (e) {
     hilog.warn(DOMAIN, TAG, 'read failed: %{public}s', String(e));
