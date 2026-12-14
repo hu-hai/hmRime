@@ -22,7 +22,7 @@ import { readRequest, writeResult, exportDir, UserDictRequest, UserDictResult } 
 import { userDictExportTo, userDictImportFrom, userDictBackupNow, pushStatus } from '../common/RimeEngine';
 import { onStatusDrag, PointVp, SizeVp, StatusDragPhase } from '../common/StatusBarBus';
 import { registerHideKeyboard, registerSoftKeyHandler } from '../common/KeyboardBus';
-import { keyboardHeightVp } from '../common/KeyboardLayout';
+import { altOf, keyboardHeightVp } from '../common/KeyboardLayout';
 import type { KeyDef } from '../common/KeyboardLayout';
 // 学习开关（user_dict）只在 RimeEngine 初始化时设过一次，运行期切不动；
 // RimeEngine 归 engine-data 所有，这里直接调原生 option 接口补上 live 路径。
@@ -514,7 +514,16 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     if (!consumed && !composing) {
       const after = RimeEngine.context();
       if (after.preedit.length === 0 && after.candidates.length === 0) {
-        this.insertAndClear(shift ? base.toUpperCase() : base);
+        // Shift 要有 PC 键位语义：数字/符号上屏的是「上档字符」（2→@、-→_），
+        // 只 toUpperCase() 对数字无效，用户看到 Shift 全失效（真机 2026-12-14 复现）。
+        // ALT_CHARS 与长按次要字符共用一张表；硬件键的同一个字符由系统在
+        // event.unicodeChar 里给出（shiftSymbol），两条通道结果必须一致。
+        let typed: string = base;
+        if (shift) {
+          const alt: string = altOf(base);
+          typed = alt.length > 0 ? alt : base.toUpperCase();
+        }
+        this.insertAndClear(typed);
         return;
       }
     }

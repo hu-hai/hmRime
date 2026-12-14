@@ -2,7 +2,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { buildLetterRows, buildSymbolRows, KeyDef, KEY_HEIGHT_VP } from '../../common/KeyboardLayout';
 import { emitSoftKey, requestHideKeyboard } from '../../common/KeyboardBus';
 import {
-  RimeEngine, panelStorage, KEY_PREEDIT, KEY_CANDIDATES, KEY_HIGHLIGHTED, KEY_LAST_PAGE,
+  RimeEngine, panelStorage, KEY_PREEDIT, KEY_CANDIDATES, KEY_HIGHLIGHTED, KEY_LAST_PAGE, KEY_PAGE,
   CandidatePage
 } from '../../common/RimeEngine';
 
@@ -24,8 +24,11 @@ struct KeyboardPage {
   @State candidates: string[] = [];
   @State highlighted: number = 0;
   @State hasMore: boolean = false;
-  /** 条上 ‹／› 用的页码（引擎页，0 起）：引擎页就是显示页，靠 pageNext/pagePrev 的返回值校准 */
-  @State pageNo: number = 0;
+  /** 条上 ‹：本页不是第一页才显示。与候选同源（同一次 publish 写出的页号），
+   *  不用本地计数/引擎别名去猜——9 候选时曾经被一次 tick 冲成 0，‹ 消失、热区错位。 */
+  @State hasPrev: boolean = false;
+  /** 上一帧的页码：页码变了（`=`/`-`、硬件翻页）也要重绘，候选文本可能刚好相同 */
+  private wasPage: number = 0;
   /** 键高由扩展按屏幕高度算好塞进来（平板/折叠/手机同一套布局） */
   @StorageLink('keyHeightVp') keyHeight: number = KEY_HEIGHT_VP;
   /** 长按已消费本次点击，避免 onClick 再补一个基准字符 */
@@ -53,9 +56,13 @@ struct KeyboardPage {
     const raw: string = panelStorage.get<string>(KEY_CANDIDATES) ?? '[]';
     const h: number = panelStorage.get<number>(KEY_HIGHLIGHTED) ?? 0;
     const last: boolean = panelStorage.get<boolean>(KEY_LAST_PAGE) ?? true;
+    // 页码必须和候选列表一起读：两者由同一次 publish() 写出，单独再问引擎
+    // （RimeEngine.view().page）会和正在显示的列表错位。
+    const page: number = panelStorage.get<number>(KEY_PAGE) ?? 0;
     const preeditChanged: boolean = p !== this.preedit;
     // last 单独变化（同一串候选跨页文本相同时）也要重绘，否则 › 永远不出现
-    if (!preeditChanged && h === this.highlighted && raw === this.candRaw && last === this.wasLastPage) {
+    if (!preeditChanged && h === this.highlighted && raw === this.candRaw
+      && last === this.wasLastPage && page === this.wasPage) {
       return;
     }
     let list: string[] = [];
@@ -69,15 +76,12 @@ struct KeyboardPage {
     this.candRaw = raw;
     this.highlighted = h;
     this.wasLastPage = last;
-    this.hasMore = !last;
-    if (preeditChanged || p.length === 0) {
-      // 新一茬输入 / 上屏清空 → 回第一页
-      this.pageNo = 0;
-    } else {
-      // 组字串没变而候选换了 = 翻页（条上按钮、`=`/`-`、硬件键都算）：
-      // 以引擎页码为准，别让本地计数漂移
-      this.pageNo = RimeEngine.view().page;
-    }
+    this.wasPage = page;
+    // › 由「引擎说还有下一页」决定
+    this.hasMore = list.length > 0 && !last;
+    // ‹ 由「本页不是第一页」决定，页号取自和候选同一次 publish；
+    // 不用本地 pageNo 计数（会被任何一次 tick 冲回 0，9 候选时真机上就丢了 ‹）。
+    this.hasPrev = list.length > 0 && page > 0;
   }
 
   /** 条上 ‹：显示页左移一页（引擎页就是显示页，翻不动就不动页码） */
@@ -86,9 +90,10 @@ struct KeyboardPage {
     if (page === null) {
       return;
     }
-    this.pageNo = page.page;
+    this.hasPrev = page.hasPrev;
     this.hasMore = page.hasMore;
-    hilog.info(DOMAIN, TAG, 'strip page prev -> %{public}d', page.page);
+    hilog.info(DOMAIN, TAG, 'strip page prev -> %{public}d hasPrev=%{public}s',
+      page.page, String(page.hasPrev));
     this.pull();
   }
 
@@ -98,9 +103,10 @@ struct KeyboardPage {
     if (page === null) {
       return;
     }
-    this.pageNo = page.page;
+    this.hasPrev = page.hasPrev;
     this.hasMore = page.hasMore;
-    hilog.info(DOMAIN, TAG, 'strip page next -> %{public}d', page.page);
+    hilog.info(DOMAIN, TAG, 'strip page next -> %{public}d hasPrev=%{public}s',
+      page.page, String(page.hasPrev));
     this.pull();
   }
 
@@ -149,7 +155,7 @@ struct KeyboardPage {
       .padding({ left: 8, right: 8 })
 
       Row() {
-        if (this.pageNo > 0) {
+        if (this.hasPrev) {
           Row() {
             Text('‹')
               .fontSize(18)
@@ -158,6 +164,8 @@ struct KeyboardPage {
           }
           .width(28)
           .height(28)
+          // 固定宽、不参与收缩：9 候选把 Scroll 撑满时也不许把按钮挤成 0 宽
+          .flexShrink(0)
           .justifyContent(FlexAlign.Center)
           .borderRadius(6)
           .onClick(() => this.prevPage())
@@ -183,6 +191,7 @@ struct KeyboardPage {
         }
         .scrollable(ScrollDirection.Horizontal)
         .layoutWeight(1)
+        .flexShrink(1)
         .align(Alignment.Start)
         if (this.hasMore) {
           Row() {
@@ -193,6 +202,7 @@ struct KeyboardPage {
           }
           .width(28)
           .height(28)
+          .flexShrink(0)
           .justifyContent(FlexAlign.Center)
           .borderRadius(6)
           .onClick(() => this.nextPage())

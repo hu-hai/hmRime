@@ -34,6 +34,18 @@ const ALT_CHARS: Record<string, string> = {
   '.': '>', '/': '?', '`': '~'
 };
 
+/**
+ * Shift 后该键上屏的次要字符（PC 习惯：2→@、-→_、[→{）；无映射返回空串。
+ *
+ * 软键盘走「引擎未消费 → 自己上屏」的回退时必须用它，不能只 `toUpperCase()`：
+ * 数字/符号没有大小写，`'2'.toUpperCase()` 还是 `'2'`，用户看到的就是「Shift 没生效」
+ * （真机 2026-12-14：Shift+2 上屏 `2`，应为 `@`）。
+ */
+export function altOf(base: string): string {
+  const alt: string | undefined = ALT_CHARS[base];
+  return alt === undefined ? '' : alt;
+}
+
 const K = (label: string, code: number, weight: number = 1, base: string = ''): KeyDef => {
   const alt: string | undefined = ALT_CHARS[label];
   return { label: label, code: code, weight: weight, action: '', base: base === '' ? label : base, alt: alt };
