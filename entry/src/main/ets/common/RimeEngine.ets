@@ -1052,6 +1052,12 @@ class RimeEngineImpl {
     }
     // 成功：删 marker 与 bak，当前 build 成为下次的「上次可用版本」
     commitDeployGuard(userDir);
+    // 上次失败留下的取证日志是历史证据，不立刻删；只把「失败标记」清掉并保留最近 5 份。
+    try {
+      this.clearDeployDiag(userDir);
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'deploy diag clear failed: %{public}s', (e as Error).message);
+    }
     // 部署结果同样取证：编进去的 page_size 与设置值是否一致，是「候选数被截」问题的
     // 第一现场证据（不一致说明补丁没进 build，一致说明问题在候选过滤/面板）。
     hilog.info(DOMAIN, TAG, 'deploy page_size compiled=%{public}s want=%{public}d',
@@ -1110,6 +1116,14 @@ class RimeEngineImpl {
     panelStorage.setOrCreate(KEY_STATUS, text);
     panelStorage.setOrCreate<string>(KEY_ERROR, text);
     hilog.error(DOMAIN, TAG, 'deploy failed: %{public}s', text);
+    // 失败取证：把 librime 自己的日志落盘。部署失败时我们只能从 hilog 里看到
+    // 自己写的推断（deploy failed native=...），librime 为什么失败全在它的 INFO 日志里，
+    // 而那份日志随会话切换会被覆盖/轮转，事后再翻就没了。
+    try {
+      this.saveDeployDiag(userDir, text);
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'deploy diag crashed: %{public}s', (e as Error).message);
+    }
     return false;
   }
 
@@ -1549,6 +1563,170 @@ class RimeEngineImpl {
       }
     }
     return '';
+  }
+
+  // ---- 部署失败取证 ----
+  // 目标：下一次部署再失败时，能直接拿到 librime 自己的日志，而不是只能从我们打的行里猜。
+  // 全部落在 <userDir>/diag/deploy-<yyyyMMdd-HHmmss>.log（ASCII 名），只留最近 5 份。
+
+  /** 两位补零（自己写，避免为了一个时间戳引依赖） */
+  private p2(n: number): string {
+    return n < 10 ? '0' + n : String(n);
+  }
+
+  /** 部署取证的目录名：userDir 由 prepareUserData 解析，这里不写死沙箱路径 */
+  private deployDiagDir(userDir: string): string {
+    return `${userDir}/diag`;
+  }
+
+  /** librime 日志可能落的两处：扩展 cacheDir（librime 默认）与 <userDir>/log（我们传的 logDir） */
+  private rimeLogDirs(userDir: string): string[] {
+    const dirs: string[] = [];
+    const cache: string = this.ctx !== undefined ? this.ctx.cacheDir : '';
+    if (cache.length > 0) {
+      dirs.push(cache);
+    }
+    dirs.push(`${userDir}/log`);
+    return dirs;
+  }
+
+  /** 最近被写过的 librime 日志；INFO 优先（WARNING 只有寥寥几行，失败原因在 INFO 里）。找不到返回 '' */
+  private newestRimeLog(userDir: string): string {
+    const dirs: string[] = this.rimeLogDirs(userDir);
+    let best: string = '';
+    let bestMark: number = -1;
+    for (const dir of dirs) {
+      let names: string[] = [];
+      try {
+        names = fs.listFileSync(dir);
+      } catch (e) {
+        continue;
+      }
+      for (const n of names) {
+        if (n.indexOf('.log') < 0) {
+          continue;
+        }
+        const full: string = `${dir}/${n}`;
+        try {
+          const st = fs.statSync(full);
+          // INFO 加一个固定加成：同一时刻下优先选它，而不是按名字猜
+          const mark: number = st.mtime + (n.indexOf('.INFO.') >= 0 ? 1e12 : 0);
+          if (mark > bestMark) {
+            bestMark = mark;
+            best = full;
+          }
+        } catch (e) {
+          // 跳过不可读的日志
+        }
+      }
+    }
+    return best;
+  }
+
+  /** 只保留最近 keep 份 deploy-*.log（文件名里就是时间戳，字典序即时间序） */
+  private pruneDeployDiag(userDir: string, keep: number): void {
+    const dir: string = this.deployDiagDir(userDir);
+    let names: string[] = [];
+    try {
+      names = fs.listFileSync(dir);
+    } catch (e) {
+      return;
+    }
+    const logs: string[] = [];
+    for (const n of names) {
+      if (n.indexOf('deploy-') === 0 && n.endsWith('.log')) {
+        logs.push(n);
+      }
+    }
+    logs.sort();
+    const extra: number = logs.length - keep;
+    for (let i = 0; i < extra; i++) {
+      try {
+        fs.unlinkSync(`${dir}/${logs[i]}`);
+      } catch (e) {
+        // 删不掉不影响取证
+      }
+    }
+  }
+
+  /**
+   * 失败取证：把最近一次部署期间的 librime 日志拷成 <userDir>/diag/deploy-<ts>.log。
+   * 返回落盘路径，'' 表示没有可用日志（此时只 hilog 说明，不影响部署失败的处理）。
+   */
+  private saveDeployDiag(userDir: string, reason: string): string {
+    const source: string = this.newestRimeLog(userDir);
+    if (source.length === 0) {
+      hilog.warn(DOMAIN, TAG, 'deploy diag skipped: no rime log under %{public}s',
+        this.rimeLogDirs(userDir).join(','));
+      return '';
+    }
+    const dir: string = this.deployDiagDir(userDir);
+    try {
+      if (!fs.accessSync(dir)) {
+        fs.mkdirSync(dir);
+      }
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'deploy diag skipped: mkdir failed');
+      return '';
+    }
+    let text: string = '';
+    try {
+      text = fs.readTextSync(source);
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'deploy diag skipped: read %{public}s failed', source);
+      return '';
+    }
+    // 只留尾部 2MB：INFO 日志可能好几 MB，整份搬进沙箱没必要，失败现场在末尾
+    const cap: number = 2 * 1024 * 1024;
+    if (text.length > cap) {
+      text = text.substring(text.length - cap);
+    }
+    const d: Date = new Date();
+    const ts: string = `${d.getFullYear()}${this.p2(d.getMonth() + 1)}${this.p2(d.getDate())}` +
+      `-${this.p2(d.getHours())}${this.p2(d.getMinutes())}${this.p2(d.getSeconds())}`;
+    const dest: string = `${dir}/deploy-${ts}.log`;
+    const header: string = `# deploy diag ${ts}\n# reason: ${reason}\n# source: ${source}\n# size: ${text.length}\n`;
+    try {
+      const f = fs.openSync(dest, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+      // fs.writeSync 收 string/ArrayBuffer（HarmonyOS 不接受 Uint8Array）
+      fs.writeSync(f.fd, header + text);
+      fs.closeSync(f.fd);
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'deploy diag skipped: write failed');
+      return '';
+    }
+    hilog.info(DOMAIN, TAG, 'deploy diag saved: %{public}s size=%{public}d', dest, this.fileSize(dest));
+    // 失败标记：成功后据此打 "previous failure cleared"
+    try {
+      const m = fs.openSync(`${dir}/last-failure`,
+        fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+      fs.writeSync(m.fd, `${ts} ${reason}`);
+      fs.closeSync(m.fd);
+    } catch (e) {
+      // 标记写不上只影响"已恢复"提示，不影响取证
+    }
+    this.pruneDeployDiag(userDir, 5);
+    return dest;
+  }
+
+  /** 部署成功：若有失败标记就说明已恢复并清掉；顺手裁到最近 5 份 */
+  private clearDeployDiag(userDir: string): void {
+    const dir: string = this.deployDiagDir(userDir);
+    let marked: boolean = false;
+    try {
+      marked = fs.accessSync(`${dir}/last-failure`);
+    } catch (e) {
+      marked = false;
+    }
+    if (marked) {
+      hilog.info(DOMAIN, TAG, 'deploy diag: previous failure cleared');
+      try {
+        fs.unlinkSync(`${dir}/last-failure`);
+      } catch (e) {
+        // 删不掉就留着，下次成功还会再报一次
+      }
+    }
+    this.pruneDeployDiag(userDir, 5);
   }
 
   /** 解析 default.custom.yaml 里 patch 过的 schema_list（部署进度的分母） */

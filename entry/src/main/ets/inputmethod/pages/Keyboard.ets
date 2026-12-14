@@ -2,7 +2,8 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { buildLetterRows, buildSymbolRows, KeyDef, KEY_HEIGHT_VP } from '../../common/KeyboardLayout';
 import { emitSoftKey, requestHideKeyboard } from '../../common/KeyboardBus';
 import {
-  RimeEngine, panelStorage, KEY_PREEDIT, KEY_CANDIDATES, KEY_HIGHLIGHTED, KEY_LAST_PAGE
+  RimeEngine, panelStorage, KEY_PREEDIT, KEY_CANDIDATES, KEY_HIGHLIGHTED, KEY_LAST_PAGE,
+  CandidatePage
 } from '../../common/RimeEngine';
 
 const DOMAIN: number = 0x0A21;
@@ -23,6 +24,8 @@ struct KeyboardPage {
   @State candidates: string[] = [];
   @State highlighted: number = 0;
   @State hasMore: boolean = false;
+  /** 条上 ‹／› 用的页码（引擎页，0 起）：引擎页就是显示页，靠 pageNext/pagePrev 的返回值校准 */
+  @State pageNo: number = 0;
   /** 键高由扩展按屏幕高度算好塞进来（平板/折叠/手机同一套布局） */
   @StorageLink('keyHeightVp') keyHeight: number = KEY_HEIGHT_VP;
   /** 长按已消费本次点击，避免 onClick 再补一个基准字符 */
@@ -30,6 +33,8 @@ struct KeyboardPage {
   private tick: number = -1;
   /** 上次候选 JSON：只用来判断「真的变了」，避免每帧重建列表 */
   private candRaw: string = '';
+  /** 上一帧的「已在末页」：它单独变化时也要重绘条，否则 › 出不来 */
+  private wasLastPage: boolean = true;
 
   aboutToAppear(): void {
     this.pull();
@@ -48,7 +53,9 @@ struct KeyboardPage {
     const raw: string = panelStorage.get<string>(KEY_CANDIDATES) ?? '[]';
     const h: number = panelStorage.get<number>(KEY_HIGHLIGHTED) ?? 0;
     const last: boolean = panelStorage.get<boolean>(KEY_LAST_PAGE) ?? true;
-    if (p === this.preedit && h === this.highlighted && raw === this.candRaw) {
+    const preeditChanged: boolean = p !== this.preedit;
+    // last 单独变化（同一串候选跨页文本相同时）也要重绘，否则 › 永远不出现
+    if (!preeditChanged && h === this.highlighted && raw === this.candRaw && last === this.wasLastPage) {
       return;
     }
     let list: string[] = [];
@@ -61,7 +68,40 @@ struct KeyboardPage {
     this.candidates = list;
     this.candRaw = raw;
     this.highlighted = h;
+    this.wasLastPage = last;
     this.hasMore = !last;
+    if (preeditChanged || p.length === 0) {
+      // 新一茬输入 / 上屏清空 → 回第一页
+      this.pageNo = 0;
+    } else {
+      // 组字串没变而候选换了 = 翻页（条上按钮、`=`/`-`、硬件键都算）：
+      // 以引擎页码为准，别让本地计数漂移
+      this.pageNo = RimeEngine.view().page;
+    }
+  }
+
+  /** 条上 ‹：显示页左移一页（引擎页就是显示页，翻不动就不动页码） */
+  private prevPage(): void {
+    const page: CandidatePage | null = RimeEngine.pagePrev();
+    if (page === null) {
+      return;
+    }
+    this.pageNo = page.page;
+    this.hasMore = page.hasMore;
+    hilog.info(DOMAIN, TAG, 'strip page prev -> %{public}d', page.page);
+    this.pull();
+  }
+
+  /** 条上 ›：显示页右移一页 */
+  private nextPage(): void {
+    const page: CandidatePage | null = RimeEngine.pageNext();
+    if (page === null) {
+      return;
+    }
+    this.pageNo = page.page;
+    this.hasMore = page.hasMore;
+    hilog.info(DOMAIN, TAG, 'strip page next -> %{public}d', page.page);
+    this.pull();
   }
 
   build() {
@@ -109,6 +149,19 @@ struct KeyboardPage {
       .padding({ left: 8, right: 8 })
 
       Row() {
+        if (this.pageNo > 0) {
+          Row() {
+            Text('‹')
+              .fontSize(18)
+              .fontColor(this.dark ? '#F2F2F5' : '#1A1A1A')
+              .textAlign(TextAlign.Center)
+          }
+          .width(28)
+          .height(28)
+          .justifyContent(FlexAlign.Center)
+          .borderRadius(6)
+          .onClick(() => this.prevPage())
+        }
         Scroll() {
           Row() {
             ForEach(this.candidates, (text: string, i: number) => {
@@ -132,14 +185,17 @@ struct KeyboardPage {
         .layoutWeight(1)
         .align(Alignment.Start)
         if (this.hasMore) {
-          Text('›')
-            .fontSize(18)
-            .fontColor(this.dark ? '#F2F2F5' : '#1A1A1A')
-            .width(28)
-            .textAlign(TextAlign.Center)
-            .onClick(() => {
-              RimeEngine.pageNext();
-            })
+          Row() {
+            Text('›')
+              .fontSize(18)
+              .fontColor(this.dark ? '#F2F2F5' : '#1A1A1A')
+              .textAlign(TextAlign.Center)
+          }
+          .width(28)
+          .height(28)
+          .justifyContent(FlexAlign.Center)
+          .borderRadius(6)
+          .onClick(() => this.nextPage())
         }
       }
       .width('100%')
