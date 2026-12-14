@@ -862,6 +862,23 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       this.recentResult.set(sym, true);
       return true;
     }
+    // 非组合态退格：librime 对「空组合」的 BackSpace 也回「已处理」，宿主收不到这个键，
+    // 字就删不掉（12-14 真机三载体 0 删即此）。这种情况由 IME 自己删光标前一个字符；
+    // 方向是 deleteForward（鸿蒙的 forward=光标前），见 deleteBeforeCursor。
+    if (sym === XK_BACKSPACE && this.shiftDownAt === 0 && this.client !== undefined) {
+      const backCtx = RimeEngine.context();
+      if (backCtx.preedit.length === 0 && backCtx.candidates.length === 0) {
+        this.clearLastCommit();
+        this.recentResult.set(sym, true);
+        const backClient: inputMethodEngine.InputClient = this.client;
+        this.enqueueEditorOp(async () => {
+          const ok: boolean = await this.deleteBeforeCursor(backClient, 1);
+          hilog.info(DOMAIN, TAG, 'idle backspace host delete ok=%{public}s', String(ok));
+          this.updatePanelVisibility();
+        });
+        return true;
+      }
+    }
     // 回车换行：只有编辑框明确声明 enterKeyType=NEWLINE（多行）时才由 IME 插入 '\n'。
     // Search/单行框的回车可能是「触发搜索/提交」，判定不了就不能接管（不许猜）。
     if (sym === XK_RETURN && this.enterKeyType === inputMethodEngine.ENTER_KEY_TYPE_NEWLINE) {
@@ -1285,9 +1302,9 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
    * 返回 true 表示这次退格已被处理，调用方**不要**再把 BackSpace 送给引擎或宿主，
    * 否则会删两次。
    *
-   * 真机风险：客户端的 deleteBackwardSync 可能是「假删除」（AirNotePad 已证实
-   * 返回成功但一个字都不删）。那种情况下用户第一次按「没反应」，第二次按就走普通
-   * 删字——因为记录在这里已经清空，所以不会删两次。
+   * 方向陷阱：鸿蒙 IME Kit 的 deleteBackward 删的是光标**后**（Android 习惯相反），
+   * 光标在末尾时「向后删」无内容可删，接口返回成功但文本不变。12-14 真机上的
+   * 「假删除」就是方向用错，删光标前必须走 deleteBeforeCursor（deleteForward）。
    */
   private undoLastCommit(): boolean {
     if (this.lastCommitText.length === 0) {
@@ -1312,7 +1329,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     // 日志只打长度，不打用户刚上屏的原文（隐私）
     hilog.info(DOMAIN, TAG, 'undo last commit n=%{public}d', n);
     // 代理对（emoji 等）时 JS 长度与 getTextIndexAtCursor 的单位可能不一致，
-    // start=cur-n 会算偏并误删已有文字；这种情况直接走 deleteBackwardSync。
+    // start=cur-n 会算偏并误删已有文字；这种情况直接走 deleteBeforeCursor。
     const asciiSafe: boolean = !/[\uD800-\uDFFF]/.test(text);
     this.enqueueEditorOp(async () => {
       let undone: boolean = false;
@@ -1333,11 +1350,9 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       if (undone) {
         return;
       }
-      try {
-        client.deleteBackwardSync(n);
+      const done: boolean = await this.deleteBeforeCursor(client, n);
+      if (done) {
         hilog.info(DOMAIN, TAG, 'undo commit deleted n=%{public}d', n);
-      } catch (e) {
-        hilog.warn(DOMAIN, TAG, 'undo commit delete failed: %{public}s', (e as Error).message);
       }
     });
     return true;
@@ -1395,8 +1410,71 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   }
 
   /**
-   * 删除已写入的预上屏。返回 false 说明该编辑框不支持删除
-   * （真机上浏览器编辑框的 deleteBackwardSync 是静默空操作），
+   * 删光标前的 n 个字符（退格语义）。
+   *
+   * 鸿蒙 IME Kit 的方向命名与 Android 相反：deleteForward 删光标**前**、deleteBackward
+   * 删光标**后**（官方中文文档：deleteForward「删除光标前固定长度的文本……实现退格键
+   * 功能」）。12-14 真机上的「假删除」就是方向用反——光标在末尾时向后删没有内容，
+   * 接口返回成功但文本不变。这里统一走 forward，并用 getTextIndexAtCursor 前后差值
+   * 确认真的删掉了（TextInput/Search 的 sync 删除异步落地，需要轮询）；
+   * 轮询仍不动时才退回异步版一次。
+   */
+  private async deleteBeforeCursor(client: inputMethodEngine.InputClient, n: number): Promise<boolean> {
+    if (n <= 0) {
+      return true;
+    }
+    const before: number = await this.readCursorIndex(client);
+    try {
+      client.deleteForwardSync(n);
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'deleteForwardSync failed: %{public}s', (e as Error).message);
+    }
+    // TextInput/Search 的 sync 删除是**异步落地**的：立刻读索引还是旧值，若据此再调
+    // 异步版就会双删（12-14 真机：一次 ⌫ 删 2 字）。这里轮询等索引变化，仍不动才兜底。
+    let after: number = await this.waitCursorChange(client, before, 5, 20);
+    let deleted: number = before >= 0 && after >= 0 ? before - after : -1;
+    if (before >= 0 && deleted <= 0) {
+      // sync 空操作：部分宿主的 deleteForwardSync 不生效，异步版可能有效
+      try {
+        const ok: boolean = await client.deleteForward(n);
+        hilog.info(DOMAIN, TAG, 'deleteForward async ok=%{public}s n=%{public}d', String(ok), n);
+      } catch (e) {
+        hilog.warn(DOMAIN, TAG, 'deleteForward async failed: %{public}s', (e as Error).message);
+      }
+      after = await this.waitCursorChange(client, before, 5, 20);
+      deleted = after >= 0 ? before - after : -1;
+    }
+    hilog.info(DOMAIN, TAG, 'deleteBeforeCursor n=%{public}d before=%{public}d after=%{public}d deleted=%{public}d',
+      n, before, after, deleted);
+    return before < 0 || deleted > 0;
+  }
+
+  /** 轮询光标索引，直到变化或轮次用完；返回最后一次读到的值 */
+  private async waitCursorChange(client: inputMethodEngine.InputClient, before: number,
+    tries: number, intervalMs: number): Promise<number> {
+    let idx: number = await this.readCursorIndex(client);
+    for (let i: number = 0; i < tries && before >= 0 && idx === before; i++) {
+      await new Promise<void>((resolve: () => void) => {
+        setTimeout(() => {
+          resolve();
+        }, intervalMs);
+      });
+      idx = await this.readCursorIndex(client);
+    }
+    return idx;
+  }
+
+  private async readCursorIndex(client: inputMethodEngine.InputClient): Promise<number> {
+    try {
+      return await client.getTextIndexAtCursor();
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'cursor index read failed: %{public}s', (e as Error).message);
+      return -1;
+    }
+  }
+
+  /**
+   * 删除已写入的预上屏。返回 false 说明该编辑框不支持删除，
    * 此时退回“组合态只显示在面板里”。
    */
   private async deletePreeditAsync(client: inputMethodEngine.InputClient): Promise<boolean> {
@@ -1405,23 +1483,16 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     }
     const n: number = this.preeditLen;
     this.preeditLen = 0;
-    try {
-      const ok: boolean = await client.deleteBackward(n);
-      hilog.debug(DOMAIN, TAG, 'deleteBackward n=%{public}d ok=%{public}s', n, String(ok));
-      if (!ok) {
-        this.inlinePreedit = false;
-        hilog.warn(DOMAIN, TAG, '编辑框不支持 deleteBackward，组合态改在面板显示');
-      }
-      return ok;
-    } catch (e) {
+    const ok: boolean = await this.deleteBeforeCursor(client, n);
+    if (!ok) {
       this.inlinePreedit = false;
-      hilog.error(DOMAIN, TAG, 'deleteBackward failed: %{public}s，组合态改在面板显示', (e as Error).message);
-      return false;
+      hilog.warn(DOMAIN, TAG, '编辑框不支持删除，组合态改在面板显示');
     }
+    return ok;
   }
 
   /**
-   * 组合态回显：自己维护预上屏（insertText + deleteBackward）。
+   * 组合态回显：自己维护预上屏（insertText + deleteForward）。
    * 不用 setPreviewText——它的 range 是“被替换文本的范围”，各编辑框实现不一致。
    */
   private syncEditor(consumed: boolean): void {
