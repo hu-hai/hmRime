@@ -162,6 +162,13 @@ export function buildSymbolRows(): KeyDef[][] {
 }
 
 /** 键高（vp）：两套布局都是 5 行 × 48 + 间距 */
+/**
+ * 软键盘总开关。
+ * 2026-12-14 起暂时关闭：收起键盘后记事本候选窗 y 轴下移、微信输入框宽度异常，
+ * 需要重新设计贴底/复位方案后再打开（见 docs/待办清单.md）。
+ * 关闭后状态栏不出现 ⌨ 入口、长按中/英也不弹键盘；页面与扩展代码保留待复用。
+ */
+export const SOFT_KEYBOARD_ENABLED: boolean = false;
 export const KEY_HEIGHT_VP: number = 46;
 /** 键盘整体高度（vp）；字母层与符号层行数一致，参数保留给调用方语义 */
 export function keyboardHeightVp(letterLayer: boolean, keyHeight: number = KEY_HEIGHT_VP): number {

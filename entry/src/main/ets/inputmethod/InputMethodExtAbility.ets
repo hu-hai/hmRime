@@ -22,7 +22,7 @@ import { readRequest, writeResult, exportDir, UserDictRequest, UserDictResult } 
 import { userDictExportTo, userDictImportFrom, userDictBackupNow, pushStatus } from '../common/RimeEngine';
 import { onStatusDrag, PointVp, SizeVp, StatusDragPhase } from '../common/StatusBarBus';
 import { registerHideKeyboard, registerSoftKeyHandler, requestKeyboardLayer } from '../common/KeyboardBus';
-import { altOf, keyboardHeightVp } from '../common/KeyboardLayout';
+import { altOf, keyboardHeightVp, SOFT_KEYBOARD_ENABLED } from '../common/KeyboardLayout';
 import type { KeyDef } from '../common/KeyboardLayout';
 // 学习开关（user_dict）只在 RimeEngine 初始化时设过一次，运行期切不动；
 // RimeEngine 归 engine-data 所有，这里直接调原生 option 接口补上 live 路径。
@@ -673,6 +673,10 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   }
 
   private showKeyboardPanel(): void {
+    if (!SOFT_KEYBOARD_ENABLED) {
+      hilog.info(DOMAIN, TAG, 'soft keyboard disabled, show ignored');
+      return;
+    }
     this.ensureKeyboardPanel().catch((e: BusinessError) => {
       hilog.warn(DOMAIN, TAG, 'show keyboard failed code=%{public}d', e.code);
     });
@@ -710,6 +714,11 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
 
   /** 状态窗「⌨」或长按 中/英：已显示就收，否则弹 */
   private toggleKeyboardPanel(): void {
+    // 软键盘暂时屏蔽（2026-12-14）：收起后候选窗 y 轴/宿主输入框宽度有残留问题，先不暴露入口。
+    if (!SOFT_KEYBOARD_ENABLED) {
+      hilog.info(DOMAIN, TAG, 'soft keyboard disabled, toggle ignored');
+      return;
+    }
     // 打的是“切换前”的状态，别写成 visible=（真机上会看起来反了）
     hilog.info(DOMAIN, TAG, 'keyboard toggle requested from visible=%{public}s', String(this.keyboardVisible));
     if (this.keyboardVisible) {

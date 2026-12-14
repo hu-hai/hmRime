@@ -14,6 +14,7 @@
  * 屏幕放不下时夹到「屏宽-48vp」。加新入口不需要改布局代码。
  */
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { SOFT_KEYBOARD_ENABLED } from '../../common/KeyboardLayout';
 import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { display } from '@kit.ArkUI';
@@ -219,7 +220,10 @@ struct StatusBarPanel {
   private builtinItems(): StatusItem[] {
     const out: StatusItem[] = [];
     out.push({ id: 'toggle', kind: 'toggle', text: this.ascii ? '英' : '中' });
-    out.push({ id: 'keyboard', kind: 'keyboard', text: '⌨' });
+    // 软键盘总开关关闭时不显示 ⌨ 入口（功能保留，重新设计后再打开）
+    if (SOFT_KEYBOARD_ENABLED) {
+      out.push({ id: 'keyboard', kind: 'keyboard', text: '⌨' });
+    }
     out.push({ id: 'symbol', kind: 'symbol', text: 'Ω' });
     out.push({ id: 'settings', kind: 'settings', text: '⚙' });
     return out;

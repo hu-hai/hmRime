@@ -343,3 +343,17 @@ if ($busSrc.IndexOf('  wantedLetterLayer = letterLayer;') -lt 0) {
   throw 'requestKeyboardLayer must store the wanted layer'
 }
 Write-Host 'ALL KEYBOARD LAYER REPLAY TESTS PASSED'
+# 21) soft keyboard is disabled until it is redesigned: the flag must stay off until the
+#     hide-residual bugs (candidate y offset, host input width) are fixed, and every entry
+#     point must be guarded.
+if ($layoutSrc.IndexOf('export const SOFT_KEYBOARD_ENABLED: boolean = false;') -lt 0) {
+  throw 'soft keyboard must stay disabled until redesigned'
+}
+if ($extSrc.IndexOf('if (!SOFT_KEYBOARD_ENABLED) {') -lt 0) {
+  throw 'extension entry points must be guarded by SOFT_KEYBOARD_ENABLED'
+}
+$statusSrc = (Get-Content (Join-Path $root 'entry\src\main\ets\inputmethod\pages\StatusBar.ets') -Encoding UTF8) -join "`n"
+if ($statusSrc.IndexOf('if (SOFT_KEYBOARD_ENABLED) {') -lt 0) {
+  throw 'status bar keyboard chip must be hidden while the flag is off'
+}
+Write-Host 'ALL SOFT KEYBOARD GATE TESTS PASSED'
