@@ -146,14 +146,6 @@ const KEYCODE_SHIFT_RIGHT = 2048;
  */
 const XK_DELETE = 0xFFFF;
 
-/** 上屏后回删的时间窗：超过这么久再按退格就是普通删字 */
-const UNDO_COMMIT_WINDOW_MS = 5000;
-/**
- * 上屏刚结束时宿主自己也会发一次光标变化；这段时间内的光标事件不算「用户动了光标」，
- * 否则撤销永远不生效。（取 600ms：人手挪光标远大于这个间隔）
- */
-const UNDO_COMMIT_CURSOR_GRACE_MS = 600;
-
 export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   private client: inputMethodEngine.InputClient | undefined = undefined;
   private controller: inputMethodEngine.KeyboardController | undefined = undefined;
@@ -197,12 +189,6 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   /** Shift 单独按一下 = 中英切换 */
   private shiftDownAt: number = 0;
   private otherKeyDuringShift: boolean = false;
-  /**
-   * 刚上屏的整段文字与时刻：组合态为空时按一次退格整段撤回（Rime/微信同款），
-   * 期间只要有新输入或光标变化就清掉，避免误删用户自己打的字。
-   */
-  private lastCommitText: string = '';
-  private lastCommitAt: number = 0;
   /** 组合态回车被消费的时刻：用于连 keyUp 一起吃掉，避免浏览器地址栏拿 keyUp 去导航 */
   private enterConsumedAt: number = 0;
   /** 上一次「组合态提交」按键的真实 keyCode（回车与空格同码 2050 时靠它配对 keyUp） */
@@ -328,8 +314,6 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
         this.controller = kbController;
         this.client = textClient;
         this.preeditLen = 0;
-        // 换输入框了：上一段上屏的撤销记录不能再跨框生效
-        this.clearLastCommit();
         this.shiftDownAt = 0;
         this.otherKeyDuringShift = false;
         // 诊断：扩展进程的 filesDir 到底是什么（app 与扩展可能不是同一个沙箱）
@@ -359,7 +343,6 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       // 会话结束时首装提示随面板一起作废，避免下次 inputStart 把 flag 带进来
       this.deployStatusPanel = false;
       this.keyboardHidePending = false;
-      this.clearLastCommit();
       // 切走时可能还按着 Shift（keyUp 收不到）：复位，否则回来以后字母全变大写直上屏
       this.shiftDownAt = 0;
       this.otherKeyDuringShift = false;
@@ -414,14 +397,6 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       this.caretX = x;
       this.caretY = y;
       this.caretH = height;
-      // 用户自己挪了光标（或在别处编辑过）：上屏撤销记录作废。
-      // 刚上屏那一瞬间宿主也会发一次光标变化，所以留一个宽限窗，
-      // 否则「上屏后按退格整段撤回」永远进不去。
-      if (this.lastCommitText.length > 0
-        && Date.now() - this.lastCommitAt > UNDO_COMMIT_CURSOR_GRACE_MS) {
-        hilog.debug(DOMAIN, TAG, 'caret moved after commit, undo record dropped');
-        this.clearLastCommit();
-      }
       if (this.panelVisible) {
         this.placePanel();
       }
@@ -710,7 +685,6 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     }
   }
 
-
   /** 在启用的方案之间循环切换（复用引擎侧的 cycleSchema，它会把新方案写回设置） */
   private cycleSchema(): void {
     const label: string = RimeEngine.cycleSchema(this.context);
@@ -891,19 +865,12 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       this.recentResult.clear();
       this.recentKeys.set(sym, now);
     }
-    // 退格：组合态为空、且 5s 内刚上屏过一整段 → 把那一整段撤回（Rime/微信同款）。
-    // 按住 Shift 时的退格不进这条分支，照旧交给引擎/宿主删一个字。
-    if (sym === XK_BACKSPACE && this.shiftDownAt === 0 && this.undoLastCommit()) {
-      this.recentResult.set(sym, true);
-      return true;
-    }
     // 非组合态退格：librime 对「空组合」的 BackSpace 也回「已处理」，宿主收不到这个键，
     // 字就删不掉（12-14 真机三载体 0 删即此）。这种情况由 IME 自己删光标前一个字符；
     // 方向是 deleteForward（鸿蒙的 forward=光标前），见 deleteBeforeCursor。
     if (sym === XK_BACKSPACE && this.shiftDownAt === 0 && this.client !== undefined) {
       const backCtx = RimeEngine.context();
       if (backCtx.preedit.length === 0 && backCtx.candidates.length === 0) {
-        this.clearLastCommit();
         this.recentResult.set(sym, true);
         const backClient: inputMethodEngine.InputClient = this.client;
         this.enqueueEditorOp(async () => {
@@ -929,7 +896,6 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     }
     // Delete = 删光标后一个字符：组合态交给引擎处理，非组合态还给宿主自己删。
     if (sym === XK_DELETE && RimeEngine.context().preedit.length === 0) {
-      this.clearLastCommit();
       this.recentResult.set(sym, false);
       hilog.debug(DOMAIN, TAG, 'delete without composition, pass through');
       return false;
@@ -974,7 +940,6 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       const picked: boolean = RimeEngine.selectFromDigit(digit);
       hilog.info(DOMAIN, TAG, 'digit %{public}d picked=%{public}s', digit, String(picked));
       this.recentResult.set(sym, true);
-      this.clearLastCommit();
       // 越界（picked=false）时**不能**清组合，否则「按 7 无效」会把手心输入的候选清掉。
       this.syncEditor(picked);
       this.updatePanelVisibility();
@@ -993,10 +958,6 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     const consumed: boolean = this.safeKey(sym);
     this.recentResult.set(sym, consumed);
     this.syncEditor(consumed);
-    // 组合态里又有了编码：用户已经在输入下一段，上屏撤销记录作废
-    if (RimeEngine.context().preedit.length > 0) {
-      this.clearLastCommit();
-    }
     this.updatePanelVisibility();
     return consumed;
   }
@@ -1335,8 +1296,6 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     if (client === undefined) {
       return;
     }
-    // 记下「刚上屏的这一段」：组合态为空时按一次退格可以整段撤回
-    this.rememberCommit(text);
     this.enqueueEditorOp(async () => {
       await this.deletePreeditAsync(client);
       // 先用同步接口；Web 类编辑框（浏览器地址栏）上同步接口会“返回成功但不写入”，
@@ -1364,85 +1323,6 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       }
       this.updatePanelVisibility();
     });
-  }
-
-  /** 记一段「刚上屏」的文字，供退格整段撤回（只记长度有意义的整段，不记空串） */
-  private rememberCommit(text: string): void {
-    if (text.length === 0) {
-      return;
-    }
-    this.lastCommitText = text;
-    this.lastCommitAt = Date.now();
-  }
-
-  private clearLastCommit(): void {
-    this.lastCommitText = '';
-    this.lastCommitAt = 0;
-  }
-
-  /**
-   * 上屏后回删：组合态为空时按一次退格，把「刚上屏的那一段」整段撤掉。
-   *
-   * 语义与 Rime/微信输入法一致：撤回的是**一段**，不是删一个字。
-   * 生效条件：5s 内、组合态为空、没有候选、期间没有新输入或光标变化
-   * （那些动作在上面各处 clearLastCommit）。
-   * 返回 true 表示这次退格已被处理，调用方**不要**再把 BackSpace 送给引擎或宿主，
-   * 否则会删两次。
-   *
-   * 方向陷阱：鸿蒙 IME Kit 的 deleteBackward 删的是光标**后**（Android 习惯相反），
-   * 光标在末尾时「向后删」无内容可删，接口返回成功但文本不变。12-14 真机上的
-   * 「假删除」就是方向用错，删光标前必须走 deleteBeforeCursor（deleteForward）。
-   */
-  private undoLastCommit(): boolean {
-    if (this.lastCommitText.length === 0) {
-      return false;
-    }
-    if (Date.now() - this.lastCommitAt > UNDO_COMMIT_WINDOW_MS) {
-      this.clearLastCommit();
-      return false;
-    }
-    const ctx = RimeEngine.context();
-    if (ctx.preedit.length > 0 || ctx.candidates.length > 0) {
-      return false;
-    }
-    const client = this.client;
-    if (client === undefined) {
-      this.clearLastCommit();
-      return false;
-    }
-    const n: number = this.lastCommitText.length;
-    const text: string = this.lastCommitText;
-    this.clearLastCommit();
-    // 日志只打长度，不打用户刚上屏的原文（隐私）
-    hilog.info(DOMAIN, TAG, 'undo last commit n=%{public}d', n);
-    // 代理对（emoji 等）时 JS 长度与 getTextIndexAtCursor 的单位可能不一致，
-    // start=cur-n 会算偏并误删已有文字；这种情况直接走 deleteBeforeCursor。
-    const asciiSafe: boolean = !/[\uD800-\uDFFF]/.test(text);
-    this.enqueueEditorOp(async () => {
-      let undone: boolean = false;
-      try {
-        if (asciiSafe) {
-          const cur: number = await client.getTextIndexAtCursor();
-          const start: number = cur - n >= 0 ? cur - n : 0;
-          await client.selectByRange({ start: start, end: cur });
-          client.insertTextSync('');
-          const after: number = await client.getTextIndexAtCursor();
-          undone = after === start;
-          hilog.info(DOMAIN, TAG, 'undo via select+insert: cur=%{public}d start=%{public}d after=%{public}d ok=%{public}s',
-            cur, start, after, undone ? 'true' : 'false');
-        }
-      } catch (e) {
-        hilog.warn(DOMAIN, TAG, 'undo select+insert failed: %{public}s', (e as Error).message);
-      }
-      if (undone) {
-        return;
-      }
-      const done: boolean = await this.deleteBeforeCursor(client, n);
-      if (done) {
-        hilog.info(DOMAIN, TAG, 'undo commit deleted n=%{public}d', n);
-      }
-    });
-    return true;
   }
 
   /**
@@ -1484,7 +1364,6 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     if (client === undefined || text.length === 0) {
       return;
     }
-    this.rememberCommit(text);
     this.enqueueEditorOp(async () => {
       try {
         client.insertTextSync(text);
@@ -2314,7 +2193,6 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     }, 60000);
     hilog.info(DOMAIN, TAG, 'memory sampling started');
   }
-
 
   /**
    * 用户词典互导：设置页把请求写进共享目录，这里轮询执行（LevelDB 只能在扩展进程打开）。
