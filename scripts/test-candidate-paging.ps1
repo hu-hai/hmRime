@@ -357,3 +357,25 @@ if ($statusSrc.IndexOf('if (SOFT_KEYBOARD_ENABLED) {') -lt 0) {
   throw 'status bar keyboard chip must be hidden while the flag is off'
 }
 Write-Host 'ALL SOFT KEYBOARD GATE TESTS PASSED'
+# 22) 官方 Rime key_binder 语义由扩展自己实现，且 rime 侧不再重复绑定：
+#     组合态 `,`/`.` 翻页走 pageNext/pagePrev（面板页号同步）；`;`/`'` 官方无绑定，保持标点上屏。
+if ($extSrc.IndexOf('if ((sym === XK_COMMA || sym === XK_PERIOD) && RimeEngine.context().preedit.length > 0) {') -lt 0) {
+  throw 'comma/period must page through the engine wrapper while composing'
+}
+if ($extSrc.IndexOf('XK_SEMICOLON') -ge 0) {
+  throw 'semicolon must keep punctuator behaviour (no candidate binding in official rime)'
+}
+$rimeDefaults = (Get-Content (Join-Path $root 'entry\src\main\resources\rawfile\rime\default.yaml') -Encoding UTF8) -join "`n"
+if ($rimeDefaults.IndexOf('paging_with_comma_period') -ge 0) {
+  throw 'rime key_binder must not page on comma/period any more (single path)'
+}
+Write-Host 'ALL PUNCT KEYBIND TESTS PASSED'
+# 23) unicodeChar 为 0 的按键（注入器、按物理键位转发的宿主）必须能用 keyCode 兜底，
+#     否则 keyEvent 通道先拿到键却返回 -1、宿主那边什么都不打。
+if ($extSrc.IndexOf('return this.keyCodeToSym(code);') -lt 0) {
+  throw 'toKeysym must fall back to keyCodeToSym when unicodeChar is missing'
+}
+if ($extSrc -match "toKeysym[\s\S]{0,600}return -1;") {
+  throw 'toKeysym must not return -1 before the keyCode fallback'
+}
+Write-Host 'ALL KEYCODE FALLBACK TESTS PASSED'

@@ -30,7 +30,8 @@ import { getOption, setOption } from 'libhmrime.so';
 import { loadSettings, persistSettings, subscribeSettings, settingsVersion, RimeSettings, requestSettings, publishSnapshot, subscribeSettingsRequest } from '../common/Settings';
 import {
   RimeEngine, CandidatePage, initPanelState, panelStorage, KEY_STATUS, KEY_ERROR,
-  XK_BACKSPACE, XK_RETURN, XK_ESCAPE, XK_LEFT, XK_UP, XK_RIGHT, XK_DOWN, XK_PRIOR, XK_NEXT
+  XK_BACKSPACE, XK_RETURN, XK_ESCAPE, XK_LEFT, XK_UP, XK_RIGHT, XK_DOWN, XK_PRIOR, XK_NEXT,
+  XK_COMMA, XK_PERIOD
 } from '../common/RimeEngine';
 
 const DOMAIN = 0x0A21;
@@ -943,6 +944,21 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       hilog.debug(DOMAIN, TAG, 'delete without composition, pass through');
       return false;
     }
+    // 官方 Rime 的 `paging_with_comma_period`（rawfile/rime/key_bindings.yaml:34）：
+    // 组合态 `,` 回翻、`.` 前翻。和 `=`/`-` 一样改由这里拦下来走引擎同一套
+    // pageNext/pagePrev：交给 rime 的 key_binder 会绕开「面板页号同步」，错配期整页跳。
+    // `;`/`'` 官方 key_bindings 里没有绑定，保持标点上屏，不动。
+    if ((sym === XK_COMMA || sym === XK_PERIOD) && RimeEngine.context().preedit.length > 0) {
+      const punctPage: CandidatePage | null =
+        sym === XK_PERIOD ? RimeEngine.pageNext() : RimeEngine.pagePrev();
+      hilog.info(DOMAIN, TAG, 'page %{public}s moved=%{public}s (key %{public}s)',
+        sym === XK_PERIOD ? 'next' : 'prev', String(punctPage !== null),
+        sym === XK_PERIOD ? '.' : ',');
+      this.recentResult.set(sym, true);
+      this.syncEditor(true);
+      this.updatePanelVisibility();
+      return true;
+    }
     // `=` / `-`（组合态且有候选）：也走引擎翻页，和 PageUp/PageDown 同一条路。
     // rime 的 key_binder 原本把 equal/minus 绑成 Page_Down/Page_Up（rawfile/rime/default.yaml），
     // 那条路绕开 pageNext/pagePrev 的「部署期等待 + publish」：面板页号滞后、错配期整页跳。
@@ -1240,47 +1256,10 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     if (code === KEYCODE_FORWARD_DEL) {
       return XK_DELETE;
     }
-    // 标点：正常情况下 unicodeChar 已经给出同样的 keysym，这里兜住 unicodeChar 为空的事件
-    if (code === KEYCODE_MINUS) {
-      return 0x2D;
-    }
-    if (code === KEYCODE_EQUALS) {
-      return 0x3D;
-    }
-    if (code === KEYCODE_COMMA) {
-      return 0x2C;
-    }
-    if (code === KEYCODE_PERIOD) {
-      return 0x2E;
-    }
-    if (code === KEYCODE_ENTER) {
-      return XK_RETURN;
-    }
-    if (code === KEYCODE_ESCAPE) {
-      return XK_ESCAPE;
-    }
-    if (code === KEYCODE_DPAD_UP) {
-      return XK_UP;
-    }
-    if (code === KEYCODE_DPAD_DOWN) {
-      return XK_DOWN;
-    }
-    if (code === KEYCODE_DPAD_LEFT) {
-      return XK_LEFT;
-    }
-    if (code === KEYCODE_DPAD_RIGHT) {
-      return XK_RIGHT;
-    }
-    if (code === KEYCODE_PAGE_UP) {
-      return XK_PRIOR;
-    }
-    if (code === KEYCODE_PAGE_DOWN) {
-      return XK_NEXT;
-    }
-    if (code === KEYCODE_SPACE) {
-      return 0x20;
-    }
-    return -1;
+    // 没给 unicodeChar 的客户端（注入器、按物理键位转发的宿主）：用 keyCode 兜底。
+    // 字母/数字/标点/方向键/翻页都在 keyCodeToSym 里——只在这里列一部分的话，
+    // keyEvent 通道先拿到键却返回 -1（不消费），宿主收到一个键码什么都打不出来。
+    return this.keyCodeToSym(code);
   }
 
   /**

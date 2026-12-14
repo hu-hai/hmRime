@@ -56,6 +56,9 @@ export const XK_DOWN = 0xFF54;
 export const XK_PRIOR = 0xFF55;
 export const XK_NEXT = 0xFF56;
 export const XK_SPACE = 0x0020;
+/** 官方 Rime key_binder 里参与「组合态翻页」的 ASCII 键（`;`/`'` 官方无绑定，补两个常量备用） */
+export const XK_COMMA = 0x002C;
+export const XK_PERIOD = 0x002E;
 
 /** 可用方案（与 rawfile/rime 下随包附带的 *.schema.yaml 对应） */
 export interface SchemaInfo {
