@@ -12,8 +12,9 @@ import {
   loadSettings, saveSettings, resetSettings, currentSettings, publishSettings, subscribeSettingsRequest, subscribeSnapshot, adoptSettings, requestSettings,
   RimeSettings, LAYOUT_HORIZONTAL, LAYOUT_VERTICAL } from '../common/Settings';
 import { RimeEngine, SCHEMAS, ENABLED_SCHEMAS, SchemaInfo } from '../common/RimeEngine';
-import { allSkins, Skin, loadSkinId, saveSkinId, loadCustomSkins, skinById, parseSkinText,
-  missingSkinFields, saveCustomSkin, copyAsCustom, updateCustomSkin, normalizeColor } from '../common/Skin';
+import { allSkins, Skin, loadSkinId, saveSkinId, loadCustomSkins, skinById, colorsOf,
+  parseSkinText, missingSkinFields, saveCustomSkin, copyAsCustom, skinText, saveSkinText,
+  SkinTextResult } from '../common/Skin';
 import { loadPhrases, savePhrases, countPhrases } from '../common/Phrases';
 import { exportUserDict } from '../common/Backup';
 import { UserDictRequest, UserDictResult, writeRequest, readResult, saveImportText } from '../common/UserDict';
@@ -35,6 +36,7 @@ import { PRIVACY_URL, TERMS_URL } from '../common/Links';
 import { KeyCode } from '@kit.InputKit';
 // 设置页的行组件（hover + focusable + 焦点描边；危险操作红字）在 pages/settings/ 下
 import { PcRow, PcLinkRow, SegChips, SettingsNavItem } from './settings/SettingRow';
+import { SkinPreview } from './settings/SkinPreview';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/SettingsPage';
@@ -60,10 +62,12 @@ struct Settings {
   @State skins: Skin[] = allSkins();
   /** 皮肤导入/复制/编辑的提示与编辑框 */
   @State skinHint: string = '';
-  @State editBack: string = '';
-  @State editText: string = '';
-  @State editAccent: string = '';
-  @State editHilite: string = '';
+  /** 当前皮肤的 YAML 文本（右侧编辑区）；选中/保存后刷新 */
+  @State skinYaml: string = '';
+  /** YAML 校验失败原因，空串表示没错 */
+  @State yamlError: string = '';
+  /** 预览用深色还是浅色配色 */
+  @State previewDark: boolean = false;
   /** 候选排布：horizontal 横排 / vertical 竖排 */
   @State layout: string = LAYOUT_HORIZONTAL;
   @State schemaId: string = 'luna_pinyin';
@@ -217,7 +221,7 @@ struct Settings {
     this.skinId = s.skin;
     this.layout = s.layout;
     this.refreshSchemas();
-    this.fillEditor();
+    this.refreshSkinText();
   }
 
   /**
@@ -431,25 +435,27 @@ struct Settings {
   private reloadSkins(): void {
     loadCustomSkins(this.ctx);
     this.skins = allSkins();
+    this.refreshSkinText();
   }
 
-  private fillEditor(): void {
-    const s: Skin = skinById(this.skinId);
-    this.editBack = s.back;
-    this.editText = s.text;
-    this.editAccent = s.accent;
-    this.editHilite = s.hilite;
+  /** 把当前选中皮肤序列化成 YAML 填进右侧编辑区（格式与写盘、与 Weasel 一致） */
+  private refreshSkinText(): void {
+    if (skinById(this.skinId) === undefined) {
+      return;
+    }
+    this.skinYaml = skinText(this.ctx, this.skinId);
+    this.yamlError = '';
   }
 
   private isCustomSkin(): boolean {
     return skinById(this.skinId).custom;
   }
 
-  /** 选中皮肤后顺便把编辑框填好（内置皮肤只读，复制后再改） */
+  /** 选中皮肤后顺便刷新右侧文本与预览 */
   private selectSkin(id: string): void {
     this.skinId = id;
     this.apply(this.curSkin(id), '皮肤 ' + skinById(id).label);
-    this.fillEditor();
+    this.refreshSkinText();
   }
 
   /** 导入皮肤文件（.yaml/.json，字段同 weasel preset_color_schemes，可一次含多个方案） */
@@ -524,40 +530,21 @@ struct Settings {
     this.selectSkin(id);
   }
 
-  /** 保存编辑框里的 4 个颜色到当前自定义皮肤 */
-  private saveSkinEdit(): void {
-    const s: Skin = skinById(this.skinId);
-    if (!s.custom) {
-      this.skinHint = '内置皮肤只读，先点「复制为自定义」';
+  /** 保存右侧 YAML 文本：校验通过才落盘，成功后立刻应用到候选窗并刷新预览 */
+  private saveSkinYaml(): void {
+    const result: SkinTextResult = saveSkinText(this.ctx, this.skinYaml, this.skinId);
+    if (result.error.length > 0) {
+      this.yamlError = result.error;
+      this.skinHint = '未保存：' + result.error;
       return;
     }
-    const missing: string[] = [];
-    if (normalizeColor(this.editBack).length === 0) {
-      missing.push('背景色');
-    }
-    if (normalizeColor(this.editText).length === 0) {
-      missing.push('文字色');
-    }
-    if (normalizeColor(this.editAccent).length === 0) {
-      missing.push('高亮色');
-    }
-    if (normalizeColor(this.editHilite).length === 0) {
-      missing.push('高亮底色');
-    }
-    if (missing.length > 0) {
-      this.skinHint = `颜色格式不对（要 #RRGGBB）：${missing.join('、')}`;
-      return;
-    }
-    const next: Skin | null = updateCustomSkin(this.ctx, this.skinId, this.editBack, this.editText,
-      this.editAccent, this.editHilite);
-    if (next === null) {
-      this.skinHint = '保存失败（文件写入失败）';
-      return;
-    }
+    this.yamlError = '';
     this.reloadSkins();
-    this.apply(this.curSkin(next.id), '皮肤 ' + next.label);
-    this.fillEditor();
-    this.skinHint = '已保存：' + next.label;
+    const saved: Skin = skinById(result.id);
+    this.skinId = result.id;
+    this.apply(this.curSkin(result.id), '皮肤 ' + saved.label);
+    this.refreshSkinText();
+    this.skinHint = `已保存 ${saved.label}（${saved.id}），候选窗下次显示即生效`;
   }
 
   private cur(simplified: boolean, punct: boolean): RimeSettings {
@@ -1327,112 +1314,23 @@ build() {
 
   @Builder skinPanel() {
     Scroll() {
-      Column({ space: $r('sys.float.padding_level2') }) {
-        Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
-          ForEach(this.skins, (sk: Skin) => {
-            Column() {
-              Text(sk.label)
-                .fontSize($r('sys.float.ohos_id_text_size_caption'))
-                .fontColor(sk.text)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-              Text(sk.id)
-                .fontSize($r('sys.float.ohos_id_text_size_caption'))
-                .fontColor($r('sys.color.font_tertiary'))
-                .margin({ top: 2 })
-            }
-            .width('31%')
-            .height(56)
-            .margin({ right: '3.5%', bottom: $r('sys.float.padding_level2') })
-            .justifyContent(FlexAlign.Center)
-            .backgroundColor(sk.back)
-            .borderRadius($r('sys.float.corner_radius_level8'))
-            .border({
-              width: this.skinId === sk.id ? 2 : 1,
-              color: this.skinId === sk.id ? sk.accent : $r('sys.color.comp_divider')
-            })
-            .focusable(true)
-            .onClick(() => {
-              this.selectSkin(sk.id);
-              this.hint = '皮肤 ' + sk.label;
-            })
-          }, (sk: Skin) => sk.id)
+      Column({ space: $r('sys.float.padding_level4') }) {
+        if (this.narrow) {
+          Column({ space: $r('sys.float.padding_level4') }) {
+            this.skinLister(true)
+            this.skinEditor(true)
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+        } else {
+          Row({ space: $r('sys.float.padding_level6') }) {
+            this.skinLister(false)
+            this.skinEditor(false)
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Top)
         }
-        .width('100%')
-
-        Row({ space: $r('sys.float.padding_level2') }) {
-          Button('导入皮肤')
-            .fontSize($r('sys.float.ohos_id_text_size_body2'))
-            .height(32)
-            .onClick(() => { this.importSkin(); })
-          Button('复制为自定义')
-            .fontSize($r('sys.float.ohos_id_text_size_body2'))
-            .height(32)
-            .backgroundColor($r('sys.color.comp_background_tertiary'))
-            .fontColor($r('sys.color.font_primary'))
-            .onClick(() => { this.copyCurrentSkin(); })
-        }
-        .width('100%')
-
-        if (this.isCustomSkin()) {
-          Text('改色（#RRGGBB，保存后立即生效）')
-            .fontSize($r('sys.float.ohos_id_text_size_caption'))
-            .fontColor($r('sys.color.font_secondary'))
-            .width('100%')
-            .margin({ top: $r('sys.float.padding_level4') })
-          Row({ space: $r('sys.float.padding_level2') }) {
-            Text('背景')
-              .fontSize($r('sys.float.ohos_id_text_size_caption'))
-              .fontColor($r('sys.color.font_secondary'))
-              .width(44)
-            TextInput({ text: this.editBack, placeholder: '#RRGGBB' })
-              .layoutWeight(1)
-              .height(36)
-              .onChange((v: string) => { this.editBack = v; })
-          }.width('100%')
-          Row({ space: $r('sys.float.padding_level2') }) {
-            Text('文字')
-              .fontSize($r('sys.float.ohos_id_text_size_caption'))
-              .fontColor($r('sys.color.font_secondary'))
-              .width(44)
-            TextInput({ text: this.editText, placeholder: '#RRGGBB' })
-              .layoutWeight(1)
-              .height(36)
-              .onChange((v: string) => { this.editText = v; })
-          }.width('100%')
-          Row({ space: $r('sys.float.padding_level2') }) {
-            Text('高亮字')
-              .fontSize($r('sys.float.ohos_id_text_size_caption'))
-              .fontColor($r('sys.color.font_secondary'))
-              .width(44)
-            TextInput({ text: this.editAccent, placeholder: '#RRGGBB' })
-              .layoutWeight(1)
-              .height(36)
-              .onChange((v: string) => { this.editAccent = v; })
-          }.width('100%')
-          Row({ space: $r('sys.float.padding_level2') }) {
-            Text('高亮底')
-              .fontSize($r('sys.float.ohos_id_text_size_caption'))
-              .fontColor($r('sys.color.font_secondary'))
-              .width(44)
-            TextInput({ text: this.editHilite, placeholder: '#RRGGBB' })
-              .layoutWeight(1)
-              .height(36)
-              .onChange((v: string) => { this.editHilite = v; })
-          }.width('100%')
-          Button('保存颜色')
-            .fontSize($r('sys.float.ohos_id_text_size_body2'))
-            .height(32)
-            .width('100%')
-            .onClick(() => { this.saveSkinEdit(); })
-        }
-        if (this.skinHint.length > 0) {
-          Text(this.skinHint)
-            .fontSize($r('sys.float.ohos_id_text_size_caption'))
-            .fontColor($r('sys.color.warning'))
-            .width('100%')
-        }
-        Text('内置：浅色 / 棕褐 / 深色 / 墨黑 + 小狼毫 Apathy / Aqua / Lost Temple；导入的皮肤存到 files/rime-user/skin/。')
+        Text('内置：素白 / 宣纸 / 夜墨 / 墨韵 + 小狼毫 Apathy / Aqua / Lost Temple；导入与自定义皮肤存到 files/rime-user/skin/。')
           .fontSize($r('sys.float.ohos_id_text_size_caption'))
           .fontColor($r('sys.color.font_secondary'))
           .width('100%')
@@ -1445,6 +1343,150 @@ build() {
     .height('100%')
     .backgroundColor($r('app.color.hm_page_bg'))
     .scrollBar(BarState.Auto)
+  }
+
+  /** 左侧皮肤列表：每行＝色块缩略 + 名称 + 标记，点击即应用 */
+  @Builder skinLister(fullWidth: boolean) {
+    Column({ space: 2 }) {
+      Text('皮肤列表')
+        .fontSize($r('sys.float.ohos_id_text_size_caption'))
+        .fontColor($r('sys.color.font_secondary'))
+        .width('100%')
+        .padding({ left: 8, bottom: 4 })
+      ForEach(this.skins, (sk: Skin) => {
+        Row({ space: 8 }) {
+          // 缩略：底 3 条竖色：底色 / 文字色 / 高亮色
+          Row() {
+            Column().width(6).height('100%').backgroundColor(sk.back)
+            Column().width(6).height('100%').backgroundColor(sk.text)
+            Column().width(6).height('100%').backgroundColor(sk.accent)
+          }
+          .height(24)
+          .clip(true)
+          .borderRadius(4)
+          .border({ width: 1, color: $r('sys.color.comp_divider') })
+          Column({ space: 2 }) {
+            Text(sk.label)
+              .fontSize($r('sys.float.ohos_id_text_size_body2'))
+              .fontColor($r('sys.color.font_primary'))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text(sk.custom ? `自定义 · ${sk.id}` : `内置 · ${sk.id}`)
+              .fontSize($r('sys.float.ohos_id_text_size_caption'))
+              .fontColor($r('sys.color.font_secondary'))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+          if (this.skinId === sk.id) {
+            Text('✓')
+              .fontSize($r('sys.float.ohos_id_text_size_body2'))
+              .fontColor($r('sys.color.comp_background_emphasize'))
+          }
+        }
+        .width('100%')
+        .height(46)
+        .padding({ left: 8, right: 8 })
+        .borderRadius($r('sys.float.corner_radius_level8'))
+        .backgroundColor(this.skinId === sk.id ? $r('sys.color.comp_background_secondary') : Color.Transparent)
+        .focusable(true)
+        .onClick(() => {
+          this.selectSkin(sk.id);
+          this.hint = '皮肤 ' + sk.label;
+        })
+      }, (sk: Skin) => sk.id)
+    }
+    .width(fullWidth ? '100%' : 248)
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  /** 右侧：预览 + 操作 + YAML 编辑，保存后立即生效 */
+  @Builder skinEditor(fullWidth: boolean) {
+    Column({ space: $r('sys.float.padding_level2') }) {
+      SkinPreview({
+        colors: colorsOf(this.skinId, this.previewDark),
+        vertical: this.layout === LAYOUT_VERTICAL
+      })
+        .width('100%')
+
+      Row({ space: 6 }) {
+        SegChips({
+          labels: ['浅色预览', '深色预览'],
+          selected: this.previewDark ? 1 : 0,
+          onPick: (index: number) => { this.previewDark = index === 1; }
+        })
+        Blank()
+        Text(skinById(this.skinId).id)
+          .fontSize($r('sys.float.ohos_id_text_size_caption'))
+          .fontColor($r('sys.color.font_tertiary'))
+      }
+      .width('100%')
+
+      Row({ space: $r('sys.float.padding_level2') }) {
+        Button('导入皮肤')
+          .fontSize($r('sys.float.ohos_id_text_size_body2'))
+          .height(32)
+          .onClick(() => { this.importSkin(); })
+        Button('复制为自定义')
+          .fontSize($r('sys.float.ohos_id_text_size_body2'))
+          .height(32)
+          .backgroundColor($r('sys.color.comp_background_tertiary'))
+          .fontColor($r('sys.color.font_primary'))
+          .onClick(() => { this.copyCurrentSkin(); })
+        Blank()
+        Text(this.isCustomSkin() ? '可直接编辑' : '内置只读，复制后可改')
+          .fontSize($r('sys.float.ohos_id_text_size_caption'))
+          .fontColor($r('sys.color.font_secondary'))
+      }
+      .width('100%')
+
+      Text('皮肤配置（与 weasel.custom.yaml 同构，颜色 0xBBGGRR）：')
+        .fontSize($r('sys.float.ohos_id_text_size_caption'))
+        .fontColor($r('sys.color.font_secondary'))
+        .width('100%')
+        .margin({ top: $r('sys.float.padding_level2') })
+
+      TextArea({ text: this.skinYaml, placeholder: '从 rime 皮肤配置里整段粘贴 preset_color_schemes 段' })
+        .fontSize($r('sys.float.ohos_id_text_size_caption'))
+        .width('100%')
+        .height(220)
+        .onChange((v: string) => {
+          this.skinYaml = v;
+          this.yamlError = '';
+        })
+
+      if (this.yamlError.length > 0) {
+        Text(this.yamlError)
+          .fontSize($r('sys.float.ohos_id_text_size_caption'))
+          .fontColor($r('sys.color.warning'))
+          .width('100%')
+          .maxLines(3)
+      }
+
+      Row({ space: $r('sys.float.padding_level2') }) {
+        Button('保存并应用')
+          .fontSize($r('sys.float.ohos_id_text_size_body2'))
+          .height(32)
+          .onClick(() => { this.saveSkinYaml(); })
+        Text('保存后候选窗下次显示即生效，不需要部署')
+          .fontSize($r('sys.float.ohos_id_text_size_caption'))
+          .fontColor($r('sys.color.font_secondary'))
+          .layoutWeight(1)
+      }
+      .width('100%')
+
+      if (this.skinHint.length > 0) {
+        Text(this.skinHint)
+          .fontSize($r('sys.float.ohos_id_text_size_caption'))
+          .fontColor($r('sys.color.font_secondary'))
+          .width('100%')
+          .maxLines(3)
+      }
+    }
+    .width(fullWidth ? '100%' : undefined)
+    .layoutWeight(fullWidth ? 0 : 1)
+    .alignItems(HorizontalAlign.Start)
   }
 
   // ================================================================ 子页：用户词典

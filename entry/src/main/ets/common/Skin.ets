@@ -643,6 +643,55 @@ export function serializeSkin(s: Skin): string {
   return lines.join('\n') + '\n';
 }
 
+/** 取某个皮肤的可编辑文本（与写盘格式一致，可直接贴回 Weasel/Squirrel） */
+export function skinText(context: common.Context, id: string): string {
+  return serializeSkin(skinById(id));
+}
+
+export interface SkinTextResult {
+  /** 保存成功后的皮肤 id；失败时为空串 */
+  id: string;
+  /** 失败原因，成功时为空串 */
+  error: string;
+}
+
+/**
+ * 保存用户贴进来的 YAML/JSON 文本。
+ *
+ * - 解析不出方案、缺必需字段、颜色不合法时不落盘，把原因交给设置页显示；
+ * - editingId 是当前正在编辑的自定义皮肤时沿用它的 id，避免同一个皮肤改两次变成两个；
+ * - 其它情况按文本里的 id 新建（saveCustomSkin 会补 u_ 前缀）。
+ */
+export function saveSkinText(context: common.Context, text: string, editingId: string): SkinTextResult {
+  const missing: string = missingSkinFields(text);
+  if (missing.length > 0) {
+    return { id: '', error: `缺少必需字段：${missing}` };
+  }
+  const parsed: SkinParseResult = parseSkinText(text, true);
+  if (parsed.error.length > 0) {
+    return { id: '', error: parsed.error };
+  }
+  if (parsed.skins.length === 0) {
+    return { id: '', error: '没有解析到方案：需要有 preset_color_schemes/<方案名>: 段，或顶层 back_color 等字段' };
+  }
+  const next: Skin = cloneSkin(parsed.skins[0]);
+  const editing: Skin = skinById(editingId);
+  if (editing.custom && next.id.length === 0) {
+    next.id = editing.id;
+  }
+  if (editing.custom && safeId(next.id) === safeId(editing.id)) {
+    next.id = editing.id;
+  }
+  if (next.label.length === 0) {
+    next.label = '自定义皮肤';
+  }
+  const saved: string = saveCustomSkin(context, next);
+  if (saved.length === 0) {
+    return { id: '', error: '写入皮肤文件失败' };
+  }
+  return { id: saved, error: '' };
+}
+
 function safeId(id: string): string {
   let out: string = '';
   for (let i = 0; i < id.length; i++) {

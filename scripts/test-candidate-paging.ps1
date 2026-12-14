@@ -379,3 +379,17 @@ if ($extSrc -match "toKeysym[\s\S]{0,600}return -1;") {
   throw 'toKeysym must not return -1 before the keyCode fallback'
 }
 Write-Host 'ALL KEYCODE FALLBACK TESTS PASSED'
+# 24) 皮肤页：左列表 + 右预览 + YAML 文本编辑（2026-12-14 改版）
+$skinSrc = Get-Content -Raw -Encoding UTF8 'entry/src/main/ets/common/Skin.ets'
+$previewSrc = Get-Content -Raw -Encoding UTF8 'entry/src/main/ets/pages/settings/SkinPreview.ets'
+$settingsSrc = Get-Content -Raw -Encoding UTF8 'entry/src/main/ets/pages/Settings.ets'
+if ($skinSrc.IndexOf('export function saveSkinText(') -lt 0) { throw 'Skin.ets: saveSkinText missing' }
+if ($skinSrc.IndexOf('export function skinText(') -lt 0) { throw 'Skin.ets: skinText missing' }
+if ($previewSrc.IndexOf('@Prop colors: SkinColors') -lt 0) { throw 'SkinPreview: colors prop missing' }
+if ($previewSrc.IndexOf('colors.hilite') -lt 0) { throw 'SkinPreview: selected candidate must use hilite color' }
+foreach ($needle in @('.width(fullWidth ? ''100%'' : 248)', 'SkinPreview({', 'saveSkinText(this.ctx', 'refreshSkinText()')) {
+  if ($settingsSrc.IndexOf($needle) -lt 0) { throw "Settings.ets: missing $needle" }
+}
+# 旧的内置皮肤 4 色输入框必须已经退场（改由 YAML 文本承担）
+if ($settingsSrc.IndexOf('this.editBack') -ge 0) { throw 'Settings.ets: legacy color inputs still referenced' }
+Write-Host 'ALL SKIN PANEL TESTS PASSED'
