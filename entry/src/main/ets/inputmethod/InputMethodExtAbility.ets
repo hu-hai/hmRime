@@ -498,7 +498,21 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     if (code <= 0) {
       return;
     }
-    if (action !== '' && action !== 'space') {
+    if (action === 'space') {
+      // 空格键的 label 是中文「空格」，不能当字符上屏（真机 16:05：sym 变成「空」，
+      // 引擎不认，观感就是「空格没反应」）。组合态交给引擎（提交首选/上屏原始串），
+      // 非组合态直接写一个空格。
+      const spCtx = RimeEngine.context();
+      if (spCtx.preedit.length > 0 || spCtx.candidates.length > 0) {
+        this.safeKey(0x20, 0);
+        this.syncEditor(true);
+        this.updatePanelVisibility();
+      } else {
+        this.insertAndClear(' ');
+      }
+      return;
+    }
+    if (action !== '') {
       // 退格/回车/Tab/方向键/ESC：与硬件裸键同一套处理
       this.processThinKey(code);
       return;
@@ -513,9 +527,30 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     // 没有组合态就直接把字符写进编辑框；有组合态仍交给引擎选词。
     const ctx = RimeEngine.context();
     const composing: boolean = ctx.preedit.length > 0 || ctx.candidates.length > 0;
+    // 软键盘的 = / - 没有 action 标示（label 就是字符本身），不能当普通符号送进引擎：
+    // rime-ice 方案里没有 key_binder 绑定，引擎会把它当字符插进组字串（真机 16:05：
+    // 「你好你好=」）。组合态下显式走引擎翻页，与 PageUp/PageDown 同一条路。
+    if (!shift && (sym === 0x3D || sym === 0x2D) && ctx.candidates.length > 0) {
+      const eqPage: CandidatePage | null = sym === 0x3D ? RimeEngine.pageNext() : RimeEngine.pagePrev();
+      hilog.info(DOMAIN, TAG, 'page %{public}s moved=%{public}s (soft key %{public}s)',
+        sym === 0x3D ? 'next' : 'prev', String(eqPage !== null), sym === 0x3D ? '=' : '-');
+      this.syncEditor(true);
+      this.updatePanelVisibility();
+      return;
+    }
     if (!shift && sym >= 0x30 && sym <= 0x39 && !composing) {
       this.insertAndClear(base);
       return;
+    }
+    // Shift 的符号键按 PC 键位语义**直上屏**上档字符（⇧+/ → ?）：送进引擎会被
+    // rime-ice 的 punctuator 当成「/ 的标点候选」处理，出不来 ?（真机 16:15 复现：
+    // preedit 变成「、」）。只在非组合态做，组合态仍交给引擎当普通符号。
+    if (shift && !composing) {
+      const alt: string = altOf(base);
+      if (alt.length > 0) {
+        this.insertAndClear(alt);
+        return;
+      }
     }
     // Shift 传 kShiftMask(=1)，由 librime 自己决定大小写，避免两层都转一次
     const consumed: boolean = sym > 0 && this.safeKey(sym, shift ? 1 : 0);
