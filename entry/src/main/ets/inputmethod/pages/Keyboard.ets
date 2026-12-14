@@ -91,54 +91,66 @@ struct KeyboardPage {
     .backgroundColor(this.dark ? '#1F1F23' : '#E8E8EC')
   }
 
-  /** 组字 + 候选条：键盘模式下它就是候选窗（平台同类型只允许一个面板） */
+  /** 组字 + 候选条：键盘模式下它就是候选窗（平台同类型只允许一个面板）。
+   *  软键盘场景按两行显示：上面一行是拼音（组字串），下面一行是候选。 */
   @Builder
   Strip() {
-    Row() {
-      Text(this.preedit.length > 0 ? this.preedit : ' ')
-        .fontSize(15)
-        .fontColor('#8AB4F8')
-        .maxLines(1)
-        .margin({ right: 10 })
-      Scroll() {
-        Row() {
-          ForEach(this.candidates, (text: string, i: number) => {
-            Text(`${i + 1}.${text}`)
-              .fontSize(16)
-              .fontColor(i === this.highlighted ? '#FFFFFF' : (this.dark ? '#ECECF1' : '#1A1A1A'))
-              .backgroundColor(i === this.highlighted ? '#0A6CFF' : Color.Transparent)
-              .borderRadius(6)
-              .padding({ left: 8, right: 8, top: 2, bottom: 2 })
-              .margin({ right: 4 })
-              .onClick(() => {
-                // 当前页内 1-based 序号：Rime 的全局序号翻页后会选错行
-                if (RimeEngine.selectFromDigit(i + 1)) {
-                  hilog.info(DOMAIN, TAG, 'strip select %{public}d', i + 1);
-                }
-              })
-          }, (text: string, i: number) => `${i}-${text}`)
+    Column() {
+      Row() {
+        Text(this.preedit.length > 0 ? this.preedit : ' ')
+          .fontSize(15)
+          .fontColor('#8AB4F8')
+          .maxLines(1)
+          .width('100%')
+      }
+      .width('100%')
+      .height(22)
+      .alignItems(VerticalAlign.Center)
+      .padding({ left: 8, right: 8 })
+
+      Row() {
+        Scroll() {
+          Row() {
+            ForEach(this.candidates, (text: string, i: number) => {
+              Text(`${i + 1}.${text}`)
+                .fontSize(16)
+                .fontColor(i === this.highlighted ? '#FFFFFF' : (this.dark ? '#ECECF1' : '#1A1A1A'))
+                .backgroundColor(i === this.highlighted ? '#0A6CFF' : Color.Transparent)
+                .borderRadius(6)
+                .padding({ left: 8, right: 8, top: 2, bottom: 2 })
+                .margin({ right: 4 })
+                .onClick(() => {
+                  // 当前页内 1-based 序号：Rime 的全局序号翻页后会选错行
+                  if (RimeEngine.selectFromDigit(i + 1)) {
+                    hilog.info(DOMAIN, TAG, 'strip select %{public}d', i + 1);
+                  }
+                })
+            }, (text: string, i: number) => `${i}-${text}`)
+          }
+        }
+        .scrollable(ScrollDirection.Horizontal)
+        .layoutWeight(1)
+        .align(Alignment.Start)
+        if (this.hasMore) {
+          Text('›')
+            .fontSize(18)
+            .fontColor(this.dark ? '#F2F2F5' : '#1A1A1A')
+            .width(28)
+            .textAlign(TextAlign.Center)
+            .onClick(() => {
+              RimeEngine.pageNext();
+            })
         }
       }
-      .scrollable(ScrollDirection.Horizontal)
-      .layoutWeight(1)
-      .align(Alignment.Start)
-      if (this.hasMore) {
-        Text('›')
-          .fontSize(18)
-          .fontColor(this.dark ? '#F2F2F5' : '#1A1A1A')
-          .width(28)
-          .textAlign(TextAlign.Center)
-          .onClick(() => {
-            RimeEngine.pageNext();
-          })
-      }
+      .width('100%')
+      .height(34)
+      .alignItems(VerticalAlign.Center)
+      .padding({ left: 6, right: 6 })
     }
     .width('100%')
-    .height(36)
-    .alignItems(VerticalAlign.Center)
-    .padding({ left: 6, right: 6 })
+    .height(56)
+    .justifyContent(FlexAlign.Center)
   }
-
   @Builder
   KeyButton(k: KeyDef) {
     Text(this.labelOf(k))

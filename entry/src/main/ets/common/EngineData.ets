@@ -239,14 +239,15 @@ function pathExists(path: string): boolean {
 }
 
 /** 递归复制目录（备份用；rename 跨目录不保证原子，且 build 得留在原地继续部署） */
-function copyTree(src: string, dst: string): void {
+function copyTree(src: string, dst: string): boolean {
   ensureDir(dst);
   let names: string[] = [];
   try {
     names = fs.listFileSync(src);
   } catch (e) {
-    return;
+    return false;
   }
+  let ok: boolean = true;
   for (const name of names) {
     const from: string = `${src}/${name}`;
     const to: string = `${dst}/${name}`;
@@ -254,16 +255,66 @@ function copyTree(src: string, dst: string): void {
     try {
       st = fs.statSync(from);
     } catch (e) {
+      ok = false;
       continue;
     }
     if (st.isDirectory()) {
-      copyTree(from, to);
+      if (!copyTree(from, to)) {
+        ok = false;
+      }
       continue;
     }
-    try {
-      fs.copyFileSync(from, to);
-    } catch (e) {
-      hilog.warn(DOMAIN, TAG, 'backup copy %{public}s failed', from);
+    if (!copyFileChunked(from, to)) {
+      ok = false;
+    }
+  }
+  return ok;
+}
+
+/**
+ * 分块复制：**不能**用 fs.copyFileSync。
+ *
+ * 真机 2026-12-11 复盘：首装后 build/ 里是随包预编译的 13MB `luna_pinyin.table.bin`，
+ * 部署前保护带要把它复制成 build.bak，`fs.copyFileSync` 在大文件上走 sendfile/splice
+ * 这类零拷贝 syscall，而输入法扩展进程的沙箱把这类调用直接判死 —— 进程收到 SIGSYS
+ * （hilog 只有 `DFX_SignalHandler signo(31) Cpp Crash`，没有任何 ArkTS 异常），
+ * 表现就是「首装点输入框 → 输入法进程消失 → 没有面板」。
+ * 用 64KB 的 read/write 循环复制，路径上只有 openat/read/write/close，沙箱放行。
+ */
+function copyFileChunked(from: string, to: string): boolean {
+  let src: fs.File | null = null;
+  let dst: fs.File | null = null;
+  try {
+    src = fs.openSync(from, fs.OpenMode.READ_ONLY);
+    dst = fs.openSync(to, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+    const buf = new ArrayBuffer(64 * 1024);
+    let read: number = 0;
+    do {
+      read = fs.readSync(src.fd, buf);
+      if (read > 0) {
+        // writeSync 只收 ArrayBuffer 或 string；传 Uint8Array 会报
+        // 「Invalid argument. Write failed. Invalid arraybuffer or options」，
+        // 而且此时 openSync(TRUNC) 已经把目标截成 0 字节 —— 备份目录会是一堆空文件，
+        // 部署失败回滚时再把空备份 rename 回去，等于把可用 build 删了。
+        fs.writeSync(dst.fd, buf.slice(0, read));
+      }
+    } while (read > 0);
+    return true;
+  } catch (e) {
+    hilog.warn(DOMAIN, TAG, 'backup copy %{public}s failed: %{public}s', from, (e as BusinessError).message);
+    return false;
+  } finally {
+    if (src !== null) {
+      try {
+        fs.closeSync(src);
+      } catch (e) {
+      }
+    }
+    if (dst !== null) {
+      try {
+        fs.closeSync(dst);
+      } catch (e) {
+      }
     }
   }
 }
@@ -272,12 +323,24 @@ function copyTree(src: string, dst: string): void {
 export function beginDeployGuard(userDir: string): boolean {
   const build: string = `${userDir}/build`;
   let made: boolean = false;
+  hilog.info(DOMAIN, TAG, 'guard: begin exists=%{public}s', String(pathExists(build)));
   if (pathExists(build)) {
     removeTree(buildBackupDir(userDir));
-    copyTree(build, buildBackupDir(userDir));
-    made = true;
+    hilog.info(DOMAIN, TAG, 'guard: bak cleared');
+    const copied: boolean = copyTree(build, buildBackupDir(userDir));
+    hilog.info(DOMAIN, TAG, 'guard: copied=%{public}s', String(copied));
+    // 备份不完整就不要它：回滚时把半份/空的备份 rename 回 build，
+    // 比"不备份"更糟（2026-12-14 真机上两次「部署失败」就是空备份回滚后
+    // build 被清空，第三次只能从头重编 25 秒）。
+    if (copied && pathExists(`${buildBackupDir(userDir)}/luna_pinyin.schema.yaml`)) {
+      made = true;
+    } else {
+      removeTree(buildBackupDir(userDir));
+      hilog.warn(DOMAIN, TAG, 'guard: backup incomplete, discarded');
+    }
   } else {
     ensureDir(build);
+    hilog.info(DOMAIN, TAG, 'guard: mkdir done');
   }
   try {
     const file = fs.openSync(deployMarkerPath(userDir), fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
@@ -286,6 +349,7 @@ export function beginDeployGuard(userDir: string): boolean {
   } catch (e) {
     hilog.warn(DOMAIN, TAG, 'write deploy marker failed');
   }
+  hilog.info(DOMAIN, TAG, 'guard: end');
   return made;
 }
 
@@ -308,7 +372,8 @@ export function rollbackDeployGuard(userDir: string): boolean {
   }
   const build: string = `${userDir}/build`;
   const bak: string = buildBackupDir(userDir);
-  if (!pathExists(bak)) {
+  // 备份必须至少有一个方案编译产物才算「可用」；空备份回滚等于删 build。
+  if (!pathExists(bak) || !pathExists(`${bak}/luna_pinyin.schema.yaml`)) {
     removeTree(build);
     return false;
   }

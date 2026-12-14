@@ -38,8 +38,67 @@ const TAG = 'HmRime/Ext';
 
 const PANEL_WIDTH = 560;
 const PANEL_HEIGHT = 72;
-/** 键盘页顶部的组字/候选条高度（vp）：键盘模式下没有独立候选窗，候选画在这里 */
-const KEYBOARD_STRIP_VP = 44;
+/** 键盘页顶部的组字/候选条高度（vp）：键盘模式下没有独立候选窗，候选画在这里。
+ *  两行布局（2026-12-14）：上行拼音 22vp + 下行候选 34vp + 键盘页内边距，合计 60。 */
+const KEYBOARD_STRIP_VP = 60;
+
+/**
+ * 给面板 API 的 Promise 加超时。
+ *
+ * 为什么需要：真机 2026-12-11 19:16 实测，窗口被平台作废后 `panel.show()` 会
+ * **既不 resolve 也不 reject**，调用方永远停在 await 上，之后所有会话都沿用这个
+ * 死句柄（statusReady=true → existing.show()），表现是「点输入框，什么都没有」。
+ * 超时后返回 false，调用方丢句柄重建。
+ */
+function withTimeoutValue<T>(p: Promise<T>, ms: number): Promise<T | undefined> {
+  return new Promise<T | undefined>((resolve) => {
+    let done: boolean = false;
+    const timer: number = setTimeout(() => {
+      if (!done) {
+        done = true;
+        resolve(undefined);
+      }
+    }, ms);
+    p.then((v: T) => {
+      if (!done) {
+        done = true;
+        clearTimeout(timer);
+        resolve(v);
+      }
+    }).catch(() => {
+      if (!done) {
+        done = true;
+        clearTimeout(timer);
+        resolve(undefined);
+      }
+    });
+  });
+}
+
+function withTimeout(p: Promise<void>, ms: number): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    let done: boolean = false;
+    const timer: number = setTimeout(() => {
+      if (!done) {
+        done = true;
+        resolve(false);
+      }
+    }, ms);
+    p.then(() => {
+      if (!done) {
+        done = true;
+        clearTimeout(timer);
+        resolve(true);
+      }
+    }).catch(() => {
+      if (!done) {
+        done = true;
+        clearTimeout(timer);
+        resolve(false);
+      }
+    });
+  });
+}
 
 /**
  * 状态栏常驻面板开关。真机实测（2026-12-07）：STATUS_BAR 面板的 show() 在没有
@@ -1453,19 +1512,20 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   }
 
   private async createStatusBarOnce(): Promise<void> {
+    hilog.info(DOMAIN, TAG, 'status create entered ready=%{public}s panel=%{public}s',
+      String(this.statusReady), String(this.statusPanel !== undefined));
     if (this.statusReady) {
       // 会话重新开始：面板已建好，直接再显示一次
       const existing = this.statusPanel;
       if (existing !== undefined) {
-        try {
-          await existing.show();
+        // show() 在窗口被平台作废时会**既不 resolve 也不 reject**（真机 2026-12-11 19:16
+        // 实测：状态条窗口 dump 为空，日志只有 watchdog force hide，没有任何异常）。
+        // 所以这里必须带超时：等不到就当作句柄失效，丢掉重建。
+        const refreshed: boolean = await withTimeout(existing.show(), 800);
+        if (refreshed) {
           return;
-        } catch (e) {
-          // 切窗口/别人抢焦点时平台会把我们的窗口整个销毁（真机 2026-12-11 14:22 的
-          // OnDetachFromFrameNode id=1370 statusBar1），旧句柄 show() 只会报错。
-          // 这时必须丢弃句柄重建，否则状态条（含 ⌨ 入口）再也回不来。
-          hilog.warn(DOMAIN, TAG, 'status bar re-show failed, rebuilding');
         }
+        hilog.warn(DOMAIN, TAG, 'status bar re-show timed out, rebuilding');
       }
       // 空句柄或句柄已失效：清标志走下面的重建路径
       this.statusPanel = undefined;
@@ -1476,17 +1536,30 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
         type: inputMethodEngine.PanelType.STATUS_BAR,
         flag: inputMethodEngine.PanelFlag.FLG_FIXED
       };
-      const panel = await inputMethodEngine.getInputMethodAbility().createPanel(this.context, info);
+      const panel: inputMethodEngine.Panel | undefined = await withTimeoutValue(
+        inputMethodEngine.getInputMethodAbility().createPanel(this.context, info), 1500);
+      if (panel === undefined) {
+        hilog.warn(DOMAIN, TAG, 'status createPanel timed out');
+        return;
+      }
+      hilog.info(DOMAIN, TAG, 'status panel created');
       const d = display.getDefaultDisplaySync();
       const density: number = d.densityPixels > 0 ? d.densityPixels : 1;
       await panel.setUiContent('inputmethod/pages/StatusBar', panelStorage);
+      hilog.info(DOMAIN, TAG, 'status content set');
       await panel.resize(Math.round(84 * density), Math.round(30 * density));
       // 位置：有记忆位置就恢复（钳制在屏内），否则默认右上角，避开候选窗
       this.loadStatusPos();
       const start: PointVp = this.statusAnchorPx(Math.round(84 * density),
         Math.round(30 * density), density);
       await panel.moveTo(start.x, start.y);
-      await panel.show();
+      const shown: boolean = await withTimeout(panel.show(), 800);
+      if (!shown) {
+        hilog.warn(DOMAIN, TAG, 'status bar show timed out, dropping handle');
+        this.statusPanel = undefined;
+        this.statusReady = false;
+        return;
+      }
       this.statusPanel = panel;
       this.statusReady = true;
       // 状态窗口自己算展开/收起的尺寸（符号面板），这里只负责 resize + 右上角锚定

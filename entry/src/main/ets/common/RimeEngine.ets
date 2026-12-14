@@ -1,4 +1,4 @@
-﻿/**
+/**
  * librime 会话封装（进程内单例）。
  *
  * 设计要点：
@@ -678,53 +678,6 @@ class RimeEngineImpl {
       // 不再追加重部署：失败原因与「重试」入口优先，别用第二次部署把它盖掉。
       if (this.errorText.length === 0) {
         await this.reconcilePageSize(context, userDir);
-      }
-      // 诊断（用 error 级 + 唯一数字，避免 hilog 丢弃/去重）：shared 里方案是否带 lua、lua 目录内容
-      try {
-        const uniq: string = String(Date.now());
-        const schemaText: string = fs.readTextSync(`${sharedDir}/double_pinyin.schema.yaml`);
-        const luaCount: number = schemaText.split('lua_translator').length - 1;
-        const dateCount: number = schemaText.split('date.lua').length - 1;
-        let luaFiles: string = 'N/A';
-        try {
-          luaFiles = fs.listFileSync(`${sharedDir}/lua`).join(',');
-        } catch (e) {
-          luaFiles = 'no-lua-dir';
-        }
-        let builtLua: string = 'n/a';
-        try {
-          const built: string = fs.readTextSync(`${userDir}/build/double_pinyin.schema.yaml`);
-          builtLua = String(built.split('lua_translator').length - 1);
-        } catch (e) {
-          builtLua = 'no-build-schema';
-        }
-        hilog.error(DOMAIN, TAG, 'PROBE2 u=%{public}s luaComp=%{public}s trans=%{public}d date=%{public}d builtLua=%{public}s files=%{public}s',
-          uniq, String(hasComponent('lua_translator')), luaCount, dateCount, builtLua, luaFiles);
-        // PROBE3: 编译产物里的 translators 段 + 本次 rime 日志里 lua 相关行
-        try {
-          const built2: string = fs.readTextSync(`${userDir}/build/double_pinyin.schema.yaml`);
-          const idx: number = built2.indexOf('translators:');
-          const seg: string = idx >= 0 ? built2.substring(idx, idx + 320) : 'no-translators-seg';
-          hilog.error(DOMAIN, TAG, 'PROBE3 translators=%{public}s', seg.replace(/\n/g, '\\n'));
-        } catch (e) {
-          hilog.error(DOMAIN, TAG, 'PROBE3 schema fail %{public}s', (e as Error).message);
-        }
-        try {
-          const logDir: string = `${userDir}/log`;
-          const names: string[] = fs.listFileSync(logDir);
-          const info: string[] = names.filter((n: string) => n.indexOf('INFO') >= 0).sort();
-          if (info.length > 0) {
-            const text: string = fs.readTextSync(`${logDir}/${info[info.length - 1]}`);
-            const hits: string[] = text.split('\n').filter((ln: string) =>
-              ln.toLowerCase().indexOf('lua') >= 0).slice(-6);
-            hilog.error(DOMAIN, TAG, 'PROBE3 rimeLogLua=%{public}s', hits.join(' || ').substring(0, 900));
-          }
-        } catch (e) {
-          hilog.error(DOMAIN, TAG, 'PROBE3 log fail %{public}s', (e as Error).message);
-        }
-      } catch (e) {
-        hilog.error(DOMAIN, TAG, 'PROBE2 u=%{public}s readFail=%{public}s',
-          String(Date.now()), (e as Error).message);
       }
       this.ready = true;
       if (this.errorText.length > 0) {

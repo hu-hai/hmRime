@@ -83,8 +83,19 @@ export function rimeFilesRoot(context: common.Context): string {
     // 连 filesDir 都读不到：返回空串，调用方各自会退化成相对路径并报错，但不会崩溃
     return '';
   }
+  // 应用级根对扩展进程可能**只读**：鸿蒙把扩展关在自己的 storage 域里，
+  // 首次部署要在这里 mkdir/open O_CREAT，真机 2026-12-11 实测会被沙箱直接
+  // SIGSYS 杀掉（日志里是 `DFX_SignalHandler signo(31) Cpp Crash`，没有任何
+  // ArkTS 异常），于是「首装 → 部署 → 输入法进程消失 → 打字没面板」。
+  // 所以统一之前先探一次写权限：写不进去就退回本进程的 moduleDir（老行为，
+  // 至少部署能跑完；跨进程共享设置由设置事件补齐）。
   if (moduleDir.length > 0 && root !== moduleDir) {
-    unifySandbox(root, moduleDir);
+    if (writable(root)) {
+      unifySandbox(root, moduleDir);
+    } else {
+      hilog.warn(DOMAIN, TAG, 'app filesDir not writable here, fall back to module dir');
+      root = moduleDir;
+    }
   }
   rootCache = root;
   return root;
@@ -95,6 +106,29 @@ function sandboxUnified(root: string): boolean {
   try {
     return fs.accessSync(`${root}/${UNIFIED_MARK}`);
   } catch (e) {
+    return false;
+  }
+}
+
+/**
+ * 目录是否能**写**（不是能不能读）：扩展进程里应用级根存在但只读，
+ * 读探针会全部通过，所以这里真的建一个临时文件再删掉。
+ */
+function writable(root: string): boolean {
+  const probe: string = `${root}/.write-probe`;
+  try {
+    ensureDir(root);
+    const f = fs.openSync(probe, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+    fs.writeSync(f.fd, '1');
+    fs.closeSync(f);
+    fs.unlinkSync(probe);
+    return true;
+  } catch (e) {
+    try {
+      fs.unlinkSync(probe);
+    } catch (e2) {
+      // 删不掉也无所谓，下次启动还会覆盖
+    }
     return false;
   }
 }
