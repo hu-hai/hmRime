@@ -129,7 +129,7 @@ export function buildLetterRows(): KeyDef[][] {
   return [r0, r1, r2, r3, r4];
 }
 
-/** 符号层：4 行 */
+/** 符号层：5 行；第一行是数字，数字/电话这类输入框按字段类型直接落在这一层 */
 export function buildSymbolRows(): KeyDef[][] {
   const row = (labels: string[]): KeyDef[] => {
     const out: KeyDef[] = [];
@@ -138,25 +138,32 @@ export function buildSymbolRows(): KeyDef[][] {
     }
     return out;
   };
-  const r0: KeyDef[] = row(['!', '@', '#', '$', '%', '^', '&', '*', '(', ')', '⌫']);
-  r0[r0.length - 1] = F('⌫', 'backspace', 1.4, K_DEL);
-  const r1: KeyDef[] = row(['-', '_', '=', '+', '[', ']', '{', '}', '\\', '|', '↵']);
+  const digits: string[] = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'];
+  const r0: KeyDef[] = [];
+  for (let i = 0; i < digits.length; i++) {
+    r0.push(K(digits[i], K_0 + Number.parseInt(digits[i], 10), 1, digits[i]));
+  }
+  r0.push(F('⌫', 'backspace', 1.4, K_DEL));
+
+  const r1: KeyDef[] = row(['!', '@', '#', '$', '%', '^', '&', '*', '(', ')', '↵']);
   r1[r1.length - 1] = F('↵', 'enter', 1.6, K_ENTER);
-  const r2: KeyDef[] = row([';', ':', '\'', '"', ',', '.', '<', '>', '/', '?', '`']);
-  const r3: KeyDef[] = [];
-  r3.push(F('中/英', 'ime', 1.3));
-  r3.push(F('Esc', 'esc', 1.2, K_ESC));
-  r3.push(F('空格', 'space', 5.4, K_SPACE));
-  r3.push(F('←', 'left', 1, K_LEFT));
-  r3.push(F('→', 'right', 1, K_RIGHT));
-  r3.push(F('符', 'layer', 1.2));
-  r3.push(F('收起', 'hide', 1.4));
-  return [r0, r1, r2, r3];
+
+  const r2: KeyDef[] = row(['-', '_', '=', '+', '[', ']', '{', '}', '\\', '|']);
+  const r3: KeyDef[] = row([';', ':', '\'', '"', ',', '.', '<', '>', '/', '?']);
+  const r4: KeyDef[] = [];
+  r4.push(F('中/英', 'ime', 1.3));
+  r4.push(F('Esc', 'esc', 1.2, K_ESC));
+  r4.push(F('空格', 'space', 5.4, K_SPACE));
+  r4.push(F('←', 'left', 1, K_LEFT));
+  r4.push(F('→', 'right', 1, K_RIGHT));
+  r4.push(F('符', 'layer', 1.2));
+  r4.push(F('收起', 'hide', 1.4));
+  return [r0, r1, r2, r3, r4];
 }
 
-/** 键高（vp）：5 行 × 48 + 间距 */
+/** 键高（vp）：两套布局都是 5 行 × 48 + 间距 */
 export const KEY_HEIGHT_VP: number = 46;
-/** 键盘整体高度（vp） */
+/** 键盘整体高度（vp）；字母层与符号层行数一致，参数保留给调用方语义 */
 export function keyboardHeightVp(letterLayer: boolean, keyHeight: number = KEY_HEIGHT_VP): number {
-  return (letterLayer ? 5 : 4) * (keyHeight + 6) + 12;
+  return 5 * (keyHeight + 6) + 12;
 }

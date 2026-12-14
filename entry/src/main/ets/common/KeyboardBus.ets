@@ -33,3 +33,21 @@ export function requestHideKeyboard(): void {
     hideHandler();
   }
 }
+
+/**
+ * 扩展 → 键盘页：按输入框类型切层。
+ * 数字/电话/日期这类字段直接进符号层（里面有数字行），普通文本框回字母层；
+ * 键盘页常驻内存，所以用订阅而不是重新 setUiContent。
+ */
+export type KeyboardLayerHandler = (letterLayer: boolean) => void;
+let layerHandler: KeyboardLayerHandler | undefined = undefined;
+
+export function registerKeyboardLayerHandler(h: KeyboardLayerHandler): void {
+  layerHandler = h;
+}
+
+export function requestKeyboardLayer(letterLayer: boolean): void {
+  if (layerHandler !== undefined) {
+    layerHandler(letterLayer);
+  }
+}

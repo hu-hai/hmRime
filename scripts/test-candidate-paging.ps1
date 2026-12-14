@@ -302,3 +302,19 @@ try {
 } finally {
   Remove-Item -Force $tmp -ErrorAction SilentlyContinue
 }
+# 18) keyboard layers: symbol layer keeps a digit row on top, both layers are 5 rows,
+#     and the extension switches layer by input pattern (数字/电话字段 -> 符号层).
+$layoutSrc = (Get-Content (Join-Path $root 'entry\src\main\ets\common\KeyboardLayout.ets') -Encoding UTF8) -join "`n"
+$symStart = $layoutSrc.IndexOf('export function buildSymbolRows')
+$symEnd = $layoutSrc.IndexOf('export const KEY_HEIGHT_VP')
+if ($symStart -lt 0 -or $symEnd -lt 0) { throw 'symbol layer markers not found' }
+$symSlice = $layoutSrc.Substring($symStart, $symEnd - $symStart)
+if ($symSlice.IndexOf("'1', '2', '3', '4', '5', '6', '7', '8', '9', '0'") -lt 0) {
+  throw 'symbol layer must start with a digit row'
+}
+if (-not ($symSlice -match 'return \[r0, r1, r2, r3, r4\]')) { throw 'symbol layer must have 5 rows' }
+$extSrc = (Get-Content (Join-Path $root 'entry\src\main\ets\inputmethod\InputMethodExtAbility.ets') -Encoding UTF8) -join "`n"
+if ($extSrc.IndexOf('requestKeyboardLayer(!numeric)') -lt 0) {
+  throw 'extension must switch keyboard layer by input pattern'
+}
+Write-Host 'ALL KEYBOARD LAYER TESTS PASSED'

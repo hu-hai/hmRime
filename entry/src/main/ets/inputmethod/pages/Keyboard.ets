@@ -1,6 +1,6 @@
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { buildLetterRows, buildSymbolRows, KeyDef, KEY_HEIGHT_VP } from '../../common/KeyboardLayout';
-import { emitSoftKey, requestHideKeyboard } from '../../common/KeyboardBus';
+import { emitSoftKey, registerKeyboardLayerHandler, requestHideKeyboard } from '../../common/KeyboardBus';
 import {
   RimeEngine, panelStorage, KEY_PREEDIT, KEY_CANDIDATES, KEY_HIGHLIGHTED, KEY_LAST_PAGE, KEY_PAGE,
   CandidatePage
@@ -42,6 +42,15 @@ struct KeyboardPage {
   aboutToAppear(): void {
     this.pull();
     this.tick = setInterval(() => this.pull(), TICK_MS);
+    // 扩展按输入框类型推层：数字/电话字段进符号层（第一行是数字），普通文本框回字母层
+    registerKeyboardLayerHandler((letterLayer: boolean) => {
+      if (letterLayer === this.letterLayer) {
+        return;
+      }
+      this.letterLayer = letterLayer;
+      this.rows = letterLayer ? buildLetterRows() : buildSymbolRows();
+      hilog.info(DOMAIN, TAG, 'layer switched to %{public}s', letterLayer ? 'letters' : 'symbols');
+    });
   }
 
   aboutToDisappear(): void {

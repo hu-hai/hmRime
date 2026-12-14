@@ -21,7 +21,7 @@ import { rimeFilesRoot, rimeUserDir } from '../common/RimeConfigWriter';
 import { readRequest, writeResult, exportDir, UserDictRequest, UserDictResult } from '../common/UserDict';
 import { userDictExportTo, userDictImportFrom, userDictBackupNow, pushStatus } from '../common/RimeEngine';
 import { onStatusDrag, PointVp, SizeVp, StatusDragPhase } from '../common/StatusBarBus';
-import { registerHideKeyboard, registerSoftKeyHandler } from '../common/KeyboardBus';
+import { registerHideKeyboard, registerSoftKeyHandler, requestKeyboardLayer } from '../common/KeyboardBus';
 import { altOf, keyboardHeightVp } from '../common/KeyboardLayout';
 import type { KeyDef } from '../common/KeyboardLayout';
 // 学习开关（user_dict）只在 RimeEngine 初始化时设过一次，运行期切不动；
@@ -348,6 +348,10 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       this.otherKeyDuringShift = false;
       this.client = undefined;
       this.forceHidePanel();
+      // 会话结束，平台会把面板句柄作废：这里主动销毁并复位，
+      // 下次会话按需重建。留着旧句柄会在下个会话 show() 时报 12800003，
+      // 更糟的是平台侧资源没释放，createPanel 反复失败（面板 flake 的现场）。
+      void this.destroyPanelHandle();
       this.hideStatusBar();
     });
 
@@ -560,6 +564,12 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
    * 所以键盘可见时用同一个面板承载全部 UI：页面换成 Keyboard，组字与候选画在键盘页顶部。
    */
   private async ensureKeyboardPanel(retried: boolean = false): Promise<boolean> {
+    // 没有绑定编辑框时 createPanel 一定失败（12800003: no edit box bound），
+    // 且失败后平台状态容易卡住；先在这里短路，等真正获得焦点再弹。
+    if (this.client === undefined) {
+      hilog.warn(DOMAIN, TAG, 'keyboard needs focused edit box, skip create');
+      return false;
+    }
     // 串行化：⌨ 连点时上一轮的 setUiContent/show 还没回来，再进来会并发改同一个面板
     // （真机 12:45 反复显隐后 create keyboard panel failed code=1、键盘窗空白 keys=0）。
     if (this.keyboardSwitching && !retried) {
@@ -602,12 +612,14 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     } catch (e) {
       const err = e as BusinessError;
       hilog.error(DOMAIN, TAG, 'create keyboard panel failed code=%{public}d', err.code);
-      // 会话断开后平台会把面板句柄作废：之后 show/resize 一律 12800003，只能丢掉句柄重建。
-      if (err.code === 12800003 && !retried) {
-        this.resetPanelHandle();
+      // 面板 flake：会话断开 / 装包 / 切应用后，要么本地句柄已被平台作废（show/resize 报 12800003），
+      // 要么平台侧还占着上一轮 SOFT_KEYBOARD 槽位（createPanel 报 code=1「error is out of definition」）。
+      // 两种情况都只有「销毁旧面板 + 重建」能恢复；原地重试只会一路失败，最后只能 force-stop。
+      if (!retried) {
         this.keyboardHidePending = false;
         delegated = true;
-        return this.ensureKeyboardPanel(true);
+        await this.destroyPanelHandle();
+        return await this.ensureKeyboardPanel(true);
       }
       // 其它错误（面板正忙/正在切页）不能丢句柄：丢了会留下一个空白键盘窗，
       // 重建又会撞「同类面板已存在」继续 code=1 —— 真机 12:45 的连发就是这个形态。
@@ -636,6 +648,25 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     this.keyboardVisible = false;
     this.keyboardSwitching = false;
     this.keyboardHidePending = false;
+  }
+
+  /**
+   * 销毁面板并复位句柄。createPanel 之前发现平台侧还占着槽位（code=1）时，
+   * 必须先把旧面板 destroyPanel 掉，否则重建永远失败（面板 flake 的根因）。
+   * destroyPanel 自身也可能因句柄已失效报 12800003，这里只记日志不抛。
+   */
+  private async destroyPanelHandle(): Promise<void> {
+    const panel = this.panel;
+    this.resetPanelHandle();
+    if (panel === undefined) {
+      return;
+    }
+    try {
+      await inputMethodEngine.getInputMethodAbility().destroyPanel(panel);
+      hilog.info(DOMAIN, TAG, 'panel destroyed');
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'destroyPanel failed: %{public}s', (e as Error).message);
+    }
   }
 
   private showKeyboardPanel(): void {
@@ -1003,6 +1034,12 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
         RimeEngine.setFieldAscii(fieldLike);
         // 多行编辑框会把 enterKeyType 声明成 NEWLINE；Search/单行框不是，回车不能乱插
         this.enterKeyType = attr.enterKeyType;
+        // 数字/电话/日期类字段：直接给符号层（第一行数字），省一次「符」切换
+        const numeric: boolean = p === inputMethodEngine.PATTERN_NUMBER
+          || p === inputMethodEngine.PATTERN_NUMBER_DECIMAL
+          || p === inputMethodEngine.PATTERN_PHONE
+          || p === inputMethodEngine.PATTERN_DATETIME;
+        requestKeyboardLayer(!numeric);
         hilog.info(DOMAIN, TAG, 'editor pattern=%{public}d asciiField=%{public}s enterKey=%{public}d',
           p, String(fieldLike), attr.enterKeyType);
       })
