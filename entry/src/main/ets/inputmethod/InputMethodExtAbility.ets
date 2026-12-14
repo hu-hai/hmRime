@@ -215,6 +215,13 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   private preeditLen: number = 0;
   /** 编辑框是否支持预上屏（真实删除）；不支持就只在面板显示组合态 */
   private inlinePreedit: boolean = false;
+  /**
+   * 当前编辑框的 enterKeyType：只有明确 NEWLINE（多行）时才自己插 '\n'。
+   * Search 的回车可能是「触发搜索」，不能按多行处理。
+   */
+  private enterKeyType: number = -1;
+  /** 打开键盘的过程中又收到「收起」请求：等 show 完成后再收，避免和 show 抢同一个面板 */
+  private keyboardHidePending: boolean = false;
   /** 编辑框操作的串行链 */
   private editorChain: Promise<void> = Promise.resolve();
   /** 面板当前宽度（vp），由面板按内容上报（A 阶段：宽度自适应） */
@@ -332,6 +339,8 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
         // 这里主动清会话，保证新焦点是干净状态。
         RimeEngine.clear();
         this.reloadIfRebuilt();
+        // 每个编辑框的删除/回车能力不同：换框先复位，等 getEditorAttribute 回来再填
+        this.enterKeyType = -1;
         this.refreshEditorPrivacy(textClient);
         this.refreshEditorAscii(textClient);
         hilog.info(DOMAIN, TAG, 'inputStart private=%{public}s asciiField=%{public}s',
@@ -349,6 +358,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       this.preeditLen = 0;
       // 会话结束时首装提示随面板一起作废，避免下次 inputStart 把 flag 带进来
       this.deployStatusPanel = false;
+      this.keyboardHidePending = false;
       this.clearLastCommit();
       // 切走时可能还按着 Shift（keyUp 收不到）：复位，否则回来以后字母全变大写直上屏
       this.shiftDownAt = 0;
@@ -540,7 +550,15 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
    * 所以键盘可见时用同一个面板承载全部 UI：页面换成 Keyboard，组字与候选画在键盘页顶部。
    */
   private async ensureKeyboardPanel(retried: boolean = false): Promise<boolean> {
+    // 串行化：⌨ 连点时上一轮的 setUiContent/show 还没回来，再进来会并发改同一个面板
+    // （真机 12:45 反复显隐后 create keyboard panel failed code=1、键盘窗空白 keys=0）。
+    if (this.keyboardSwitching && !retried) {
+      hilog.info(DOMAIN, TAG, 'keyboard open already in flight, ignore');
+      return false;
+    }
     this.keyboardSwitching = true;
+    let shown: boolean = false;
+    let delegated: boolean = false;
     try {
       await this.createPanelOnce();
       const panel = this.panel;
@@ -567,21 +585,36 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       await panel.show();
       this.panelVisible = true;
       this.keyboardVisible = true;
+      shown = true;
       hilog.info(DOMAIN, TAG, 'keyboard panel %{public}dx%{public}d keyH=%{public}d',
         widthPx, heightPx, keyHeightVp);
       return true;
     } catch (e) {
       const err = e as BusinessError;
       hilog.error(DOMAIN, TAG, 'create keyboard panel failed code=%{public}d', err.code);
-      // 会话断开后平台会把面板句柄作废：之后 show/resize 一律 12800003，
-      // 只能杀进程。这里丢掉旧句柄重建一次（键盘页不会掩盖这个错误）。
-      if (!retried) {
+      // 会话断开后平台会把面板句柄作废：之后 show/resize 一律 12800003，只能丢掉句柄重建。
+      if (err.code === 12800003 && !retried) {
         this.resetPanelHandle();
+        this.keyboardHidePending = false;
+        delegated = true;
         return this.ensureKeyboardPanel(true);
       }
+      // 其它错误（面板正忙/正在切页）不能丢句柄：丢了会留下一个空白键盘窗，
+      // 重建又会撞「同类面板已存在」继续 code=1 —— 真机 12:45 的连发就是这个形态。
+      this.keyboardHidePending = false;
+      this.forceHidePanel();
       return false;
     } finally {
-      this.keyboardSwitching = false;
+      if (!delegated) {
+        // 递归重建那一轮自己会在 finally 里复位，这里别提前放开
+        this.keyboardSwitching = false;
+      }
+      if (shown && this.keyboardHidePending) {
+        // 打开过程中用户已经点了「收起」：open 完成后再收，避免和 show 抢同一个面板
+        this.keyboardHidePending = false;
+        hilog.info(DOMAIN, TAG, 'keyboard hide pending -> hide after open');
+        this.hideKeyboardPanel();
+      }
     }
   }
 
@@ -592,6 +625,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     this.panelVisible = false;
     this.keyboardVisible = false;
     this.keyboardSwitching = false;
+    this.keyboardHidePending = false;
   }
 
   private showKeyboardPanel(): void {
@@ -601,13 +635,22 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   }
 
   private hideKeyboardPanel(): void {
+    if (this.keyboardSwitching) {
+      // 打开/切换还没完成：记下意图，等那边收尾时再收（不能并发 setUiContent）
+      this.keyboardHidePending = true;
+      hilog.info(DOMAIN, TAG, 'keyboard hide deferred until open completes');
+      return;
+    }
     if (!this.keyboardVisible) {
       return;
     }
+    // 收窗也置忙：这期间 ⌨ 再点不能和 hide 的 setUiContent/forceHidePanel 抢同一个面板
+    this.keyboardSwitching = true;
     this.resetKeyState();
     this.keyboardVisible = false;
     const panel = this.panel;
     if (panel === undefined) {
+      this.keyboardSwitching = false;
       return;
     }
     // 切回候选页再收：下次组合时 showPanel 会按候选尺寸重新 resize/摆位
@@ -819,6 +862,17 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       this.recentResult.set(sym, true);
       return true;
     }
+    // 回车换行：只有编辑框明确声明 enterKeyType=NEWLINE（多行）时才由 IME 插入 '\n'。
+    // Search/单行框的回车可能是「触发搜索/提交」，判定不了就不能接管（不许猜）。
+    if (sym === XK_RETURN && this.enterKeyType === inputMethodEngine.ENTER_KEY_TYPE_NEWLINE) {
+      const enCtx = RimeEngine.context();
+      if (enCtx.preedit.length === 0 && enCtx.candidates.length === 0) {
+        this.recentResult.set(sym, true);
+        hilog.info(DOMAIN, TAG, 'enter -> newline (enterKeyType=NEWLINE)');
+        this.insertAndClear('\n');
+        return true;
+      }
+    }
     // Delete = 删光标后一个字符：组合态交给引擎处理，非组合态还给宿主自己删。
     if (sym === XK_DELETE && RimeEngine.context().preedit.length === 0) {
       this.clearLastCommit();
@@ -932,7 +986,10 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
         const fieldLike: boolean = p === inputMethodEngine.PATTERN_URI || p === inputMethodEngine.PATTERN_EMAIL;
         this.asciiField = fieldLike;
         RimeEngine.setFieldAscii(fieldLike);
-        hilog.info(DOMAIN, TAG, 'editor pattern=%{public}d asciiField=%{public}s', p, String(fieldLike));
+        // 多行编辑框会把 enterKeyType 声明成 NEWLINE；Search/单行框不是，回车不能乱插
+        this.enterKeyType = attr.enterKeyType;
+        hilog.info(DOMAIN, TAG, 'editor pattern=%{public}d asciiField=%{public}s enterKey=%{public}d',
+          p, String(fieldLike), attr.enterKeyType);
       })
       .catch((e: Error) => {
         hilog.warn(DOMAIN, TAG, 'editor attr for ascii failed: %{public}s', e.message);
