@@ -330,3 +330,16 @@ if ($extSrc.IndexOf('if (wasKeyboard) {') -lt 0) {
   throw 'forceHidePanel must restore candidate panel size when keyboard was visible'
 }
 Write-Host 'ALL KEYBOARD LAYER GATING TESTS PASSED'
+# 20) layer state must survive page (re)mount: the extension pushes at inputStart, before the
+#     Keyboard page exists, so the bus keeps the wanted layer and replays it on register.
+$busSrc = (Get-Content (Join-Path $root 'entry\src\main\ets\common\KeyboardBus.ets') -Encoding UTF8) -join "`n"
+if ($busSrc.IndexOf('let wantedLetterLayer: boolean = true;') -lt 0) {
+  throw 'keyboard bus must remember the wanted layer'
+}
+if ($busSrc.IndexOf('  h(wantedLetterLayer);') -lt 0) {
+  throw 'registerKeyboardLayerHandler must replay the wanted layer'
+}
+if ($busSrc.IndexOf('  wantedLetterLayer = letterLayer;') -lt 0) {
+  throw 'requestKeyboardLayer must store the wanted layer'
+}
+Write-Host 'ALL KEYBOARD LAYER REPLAY TESTS PASSED'

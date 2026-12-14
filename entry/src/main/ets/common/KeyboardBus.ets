@@ -41,12 +41,20 @@ export function requestHideKeyboard(): void {
  */
 export type KeyboardLayerHandler = (letterLayer: boolean) => void;
 let layerHandler: KeyboardLayerHandler | undefined = undefined;
+/**
+ * 当前字段要求的层。
+ * 扩展是在 inputStart 里推层的，那时键盘页还没创建（页面的 aboutToAppear 才注册订阅），
+ * 只发事件会丢；所以这里存一份，页面注册时先同步一次。
+ */
+let wantedLetterLayer: boolean = true;
 
 export function registerKeyboardLayerHandler(h: KeyboardLayerHandler): void {
   layerHandler = h;
+  h(wantedLetterLayer);
 }
 
 export function requestKeyboardLayer(letterLayer: boolean): void {
+  wantedLetterLayer = letterLayer;
   if (layerHandler !== undefined) {
     layerHandler(letterLayer);
   }
