@@ -623,7 +623,8 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
 
   /** 状态窗「⌨」或长按 中/英：已显示就收，否则弹 */
   private toggleKeyboardPanel(): void {
-    hilog.info(DOMAIN, TAG, 'keyboard toggle requested visible=%{public}s', String(this.keyboardVisible));
+    // 打的是“切换前”的状态，别写成 visible=（真机上会看起来反了）
+    hilog.info(DOMAIN, TAG, 'keyboard toggle requested from visible=%{public}s', String(this.keyboardVisible));
     if (this.keyboardVisible) {
       this.hideKeyboardPanel();
     } else {
