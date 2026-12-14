@@ -300,6 +300,10 @@ struct KeyboardPage {
     if (k.action === 'layer') {
       this.letterLayer = !this.letterLayer;
       this.rows = this.letterLayer ? buildLetterRows() : buildSymbolRows();
+      // 诊断：真机 19:45 点「符」无变化，先证明行到底换没换（rows 首行首键会变）
+      hilog.info(DOMAIN, TAG, 'layer toggle -> %{public}s rows=%{public}d first=%{public}s',
+        this.letterLayer ? 'letters' : 'symbols', this.rows.length,
+        this.rows.length > 0 && this.rows[0].length > 0 ? this.rows[0][0].label : '');
       return;
     }
 

@@ -318,3 +318,15 @@ if ($extSrc.IndexOf('requestKeyboardLayer(!numeric)') -lt 0) {
   throw 'extension must switch keyboard layer by input pattern'
 }
 Write-Host 'ALL KEYBOARD LAYER TESTS PASSED'
+# 19) layer push must be gated by field-type change (otherwise it overrides a manual 符 toggle),
+#     and hiding the keyboard must restore the candidate panel size.
+if ($extSrc.IndexOf('if (p !== this.lastPattern)') -lt 0) {
+  throw 'layer push must be gated by input pattern change'
+}
+if ($extSrc.IndexOf('this.lastPattern = -1;') -lt 0) {
+  throw 'inputStart must reset lastPattern'
+}
+if ($extSrc.IndexOf('if (wasKeyboard) {') -lt 0) {
+  throw 'forceHidePanel must restore candidate panel size when keyboard was visible'
+}
+Write-Host 'ALL KEYBOARD LAYER GATING TESTS PASSED'

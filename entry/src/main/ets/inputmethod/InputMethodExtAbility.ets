@@ -195,6 +195,8 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   private enterCode: number = 0;
   /** 当前编辑框是否“按英文直通”处理（URI/邮箱类字段） */
   private asciiField: boolean = false;
+  /** 上一次见过的 inputPattern：只在该字段类型变化时才推键盘层，避免把用户手点的「符」顶回去 */
+  private lastPattern: number = -1;
   private recentKeys: Map<number, number> = new Map();
   private recentResult: Map<number, boolean> = new Map();
   /** 已写进宿主编辑框的预上屏字符数（0 表示没有预上屏） */
@@ -325,6 +327,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
         this.reloadIfRebuilt();
         // 每个编辑框的删除/回车能力不同：换框先复位，等 getEditorAttribute 回来再填
         this.enterKeyType = -1;
+        this.lastPattern = -1;
         this.refreshEditorPrivacy(textClient);
         this.refreshEditorAscii(textClient);
         hilog.info(DOMAIN, TAG, 'inputStart private=%{public}s asciiField=%{public}s',
@@ -1039,7 +1042,11 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
           || p === inputMethodEngine.PATTERN_NUMBER_DECIMAL
           || p === inputMethodEngine.PATTERN_PHONE
           || p === inputMethodEngine.PATTERN_DATETIME;
-        requestKeyboardLayer(!numeric);
+        // 只在字段类型变化时推层：每次 inputStart 都推会把用户手点的「符/中英」顶回去（真机 19:45 症状：点符没反应）
+        if (p !== this.lastPattern) {
+          this.lastPattern = p;
+          requestKeyboardLayer(!numeric);
+        }
         hilog.info(DOMAIN, TAG, 'editor pattern=%{public}d asciiField=%{public}s enterKey=%{public}d',
           p, String(fieldLike), attr.enterKeyType);
       })
@@ -2360,7 +2367,14 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     this.panelVisible = false;
     // 状态一起复位：真机 2026-12-11 15:01 出现过「窗口被系统藏了、keyboardVisible 仍是 true」
     // 的失步，之后点 ⌨ 弹不回来，只能 force-stop。这里兜住。
+    const wasKeyboard: boolean = this.keyboardVisible;
     this.keyboardVisible = false;
+    // 键盘收起后候选窗必须回到候选尺寸：panelVpHeight 在弹键盘时被改成了键盘高度，
+    // 不还原的话物理键盘场景下一次组字会把候选窗撑成键盘那么大（真机 2026-12-14 19:45）。
+    if (wasKeyboard) {
+      this.panelVpHeight = PANEL_HEIGHT;
+      this.panelVpWidth = PANEL_WIDTH;
+    }
     this.keyboardSwitching = false;
     this.lastPanelHideAt = Date.now();
     // 先清内容再藏窗口：平台若在这个间隙把窗口亮起来，看到的是空态（透明）
