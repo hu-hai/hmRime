@@ -1849,6 +1849,10 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
         if (!ok) {
           hilog.error(DOMAIN, TAG, 'engine unavailable: %{public}s', RimeEngine.errorMessage());
         }
+        // 诊断：会话起始时的中英态。16:05 出现过一次「force-stop 后首会话直接英文上屏」，
+        // 之后再没复现；留下这行日志（含字段态）以便下次复现时判断是引擎残留还是字段级 ascii。
+        hilog.info(DOMAIN, TAG, 'session start ascii=%{public}s asciiField=%{public}s',
+          String(RimeEngine.isAscii()), String(this.asciiField));
         this.lastDeployedStamp = this.deployedStamp();
         RimeEngine.publish();
         this.syncSubtypeSchema();
