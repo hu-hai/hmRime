@@ -1,0 +1,32 @@
+[
+  {
+    "name": "memo-enter",
+    "desc": "备忘录 Web 正文：软/硬回车走宿主通道换行（需校准坐标）",
+    "bundle": "com.huawei.hmos.hinotepad",
+    "ability": "",
+    "steps": ["tap:600,600", "key:2054"],
+    "expect": ["enter sendKeyFunction newline ok=true", "enter newline via=host"],
+    "reject": ["enter newline via=sync"],
+    "status": "needs-calibration"
+  },
+  {
+    "name": "settings-search-enter",
+    "desc": "设置搜索框（单行）回车反例：不得插入换行（需校准坐标）",
+    "bundle": "com.huawei.hmos.settings",
+    "ability": "",
+    "steps": ["tap:1500,430", "key:2054"],
+    "expect": ["not consumed sym=65293"],
+    "reject": ["enter -> newline", "insertTextSync newline"],
+    "status": "needs-calibration"
+  },
+  {
+    "name": "textarea-enter",
+    "desc": "自带设置页「自定义短语」TextArea：回车换行（需校准坐标）",
+    "bundle": "org.hmrime.ime",
+    "ability": "EntryAbility",
+    "steps": ["tap:1500,900", "key:2054"],
+    "expect": ["enter sendKeyFunction newline ok=true"],
+    "reject": ["not consumed sym=65293"],
+    "status": "needs-calibration"
+  }
+]
