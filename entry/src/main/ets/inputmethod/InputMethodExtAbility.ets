@@ -1430,14 +1430,15 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     // 一次退格只能删一次：sync 和 async 两条路**互斥**，谁先成功就停。
     // 12-14 微信真机：sync 已删、但光标索引落地慢（>100ms），轮询判「没动」又补了一次
     // async，结果一次 ⌫ 删 2 个字符（汉字/英文都中招）。
-    if (before < 0) {
-      // 拿不到索引的宿主只能盲删一次，且不再补刀（补了就是双删）
+    if (before <= 0) {
+      // 拿不到可信索引的宿主（微信恒回 0）只能盲删一次，且不再补刀（补了就是双删）
       try {
         client.deleteForwardSync(n);
       } catch (e) {
         hilog.warn(DOMAIN, TAG, 'deleteForwardSync failed: %{public}s', (e as Error).message);
       }
-      hilog.info(DOMAIN, TAG, 'deleteBeforeCursor n=%{public}d no-index single attempt', n);
+      hilog.info(DOMAIN, TAG, 'deleteBeforeCursor n=%{public}d index-unreliable single attempt before=%{public}d',
+        n, before);
       return true;
     }
     try {
