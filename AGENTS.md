@@ -18,6 +18,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-serialized.ps1
 
 - `scripts\device-smoke.ps1 -Case <名称>`：装包 → 设 IME → 启动载体 → 按序列注入按键 → 过滤日志 → 输出 PASS/FAIL 表。用例在 `scripts\device-smoke.cases.json`，新增载体只改 JSON。
 - 输入注入统一走 `uitest uiInput`（`click x y` / `keyEvent <MMI 码>`），不要用 `uinput`。
+- **别用 `bm uninstall` 抓日志**：它连 App 数据目录一起删（设置、用户词、导入方案全丢），2026-12-14 因此清过一次用户数据。要重装用 `bm install -p`（覆盖）或 `bm install -r`。
 - 含中文的 `.ps1` 必须存成 **UTF-8 带 BOM**：`powershell.exe`（5.1）按 ANSI 读脚本，无 BOM 会把中文注释解成乱码、连行、最后炸语法（2026-12-14 踩过：测试脚本中文注释吞掉了下一行 `const`）。
 - 日志只在设备端过滤后再回传：`hilog -x | Select-String '<关键字>' | Select-Object -Last 10`。
 
