@@ -21,6 +21,7 @@ import { rimeFilesRoot, rimeUserDir } from '../common/RimeConfigWriter';
 import { readRequest, writeResult, exportDir, UserDictRequest, UserDictResult } from '../common/UserDict';
 import { userDictExportTo, userDictImportFrom, userDictBackupNow, pushStatus } from '../common/RimeEngine';
 import { onStatusDrag, PointVp, SizeVp, StatusDragPhase } from '../common/StatusBarBus';
+import { adoptSharedColors } from '../common/Skin';
 import { registerHideKeyboard, registerSoftKeyHandler, requestKeyboardLayer } from '../common/KeyboardBus';
 import { altOf, keyboardHeightVp, SOFT_KEYBOARD_ENABLED } from '../common/KeyboardLayout';
 import type { KeyDef } from '../common/KeyboardLayout';
@@ -262,6 +263,9 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     subscribeSettings((next) => {
       hilog.info(DOMAIN, TAG, 'settings event applied limit=%{public}d size=%{public}d dark=%{public}s zh_hans=%{public}s punct=%{public}s',
         next.candidateLimit, next.fontSize, next.darkMode, String(next.simplified), String(next.punct));
+      // 皮肤颜色随事件到达：面板与扩展同进程，存进内存后候选窗立即按新皮肤渲染
+      // （自定义皮肤的 yaml 在设置页沙箱里，扩展扫不到，只能这样传过来）。
+      adoptSharedColors(next.skin, next.skinLight ?? '', next.skinDark ?? '');
       // 设置窗口在另一个进程里写文件，扩展读不到那份文件；
       // 这里把选项真正打到引擎上，并把面板需要的值通过 panelStorage 推过去。
       const prevLimit: number = RimeEngine.limit();

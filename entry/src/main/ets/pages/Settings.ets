@@ -14,7 +14,7 @@ import {
 import { RimeEngine, SCHEMAS, ENABLED_SCHEMAS, SchemaInfo } from '../common/RimeEngine';
 import { allSkins, Skin, loadSkinId, saveSkinId, loadCustomSkins, skinById, colorsOf,
   parseSkinText, missingSkinFields, saveCustomSkin, copyAsCustom, skinText, saveSkinText,
-  SkinTextResult } from '../common/Skin';
+  SkinTextResult, rememberSkinColors } from '../common/Skin';
 import { loadPhrases, savePhrases, countPhrases } from '../common/Phrases';
 import { exportUserDict } from '../common/Backup';
 import { UserDictRequest, UserDictResult, writeRequest, readResult, saveImportText } from '../common/UserDict';
@@ -219,6 +219,9 @@ struct Settings {
     this.ascii = s.ascii;
     this.reloadPhrases();
     this.skinId = s.skin;
+    // 进设置页即刷新一次共享快照：面板进程读不到皮肤 yaml，靠 preferences 里的
+    // `current` + 颜色兜底（老用户升级后也能立刻生效，不必先点一次皮肤）。
+    rememberSkinColors(this.ctx, s.skin);
     this.layout = s.layout;
     this.refreshSchemas();
     this.refreshSkinText();
@@ -391,6 +394,7 @@ struct Settings {
       clearSeq: (cur.clearSeq ?? 0) + (kind === 'clear' ? 1 : 0)
     };
     const ok: boolean = saveSettings(this.ctx, next);
+    rememberSkinColors(this.ctx, next.skin);
     this.hint = ok ? '已请求输入法进程执行，稍候在候选窗看进度' : '保存失败';
     hilog.info(DOMAIN, TAG, 'maintain %{public}s deploy=%{public}d reset=%{public}d clear=%{public}d',
       kind, next.deploySeq ?? 0, next.resetSeq ?? 0, next.clearSeq ?? 0);
@@ -398,6 +402,7 @@ struct Settings {
 
   private apply(next: RimeSettings, msg: string): void {
     const ok: boolean = saveSettings(this.ctx, next);
+    rememberSkinColors(this.ctx, next.skin);
     hilog.info(DOMAIN, TAG, 'save %{public}s => %{public}s', msg, String(ok));
     // 直接用刚写入的值回填状态，不回读文件
     this.candidateLimit = next.candidateLimit;

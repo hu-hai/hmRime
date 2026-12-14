@@ -28,6 +28,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { DEFAULT_CUSTOM, PatchBlock, atomicWriteText, ensureDir, fileExists, mergeBlocks,
   patchUserDefault, readPatchBlocks, rimeFilesRoot, stripComment, unquote, userDefaultCustomPath,
   rimeUserDir, rimeSharedDir, readTextOrEmpty } from './RimeConfigWriter';
+import { skinPayload } from './Skin';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/Settings';
@@ -95,6 +96,15 @@ export interface RimeSettings {
   schema: string;
   /** 外观皮肤 id（light / dark / sepia / ink） */
   skin: string;
+  /**
+   * 皮肤配色快照（`Skin.encodeColors` 的 base64 串，浅色/深色各一份）。
+   *
+   * 为什么放在设置里：设置页与输入法扩展是两个沙箱（文件互相看不到），跨进程唯一的
+   * 实时通道就是这个设置事件；自定义皮肤的 yaml 扩展扫不到，只能把解析好的颜色随
+   * 设置一起送过去，面板拿到后直接渲染。
+   */
+  skinLight?: string;
+  skinDark?: string;
   /** 候选排布：horizontal（横排）/ vertical（竖排） */
   layout: string;
   /**
@@ -121,6 +131,8 @@ export const DEFAULT_SETTINGS: RimeSettings = {
   fuzzy: false,
   schema: 'luna_pinyin',
   skin: 'light',
+  skinLight: '',
+  skinDark: '',
   layout: LAYOUT_HORIZONTAL,
   deploySeq: 0
 };
@@ -137,6 +149,8 @@ let cache: RimeSettings = {
   fuzzy: DEFAULT_SETTINGS.fuzzy,
   schema: DEFAULT_SETTINGS.schema,
   skin: DEFAULT_SETTINGS.skin,
+  skinLight: DEFAULT_SETTINGS.skinLight,
+  skinDark: DEFAULT_SETTINGS.skinDark,
   layout: DEFAULT_SETTINGS.layout,
   deploySeq: DEFAULT_SETTINGS.deploySeq
 };
@@ -354,6 +368,10 @@ function applySettingValue(out: RimeSettings, key: string, value: string): void 
     if (value.length > 0) {
       out.schema = value;
     }
+  } else if (key === 'hmrime/skin_light') {
+    out.skinLight = value;
+  } else if (key === 'hmrime/skin_dark') {
+    out.skinDark = value;
   } else if (key === 'hmrime/deploy_seq') {
     out.deploySeq = Number(value) || 0;
   } else if (key === 'hmrime/reset_seq') {
@@ -541,6 +559,8 @@ function settingsBlocks(s: RimeSettings): PatchBlock[] {
     { key: 'hmrime/learn', lines: ['  hmrime/learn: ' + String(s.learn)] } as PatchBlock,
     { key: 'hmrime/fuzzy', lines: ['  hmrime/fuzzy: ' + String(s.fuzzy)] } as PatchBlock,
     { key: 'hmrime/schema', lines: ['  hmrime/schema: ' + s.schema] } as PatchBlock,
+    { key: 'hmrime/skin_light', lines: ['  hmrime/skin_light: ' + (s.skinLight ?? '')] } as PatchBlock,
+    { key: 'hmrime/skin_dark', lines: ['  hmrime/skin_dark: ' + (s.skinDark ?? '')] } as PatchBlock,
     { key: 'hmrime/deploy_seq', lines: ['  hmrime/deploy_seq: ' + (s.deploySeq ?? 0)] } as PatchBlock,
     { key: 'hmrime/reset_seq', lines: ['  hmrime/reset_seq: ' + (s.resetSeq ?? 0)] } as PatchBlock,
     { key: 'hmrime/clear_seq', lines: ['  hmrime/clear_seq: ' + (s.clearSeq ?? 0)] } as PatchBlock
@@ -617,6 +637,12 @@ function sameSetting(key: string, a: RimeSettings, b: RimeSettings): boolean {
   if (key === 'hmrime/schema') {
     return a.schema === b.schema;
   }
+  if (key === 'hmrime/skin_light') {
+    return (a.skinLight ?? '') === (b.skinLight ?? '');
+  }
+  if (key === 'hmrime/skin_dark') {
+    return (a.skinDark ?? '') === (b.skinDark ?? '');
+  }
   if (key === 'hmrime/deploy_seq') {
     return (a.deploySeq ?? 0) === (b.deploySeq ?? 0);
   }
@@ -643,6 +669,11 @@ function writeSettings(context: common.Context, next: RimeSettings, broadcast: b
     fuzzy: next.fuzzy === undefined ? (cache.fuzzy === true) : next.fuzzy === true,
     schema: next.schema,
     skin: next.skin,
+    // 皮肤颜色跟着设置一起过沙箱（见 Skin.ets 顶部说明）。调用方没带（设置页保存时）
+    // 就在本进程解析；调用方带了（扩展收到事件后回存）必须原样保留——扩展进程看不到
+    // 设置页写的皮肤 yaml，重算会把品红算成内置白色。
+    skinLight: next.skinLight !== undefined && next.skinLight.length > 0 ? next.skinLight : skinPayload(next.skin)[0],
+    skinDark: next.skinDark !== undefined && next.skinDark.length > 0 ? next.skinDark : skinPayload(next.skin)[1],
     layout: next.layout === LAYOUT_VERTICAL ? LAYOUT_VERTICAL : LAYOUT_HORIZONTAL,
     deploySeq: next.deploySeq ?? 0,
     resetSeq: next.resetSeq ?? 0,
@@ -747,6 +778,8 @@ function serializeYaml(s: RimeSettings): string {
     '  hmrime/learn: ' + String(s.learn),
     '  hmrime/fuzzy: ' + String(s.fuzzy),
     '  hmrime/schema: ' + s.schema,
+    '  hmrime/skin_light: ' + (s.skinLight ?? ''),
+    '  hmrime/skin_dark: ' + (s.skinDark ?? ''),
     '  hmrime/deploy_seq: ' + (s.deploySeq ?? 0),
     '  hmrime/reset_seq: ' + (s.resetSeq ?? 0),
     '  hmrime/clear_seq: ' + (s.clearSeq ?? 0),

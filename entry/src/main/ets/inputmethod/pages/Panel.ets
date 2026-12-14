@@ -16,7 +16,7 @@ import { getContext as rimeContextJson } from 'libhmrime.so';
 import { display } from '@kit.ArkUI';
 import measure, { MeasureOptions } from '@ohos.measure';
 import { common } from '@kit.AbilityKit';
-import { skinById, nextSkinId, colorsOf, loadSkinId, saveSkinId, loadCustomSkins, SkinColors } from '../../common/Skin';
+import { skinById, nextSkinId, colorsOf, loadSkinId, saveSkinId, loadCustomSkins, SkinColors, recalledColors, adoptSharedColors } from '../../common/Skin';
 import {
   RimeEngine, panelStorage, KEY_LIMIT, KEY_FONT, KEY_DARK, KEY_SKIN, KEY_OPEN_SETTINGS, KEY_PREEDIT, KEY_CANDIDATES, KEY_HIGHLIGHTED, KEY_CURSOR, KEY_ASCII, KEY_COMMENTS, KEY_SHOW_COMMENT,
   KEY_SIMPLIFIED, KEY_PUNCT, KEY_PAGE, KEY_LAST_PAGE, KEY_ERROR, KEY_LAYOUT
@@ -112,8 +112,7 @@ struct CandidatePanel {
       const ctx: common.Context = getContext(this) as common.Context;
       // 面板进程自己也要读一次 custom 外观，否则皮肤列表里能选、面板却换不过去
       const n: number = loadCustomSkins(ctx);
-      this.skinId = loadSkinId(ctx);
-      hilog.info(DOMAIN, TAG, 'panel skin=%{public}s custom=%{public}d', this.skinId, n);
+      hilog.info(DOMAIN, TAG, 'panel custom skins=%{public}d', n);
     } catch (e) {
       hilog.warn(DOMAIN, TAG, 'skin load failed');
     }
@@ -123,14 +122,17 @@ struct CandidatePanel {
     try {
       const ctx: common.Context = getContext(this) as common.Context;
       const s: RimeSettings = loadSettings(ctx);
+      // 皮肤颜色随设置事件一起送过来（扩展侧也写过本进程的 settings.json），先记下来，
+      // 这样自定义皮肤即使 yaml 不在本沙箱里也能按正确颜色渲染。
+      adoptSharedColors(s.skin, s.skinLight ?? '', s.skinDark ?? '');
+      // 必须在 adopt 之后：loadSkinId 优先返回事件里带来的 id（本进程 skin.txt 可能是旧副本）
+      this.skinId = loadSkinId(ctx);
+      hilog.info(DOMAIN, TAG, 'panel skin id=%{public}s back=%{public}s', this.skinId, this.colors().back);
       this.candLimit = s.candidateLimit;
       this.fontSize = s.fontSize;
       this.darkMode = s.darkMode;
       this.layout = s.layout;
       this.showComment = s.showComment;
-      if (s.skin.length > 0) {
-        this.skinId = s.skin;
-      }
       this.applyDarkMode();
       hilog.info(DOMAIN, TAG, 'panel seed limit=%{public}d font=%{public}d layout=%{public}s dark=%{public}s',
         this.candLimit, this.fontSize, this.layout, this.darkMode);
@@ -186,18 +188,24 @@ struct CandidatePanel {
     const pg: number = panelStorage.get<number>(KEY_PAGE) ?? 0;
     const last: boolean = panelStorage.get<boolean>(KEY_LAST_PAGE) ?? true;
     const skinKey: string = panelStorage.get<string>(KEY_SKIN) ?? '';
-    if (skinKey.length > 0 && skinKey !== this.skinId) {
+    // 皮肤 id 以共享 preferences 为准（设置页写入）：本进程读到的 skin.txt / 设置文件
+    // 可能是沙箱里的旧副本，直接信它会出现「设置页选了自定义皮肤、面板还是旧皮肤」。
+    const prefSkin: string = loadSkinId(getContext(this) as common.Context);
+    const wanted: string = prefSkin.length > 0 ? prefSkin : skinKey;
+    const skinBefore: string = this.skinId;
+    if (wanted.length > 0 && wanted !== this.skinId) {
       // 设置页刚「复制/导入」的新皮肤，本进程的注册表还是启动时的旧表，
       // skinById 查不到会兜底成素白（表现为复制后变白底浅色），先重新扫一遍再切。
-      if (skinById(skinKey).id !== skinKey) {
+      if (skinById(wanted).id !== wanted) {
         try {
           const n: number = loadCustomSkins(getContext(this) as common.Context);
-          hilog.info(DOMAIN, TAG, 'skin registry stale for %{public}s, reloaded custom=%{public}d', skinKey, n);
+          hilog.info(DOMAIN, TAG, 'skin registry stale for %{public}s, reloaded custom=%{public}d', wanted, n);
         } catch (e) {
           hilog.warn(DOMAIN, TAG, 'skin registry reload failed');
         }
       }
-      this.skinId = skinKey;
+      this.skinId = wanted;
+      hilog.info(DOMAIN, TAG, 'panel skin id=%{public}s back=%{public}s', this.skinId, this.colors().back);
     }
     const err: string = panelStorage.get<string>(KEY_ERROR) ?? '';
     const lay: string = panelStorage.get<string>(KEY_LAYOUT) ?? this.layout;
@@ -209,7 +217,7 @@ struct CandidatePanel {
     const changed: boolean = p !== this.preedit || c !== this.candRaw || cmt !== this.commentRaw || show !== this.showComment || h !== this.highlighted
       || cur !== this.cursor || asc !== this.ascii || sim !== this.simplified || pun !== this.punct
       || pg !== this.page || last !== this.lastPage || err !== this.errorText || lay !== this.layout
-      || settingsChanged;
+      || settingsChanged || skinBefore !== this.skinId;
     if (!changed) {
       return;
     }
@@ -635,6 +643,13 @@ struct CandidatePanel {
 
   /** 当前生效的一组颜色：皮肤定颜色，明暗开关定用哪一套 */
   private colors(): SkinColors {
+    if (skinById(this.skinId).id !== this.skinId) {
+      // 设置页写到皮肤目录里的方案，本进程可能扫不到（沙箱根不同），用设置页记下的颜色兜底
+      const rec: SkinColors | null = recalledColors(getContext(this) as common.Context, this.skinId, this.dark);
+      if (rec !== null) {
+        return rec;
+      }
+    }
     return colorsOf(this.skinId, this.dark);
   }
 
