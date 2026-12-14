@@ -157,10 +157,9 @@ struct KeyboardPage {
       Row() {
         if (this.hasPrev) {
           Row() {
-            Text('‹')
+            SymbolGlyph($r('sys.symbol.chevron_left'))
               .fontSize(18)
-              .fontColor(this.dark ? '#F2F2F5' : '#1A1A1A')
-              .textAlign(TextAlign.Center)
+              .fontColor([this.dark ? '#F2F2F5' : '#1A1A1A'])
           }
           .width(28)
           .height(28)
@@ -168,6 +167,7 @@ struct KeyboardPage {
           .flexShrink(0)
           .justifyContent(FlexAlign.Center)
           .borderRadius(6)
+          .accessibilityText('上一页')
           .onClick(() => this.prevPage())
         }
         Scroll() {
@@ -195,16 +195,16 @@ struct KeyboardPage {
         .align(Alignment.Start)
         if (this.hasMore) {
           Row() {
-            Text('›')
+            SymbolGlyph($r('sys.symbol.chevron_right'))
               .fontSize(18)
-              .fontColor(this.dark ? '#F2F2F5' : '#1A1A1A')
-              .textAlign(TextAlign.Center)
+              .fontColor([this.dark ? '#F2F2F5' : '#1A1A1A'])
           }
           .width(28)
           .height(28)
           .flexShrink(0)
           .justifyContent(FlexAlign.Center)
           .borderRadius(6)
+          .accessibilityText('下一页')
           .onClick(() => this.nextPage())
         }
       }

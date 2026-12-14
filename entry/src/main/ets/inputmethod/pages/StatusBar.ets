@@ -410,40 +410,51 @@ struct StatusBarPanel {
         })
     } else if (slot.item.kind === 'keyboard') {
       // 屏幕键盘入口：点一下弹/收（长按 中/英 是同一个动作，见上面 toggle 分支）
-      Text('⌨')
-        .fontSize(13)
-        .fontColor(this.colors().accent)
-        .backgroundColor(this.dark ? '#3C4043' : '#FFFFFF')
-        .borderRadius(4)
-        .width(W_ICON)
-        .height(20)
-        .textAlign(TextAlign.Center)
-        .onClick(() => {
-          hilog.info(DOMAIN, TAG, 'status bar keyboard clicked');
-          RimeEngine.requestKeyboardToggle();
-        })
+      // 图标用系统符号（SymbolGlyph）：字号 16 是为了塞进 20vp 高的槽位，
+      // 再大就会溢出胶囊；槽位尺寸/热区沿用原来的 W_ICON×20，不能变。
+      Row() {
+        SymbolGlyph($r('sys.symbol.keyboard'))
+          .fontSize(16)
+          .fontColor([this.colors().accent])
+      }
+      .width(W_ICON)
+      .height(20)
+      .justifyContent(FlexAlign.Center)
+      .backgroundColor(this.dark ? '#3C4043' : '#FFFFFF')
+      .borderRadius(4)
+      .accessibilityText('唤起键盘')
+      .onClick(() => {
+        hilog.info(DOMAIN, TAG, 'status bar keyboard clicked');
+        RimeEngine.requestKeyboardToggle();
+      })
     } else if (slot.item.kind === 'symbol') {
       // 符号面板入口：就地展开这个状态窗（比候选行里的小 Ω 好点中）
-      Text('Ω')
-        .fontSize(13)
-        .fontColor(this.colors().accent)
-        .backgroundColor(this.dark ? '#3C4043' : '#FFFFFF')
-        .borderRadius(4)
-        .width(W_ICON)
-        .height(20)
-        .textAlign(TextAlign.Center)
-        .onClick(() => this.openSymbols())
+      Row() {
+        SymbolGlyph($r('sys.symbol.face_smiling'))
+          .fontSize(16)
+          .fontColor([this.colors().accent])
+      }
+      .width(W_ICON)
+      .height(20)
+      .justifyContent(FlexAlign.Center)
+      .backgroundColor(this.dark ? '#3C4043' : '#FFFFFF')
+      .borderRadius(4)
+      .accessibilityText('符号面板')
+      .onClick(() => this.openSymbols())
     } else if (slot.item.kind === 'settings') {
       // 设置入口：拉起独立的设置窗口（普通 UIAbility 窗口，不依附输入框）
-      Text('⚙')
-        .fontSize(13)
-        .fontColor(this.colors().accent)
-        .backgroundColor(this.dark ? '#3C4043' : '#FFFFFF')
-        .borderRadius(4)
-        .width(W_ICON)
-        .height(20)
-        .textAlign(TextAlign.Center)
-        .onClick(() => this.openSettings())
+      Row() {
+        SymbolGlyph($r('sys.symbol.gearshape'))
+          .fontSize(16)
+          .fontColor([this.colors().accent])
+      }
+      .width(W_ICON)
+      .height(20)
+      .justifyContent(FlexAlign.Center)
+      .backgroundColor(this.dark ? '#3C4043' : '#FFFFFF')
+      .borderRadius(4)
+      .accessibilityText('设置')
+      .onClick(() => this.openSettings())
     } else {
       // 扩展侧塞进来的自定义入口
       Text(slot.item.text)
@@ -611,23 +622,29 @@ struct StatusBarPanel {
       .scrollBar(BarState.Off)
 
       Row() {
-        Text('‹')
-          .fontSize(15)
-          .fontColor(this.page > 0 ? this.colors().text : this.colors().divider)
-          .width(24)
-          .textAlign(TextAlign.Center)
-          .onClick(() => this.goPage(-1))
+        Row() {
+          SymbolGlyph($r('sys.symbol.chevron_left'))
+            .fontSize(15)
+            .fontColor([this.page > 0 ? this.colors().text : this.colors().divider])
+        }
+        .width(24)
+        .justifyContent(FlexAlign.Center)
+        .accessibilityText('上一页')
+        .onClick(() => this.goPage(-1))
         Text(`${this.page + 1} / ${this.pageCount()}`)
           .fontSize(11)
           .fontColor(this.colors().comment)
           .layoutWeight(1)
           .textAlign(TextAlign.Center)
-        Text('›')
-          .fontSize(15)
-          .fontColor(this.page < this.pageCount() - 1 ? this.colors().text : this.colors().divider)
-          .width(24)
-          .textAlign(TextAlign.Center)
-          .onClick(() => this.goPage(1))
+        Row() {
+          SymbolGlyph($r('sys.symbol.chevron_right'))
+            .fontSize(15)
+            .fontColor([this.page < this.pageCount() - 1 ? this.colors().text : this.colors().divider])
+        }
+        .width(24)
+        .justifyContent(FlexAlign.Center)
+        .accessibilityText('下一页')
+        .onClick(() => this.goPage(1))
       }
       .width('100%')
       .height(22)

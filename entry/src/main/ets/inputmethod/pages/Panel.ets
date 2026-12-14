@@ -911,21 +911,27 @@ struct CandidatePanel {
 
         if (this.page > 0 || !this.lastPage) {
           Row({ space: 2 }) {
-            Text('‹')
-              .fontSize(16)
-              .fontColor(this.page > 0 ? this.mainColor() : this.dividerColor())
-              .width(ARROW_W)
-              .textAlign(TextAlign.Center)
-              .onClick(() => this.goPage(true))
+            Row() {
+              SymbolGlyph($r('sys.symbol.chevron_left'))
+                .fontSize(16)
+                .fontColor([this.page > 0 ? this.mainColor() : this.dividerColor()])
+            }
+            .width(ARROW_W)
+            .justifyContent(FlexAlign.Center)
+            .accessibilityText('上一页')
+            .onClick(() => this.goPage(true))
             Text(`${this.page + 1}`)
               .fontSize(11)
               .fontColor(this.hintColor())
-            Text('›')
-              .fontSize(16)
-              .fontColor(!this.lastPage ? this.mainColor() : this.dividerColor())
-              .width(ARROW_W)
-              .textAlign(TextAlign.Center)
-              .onClick(() => this.goPage(false))
+            Row() {
+              SymbolGlyph($r('sys.symbol.chevron_right'))
+                .fontSize(16)
+                .fontColor([!this.lastPage ? this.mainColor() : this.dividerColor()])
+            }
+            .width(ARROW_W)
+            .justifyContent(FlexAlign.Center)
+            .accessibilityText('下一页')
+            .onClick(() => this.goPage(false))
           }
         }
 
