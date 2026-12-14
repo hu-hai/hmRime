@@ -485,8 +485,8 @@ export function loadSettings(context: common.Context, force: boolean = false): R
     cache = parse(text);
     stamp = fileStamp(path);
     version++;
-    hilog.info(DOMAIN, TAG, 'loaded limit=%{public}d size=%{public}d dark=%{public}s comment=%{public}s',
-      cache.candidateLimit, cache.fontSize, cache.darkMode, String(cache.showComment));
+    hilog.info(DOMAIN, TAG, 'loaded limit=%{public}d size=%{public}d dark=%{public}s comment=%{public}s schema=%{public}s',
+      cache.candidateLimit, cache.fontSize, cache.darkMode, String(cache.showComment), cache.schema);
     // 自愈：用户目录的 default.custom.yaml 遮蔽了 shared 版，一旦它没有 schema_list，
     // librime 就回落到上游 default.yaml（bopomofo/cangjie5/…）→ `missing input schema`。
     // 只落盘不广播（persistSettings），避免「写盘→广播→再进来」的自我循环。
@@ -713,8 +713,9 @@ function writeSettings(context: common.Context, next: RimeSettings, broadcast: b
   } catch (e) {
     lastText = '';
   }
-  hilog.info(DOMAIN, TAG, 'saved limit=%{public}d size=%{public}d dark=%{public}s',
-    clean.candidateLimit, clean.fontSize, clean.darkMode);
+  hilog.info(DOMAIN, TAG, 'saved limit=%{public}d size=%{public}d dark=%{public}s schema=%{public}s keys=%{public}s',
+    clean.candidateLimit, clean.fontSize, clean.darkMode, clean.schema,
+    items.map((b: PatchBlock) => b.key).join(','));
   if (broadcast) {
     publishSettings(clean);
   }
