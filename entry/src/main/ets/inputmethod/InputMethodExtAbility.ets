@@ -921,7 +921,9 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       if (enCtx.preedit.length === 0 && enCtx.candidates.length === 0) {
         this.recentResult.set(sym, true);
         hilog.info(DOMAIN, TAG, 'enter -> newline (enterKeyType=NEWLINE)');
-        this.insertAndClear('\n');
+        // 不能直接 insertAndClear：Web 类编辑框（邮件写信正文、备忘录）会收下 '\n' 但不落地
+        // （真机 2026-12-14 17:00：len/换行数都不变），必须写完校验、必要时退回宿主键盘动作。
+        this.insertNewline(this.client);
         return true;
       }
     }
@@ -1274,6 +1276,56 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   private enqueueEditorOp(op: () => Promise<void>): void {
     this.editorChain = this.editorChain.then(op).catch((e: Error) => {
       hilog.error(DOMAIN, TAG, 'editor op failed: %{public}s', e.message);
+    });
+  }
+
+  /**
+   * 插入换行（多行编辑框的回车）。
+   *
+   * Web 类编辑框（邮件写信正文、备忘录）会「收下」insertText('\n') 但文本不变，
+   * 真机 2026-12-14 17:00：正文 len=141/换行 25，插入后仍是 141/25；而系统键盘的回车
+   * 走的是 sendKeyFunction(ENTER_KEY_TYPE_NEWLINE)，由宿主自己执行换行。
+   * 所以**先走宿主通道**，再用光标索引校验；宿主没动才退回 insertText。
+   * （反过来先 insertText 会两头都落地：真机 17:08 邮件正文每次 +2 个索引。）
+   */
+  private insertNewline(client: inputMethodEngine.InputClient | undefined): void {
+    if (client === undefined) {
+      return;
+    }
+    this.enqueueEditorOp(async () => {
+      const before: number = await this.readCursorIndex(client);
+      await this.deletePreeditAsync(client);
+      let via: string = '';
+      try {
+        const ok: boolean = await client.sendKeyFunction(inputMethodEngine.ENTER_KEY_TYPE_NEWLINE);
+        hilog.info(DOMAIN, TAG, 'enter sendKeyFunction newline ok=%{public}s', String(ok));
+        if (ok) {
+          via = 'host';
+        }
+      } catch (e) {
+        hilog.warn(DOMAIN, TAG, 'sendKeyFunction newline failed: %{public}s', (e as Error).message);
+      }
+      let after: number = await this.waitCursorChange(client, before, 5, 50);
+      if (before >= 0 && after === before) {
+        try {
+          client.insertTextSync('\n');
+          via = 'sync';
+        } catch (e) {
+          hilog.warn(DOMAIN, TAG, 'insertTextSync newline failed: %{public}s', (e as Error).message);
+        }
+        after = await this.waitCursorChange(client, before, 3, 40);
+      }
+      if (before >= 0 && after === before) {
+        try {
+          await client.insertText('\n');
+          via = 'async';
+        } catch (e) {
+          hilog.warn(DOMAIN, TAG, 'insertText newline failed: %{public}s', (e as Error).message);
+        }
+        after = await this.waitCursorChange(client, before, 3, 40);
+      }
+      hilog.info(DOMAIN, TAG, 'enter newline via=%{public}s before=%{public}d after=%{public}d',
+        via, before, after);
     });
   }
 
