@@ -1427,29 +1427,41 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       return true;
     }
     const before: number = await this.readCursorIndex(client);
+    // 一次退格只能删一次：sync 和 async 两条路**互斥**，谁先成功就停。
+    // 12-14 微信真机：sync 已删、但光标索引落地慢（>100ms），轮询判「没动」又补了一次
+    // async，结果一次 ⌫ 删 2 个字符（汉字/英文都中招）。
+    if (before < 0) {
+      // 拿不到索引的宿主只能盲删一次，且不再补刀（补了就是双删）
+      try {
+        client.deleteForwardSync(n);
+      } catch (e) {
+        hilog.warn(DOMAIN, TAG, 'deleteForwardSync failed: %{public}s', (e as Error).message);
+      }
+      hilog.info(DOMAIN, TAG, 'deleteBeforeCursor n=%{public}d no-index single attempt', n);
+      return true;
+    }
     try {
       client.deleteForwardSync(n);
     } catch (e) {
       hilog.warn(DOMAIN, TAG, 'deleteForwardSync failed: %{public}s', (e as Error).message);
     }
-    // TextInput/Search 的 sync 删除是**异步落地**的：立刻读索引还是旧值，若据此再调
-    // 异步版就会双删（12-14 真机：一次 ⌫ 删 2 字）。这里轮询等索引变化，仍不动才兜底。
-    let after: number = await this.waitCursorChange(client, before, 5, 20);
-    let deleted: number = before >= 0 && after >= 0 ? before - after : -1;
-    if (before >= 0 && deleted <= 0) {
-      // sync 空操作：部分宿主的 deleteForwardSync 不生效，异步版可能有效
+    // 微信这类宿主的索引落地慢：等足 300ms 再判定，避免误补第二次
+    let after: number = await this.waitCursorChange(client, before, 15, 20);
+    let deleted: number = before - after;
+    if (deleted <= 0) {
+      // sync 空操作：部分宿主的 deleteForwardSync 不生效，异步版可能有效（只补一次）
       try {
         const ok: boolean = await client.deleteForward(n);
         hilog.info(DOMAIN, TAG, 'deleteForward async ok=%{public}s n=%{public}d', String(ok), n);
       } catch (e) {
         hilog.warn(DOMAIN, TAG, 'deleteForward async failed: %{public}s', (e as Error).message);
       }
-      after = await this.waitCursorChange(client, before, 5, 20);
-      deleted = after >= 0 ? before - after : -1;
+      after = await this.waitCursorChange(client, before, 10, 20);
+      deleted = before - after;
     }
     hilog.info(DOMAIN, TAG, 'deleteBeforeCursor n=%{public}d before=%{public}d after=%{public}d deleted=%{public}d',
       n, before, after, deleted);
-    return before < 0 || deleted > 0;
+    return deleted > 0;
   }
 
   /** 轮询光标索引，直到变化或轮次用完；返回最后一次读到的值 */
