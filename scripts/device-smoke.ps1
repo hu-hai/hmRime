@@ -154,19 +154,28 @@ function Tap-Node {
     $textQ = $Query
     $eq = $Query.IndexOf('=')
     if ($eq -ge 0) { $typeQ = $Query.Substring(0, $eq); $textQ = $Query.Substring($eq + 1) }
-    $nodes = Get-LayoutNodes -Force
-    $cand = @($nodes | Where-Object {
-        ($typeQ -eq '' -or $_.type -eq $typeQ) -and ($textQ -ne '') -and $_.text -eq $textQ -and $_.x2 -gt $_.x1
-    })
-    if ($cand.Count -eq 0 -and $textQ -ne '') {
+    $nodes = @()
+    $cand = @()
+    # 最多重试 5 次（每次 600ms）：刚切页/刚启动时 dump 到的是没画完的窗口。
+    # 2026-12-15 20:07 真机：nav 切到方案页后 dump，nodes=486 里还没有「自定义短语」那一行，
+    # 一次判空就把正常页面当成缺节点，用例直接抛错——跟「窗口几何会变」同类，都是拿一次采样当结论。
+    for ($try = 0; $try -lt 5; $try++) {
+        $nodes = Get-LayoutNodes -Force
         $cand = @($nodes | Where-Object {
-            ($typeQ -eq '' -or $_.type -eq $typeQ) -and $_.text.Contains($textQ) -and $_.x2 -gt $_.x1
+            ($typeQ -eq '' -or $_.type -eq $typeQ) -and ($textQ -ne '') -and $_.text -eq $textQ -and $_.x2 -gt $_.x1
         })
+        if ($cand.Count -eq 0 -and $textQ -ne '') {
+            $cand = @($nodes | Where-Object {
+                ($typeQ -eq '' -or $_.type -eq $typeQ) -and $_.text.Contains($textQ) -and $_.x2 -gt $_.x1
+            })
+        }
+        if ($cand.Count -eq 0 -and $typeQ -ne '') {
+            $cand = @($nodes | Where-Object { $_.type -eq $typeQ -and $_.x2 -gt $_.x1 })
+        }
+        if ($cand.Count -gt 0) { break }
+        Start-Sleep -Milliseconds 600
     }
-    if ($cand.Count -eq 0 -and $typeQ -ne '') {
-        $cand = @($nodes | Where-Object { $_.type -eq $typeQ -and $_.x2 -gt $_.x1 })
-    }
-    if ($cand.Count -eq 0) { throw "tapNode: no node matched '$Query' (nodes=$($nodes.Count))" }
+    if ($cand.Count -eq 0) { throw "tapNode: no node matched '$Query' (nodes=$($nodes.Count), 5 tries)" }
     $target = $cand[0]
     $cx = [int](($target.x1 + $target.x2) / 2)
     $cy = [int](($target.y1 + $target.y2) / 2)
@@ -187,7 +196,35 @@ function Tap-Node {
     Invoke-Hdc "uitest uiInput click $cx $cy" | Out-Null
     $script:layoutNodes = $null
 }
-# step syntax: "tap:1500,430" | "tapNode:自定义短语" | "tapNode:TextArea=" | "tapNode:Option=明月拼音" | "tapNodeOwn:Web=" | "key:2017" | "wait:400" | "text:hello" | "launch" | "back"
+# nav：先回顶层页（侧栏可见），再点侧栏项。不依赖「App 上次停在哪一页」——
+# aa start 会恢复上次页面（2026-12-15 19:50 真机：上次停在皮肤页，第一段就点进了皮肤 YAML 编辑框）。
+# 找得到侧栏文字就直接点；找不到先按 BackButton 弹子页（最多 4 层），还找不到就等页面画完再重试。
+# 为什么必须重试（2026-12-15 20:03 真机）：冷启动 aa start 后 800ms dump 拿到的是没画完的窗口，
+# 一次 dump 就判 not found 等于把「还没画完」当成「没有」——用例连第一步都跑不完，还容易误判成产品 bug。
+# 总预算 8 次尝试 ≈ 6 秒。
+function Navigate-To {
+    param([string]$Label)
+    $pops = 0
+    for ($i = 0; $i -lt 8; $i++) {
+        $nodes = Get-LayoutNodes -Force
+        $hit = @($nodes | Where-Object { $_.text -eq $Label -and $_.x2 -gt $_.x1 })
+        if ($hit.Count -gt 0) {
+            Tap-Node $Label
+            Start-Sleep -Milliseconds 700
+            return
+        }
+        $back = @($nodes | Where-Object { $_.type -eq 'BackButton' -and $_.x2 -gt $_.x1 })
+        if ($back.Count -gt 0 -and $pops -lt 4) {
+            Tap-Node 'BackButton='
+            $pops++
+            Start-Sleep -Milliseconds 800
+            continue
+        }
+        Start-Sleep -Milliseconds 700
+    }
+    throw "nav: '$Label' not found after 8 tries (sidebar hidden, no BackButton to pop, page still loading?)"
+}
+# step syntax: "nav:方案与词库" | "tap:1500,430" | "tapNode:自定义短语" | "tapNode:TextArea=" | "tapNode:Option=明月拼音" | "tapNodeOwn:Web=" | "key:2017" | "wait:400" | "text:hello" | "launch" | "back"
 function Invoke-Step {
     param([string]$Step)
     $parts = $Step.Split(':', 2)
@@ -221,6 +258,9 @@ function Invoke-Step {
         'shell' {
             # 任意 shell 命令：跨应用切前台、force-stop 之类脚本表达不了的步骤
             Invoke-Hdc $arg | Out-Null
+        }
+        'nav' {
+            Navigate-To $arg
         }
         'launch' {
             throw 'launch step must be handled by caller'
@@ -320,6 +360,12 @@ foreach ($step in $one.steps) {
 Start-Sleep -Milliseconds 800
 $patterns = @($one.expect) + @($one.reject) + @($one.fetchPatterns)
 $lines = Get-FilteredLog -Patterns $patterns
+# Get-FilteredLog 只命中 1 行时，PowerShell 会把单元素数组 unroll 成 String，
+# 后面 $lines[$i] 就变成取字符、.Contains 直接炸（2026-12-15 20:08 真机踩过：expectOrder 报
+# "Method invocation failed because [System.Char] does not contain a method named 'Contains'"）。
+# 这里统一成 string[]，并打印命中行数，省得再靠猜。
+if ($lines -is [string]) { $lines = @($lines -split "`n" | Where-Object { $_ -ne '' }) } else { $lines = @($lines) }
+Write-Host ('[smoke] filtered log lines={0}' -f $lines.Count)
 $text = ($lines -join "`n")
 # 只信本 App 的日志：hilog -x 里混着 foundation 等系统进程的行（如 `C01340/foundation/Ext: [ABCM584]empty`），
 # reject 词一旦是 empty/fail 这种常见词就会被系统噪音误命中（2026-12-15 14:52 default-skin 假 FAIL 就是这么来的）。
@@ -532,7 +578,7 @@ if (-not $KeepLog) {
     $logFile = Join-Path $Root ('.tmp\smoke-' + $one.name + '.txt')
     # 零行也要落一个空文件：空管道不会执行 Set-Content，旧日志会残留成「假证据」（2026-12-15 踩过：
     # 本用例 0 行，.tmp 里却留着上一轮的 switch 行，差点当成本轮 PASS 依据）。
-    [IO.File]::WriteAllLines($logFile, [string[]]@($lines))
+    [IO.File]::WriteAllLines($logFile, [string[]]@($lines), (New-Object System.Text.UTF8Encoding($false)))
     Write-Host "[smoke] full filtered log: $logFile"
 }
 

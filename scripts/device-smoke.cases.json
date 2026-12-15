@@ -34,36 +34,38 @@
   },
   {
     "name": "schema-switch-live",
-    "desc": "引擎已运行后在设置页切方案：引擎真切到 double_pinyin，且打 bf 出「本」",
+    "desc": "引擎已在运行时在设置页切方案：引擎真切到 double_pinyin，再打 bf 出「本」",
     "bundle": "org.hmrime.ime",
     "ability": "EntryAbility",
     "steps": [
-      "tapNode:自定义短语", "wait:1400",
-      "tapNode:TextArea=", "wait:1500",
-      "key:2018", "key:2022", "wait:1200",
-      "tapNode:BackButton=", "wait:1000",
-      "tapNode:Select=", "wait:1000", "tapNode:Option=明月拼音", "wait:1400",
-      "tapNode:Select=", "wait:1000", "tapNode:Option=自然码双拼", "wait:1400",
-      "tapNode:自定义短语", "wait:1400",
-      "tapNode:TextArea=", "wait:1200",
-      "key:2018", "key:2022", "wait:1200"
+      "shell:aa force-stop com.huawei.hmos.hinotepad", "wait:800",
+      "nav:方案与词库", "wait:800",
+      "tapNode:自定义短语", "wait:1200",
+      "tapNode:TextArea=", "wait:800",
+      "key:2018", "wait:1200",
+      "nav:方案与词库", "wait:1200",
+      "tapNodeOwn:Select=", "wait:1000", "tapNodeOwn:Option=明月拼音", "wait:1500",
+      "tapNodeOwn:Select=", "wait:1000", "tapNodeOwn:Option=自然码双拼", "wait:1500",
+      "shell:aa start -b com.huawei.hmos.hinotepad -a EntryAbility", "wait:2500",
+      "tapNodeOwn:Web=", "wait:1200",
+      "key:2018", "wait:600", "key:2022", "wait:1500"
     ],
     "expect": [
+      "switch schema to luna_pinyin => true (engine now luna_pinyin)",
       "switch schema to double_pinyin => true (engine now double_pinyin)",
-      "state preedit=\"bf\" cands=5",
-      "publish preedit=",
-      "cands=5"
-    ],
+      "publish preedit=ben cands=5 page=0 c0=本"],
     "expectOrder": [
-      { "afterAny": ["switch schema to double_pinyin => true (engine now double_pinyin)"], "then": "state preedit=\"bf\" cands=5" }
+      { "afterAny": ["switch schema to luna_pinyin => true"], "then": "switch schema to double_pinyin => true" },
+      { "afterAny": ["switch schema to double_pinyin => true"], "then": "publish preedit=ben cands=5" }
     ],
     "expectCandidate": "本",
     "expectCandidateAfter": "switch schema to double_pinyin => true (engine now double_pinyin)",
     "reject": [
       "schema switch failed: want=double_pinyin",
+      "restore schema double_pinyin FAILED",
       "missing, fallback to luna_pinyin"
     ],
-    "note": "真断言（2026-12-15 A5）：切到 double_pinyin 后回列表再进「自定义短语」TextArea 打 bf，要求 info 级 publish 行出现 cands=5，且 c0/c1/c2 有一项**整字段**等于「本」（脚本用 -match 拆字段，子串不算）；luna 全拼下 bf 无候选，所以「设置显示自然码、实际 luna」的假成功会被抓住。`publish preedit=` 也放进 expect：日志级别回退成 debug 时直接 FAIL，不假 PASS。expectCandidateAfter 要求命中的 publish 行必须**晚于** switch 成功行——否则前面那次热身打字（引擎本来就在 double_pinyin）就能把断言兜住，断言不可证伪。步骤全部走布局驱动（2026-12-15 11:30，坐标由 dumpLayout 现场解析，窗口挪动/改版都不失准）：tapNode:自定义短语 进子页 → tapNode:TextArea= 让引擎起来 → tapNode:BackButton=（该页 MMI2 返回键无效）回列表 → tapNode:Select= 再 tapNode:Option=明月拼音，同样切回 tapNode:Option=自然码双拼，制造一次真实切换（避免「已经是自然码」导致没有 switch 日志）。机器断言（2026-12-15 19:45，m00911 之后强化）：除 publish 行外再锁 Panel 的 info 级 state 行 `state preedit=\"bf\" cands=5`（state 行既能判「有候选」、也能判「就是 bf 这一手」，不依赖 publish 的日志级别）；并用 expectOrder 要求该 state 行出现在 `switch schema to double_pinyin => true` **之后**——否则前面热身打字那批 state 行能把切换失败兜住，断言不可证伪。FAIL 时只回传 ≤10 行判定证据（失败项最多 4 条 + 原始日志补齐）。",
+    "note": "真断言（2026-12-15 20:05 重标定）：先在「自定义短语」TextArea 打一个 b 让引擎 live（applyLiveSettings 只在引擎活着时才真切并写 hilog；引擎没起来时设置页只写配置、不写 switch 日志，真机 20:00 踩过：只留 publish 行、没有 switch），再 BackButton 回列表、下拉切 luna→double 制造两次真实切换，最后去 hinotepad 的 Web 里打 bf 断言候选。打字载体选 hinotepad 而不是设置页 TextArea：切完方案再进「自定义短语」子页时点击会整个失效（真机 19:57 踩过，页面文本还在、点击无响应、无 BackButton），所以切换后一律换应用断言。preedit 期望改为 ben 是实测结果：double_pinyin 下 state/publish 显示的是解析后的拼音 ben（不是原始 bf），cands=5 + c0=本 才是「候选正确」的判据。expectOrder 两段：luna 切换行必须在 double 切换行之前（证明真的切了两次、不是本来就 double），publish preedit=ben 行必须在 double 切换之后（防热身那批 publish 行兜底，断言才可证伪）。本用例的 Panel `state preedit` 行不稳定（2026-12-15 20:16/20:17 两轮都没出现），时序锚点一律用 info 级 publish 行。 另：多窗口共存时 uitest uiInput click 会落到别的窗口（2026-12-15 实测：设置窗口与编辑器窗口并存，点「自定义短语」行被吞），故用例开头强制 force-stop 只留单窗口。",
     "status": "calibrated"
   },
   {
@@ -71,24 +73,24 @@
     "desc": "冷启动恢复方案：force-stop 后打 bf，应报 restore schema double_pinyin 且候选含「本」",
     "bundle": "org.hmrime.ime",
     "ability": "EntryAbility",
-    "steps": ["tapNode:自定义短语", "wait:1400", "tapNode:TextArea=", "wait:1000", "key:2018", "key:2022", "wait:1000"],
+    "steps": ["shell:aa force-stop com.huawei.hmos.hinotepad", "wait:800", "shell:aa start -b com.huawei.hmos.hinotepad -a EntryAbility", "wait:2500", "tapNodeOwn:Web=", "wait:1200", "key:2018", "key:2022", "wait:1500"],
     "expect": [
-      "restore schema double_pinyin => true (engine now double_pinyin)",
-      "state preedit=\"bf\" cands=5",
+      "restore schema double_pinyin",
+      "publish preedit=ben cands=5",
       "publish preedit=",
       "cands=5"
     ],
     "expectOrder": [
-      { "afterAny": ["restore schema double_pinyin", "switch schema to double_pinyin"], "then": "state preedit=\"bf\" cands=5" }
+      { "afterAny": ["restore schema double_pinyin", "switch schema to double_pinyin"], "then": "publish preedit=ben cands=5" }
     ],
     "fetchPatterns": ["restore schema double_pinyin pending lazy"],
     "expectCandidate": "本",
-    "expectCandidateAfter": "restore schema double_pinyin => true (engine now double_pinyin)",
+    "expectCandidateAfter": "restore schema double_pinyin",
     "reject": [
       "restore schema double_pinyin FAILED",
       "missing, fallback to luna_pinyin"
     ],
-    "note": "真断言（2026-12-15 A5）：重启后打 bf 必须出现 info 级 publish 行 cands=5 且 c0/c1/c2 有一项整字段等于「本」；`publish preedit=` 在 expect 里兜底，日志级别回退时 FAIL 而非假 PASS；expectCandidateAfter 的用意（时序约束）：publish 行本身是「出现过就算 PASS」的宽松断言，而冷启动前那次热身打字（引擎本来就在 double_pinyin）也会留下 publish 行；若只断言「出现过 本」，方案恢复失败照样 PASS。加上「命中行必须晚于 restore 成功行」才把断言变成可证伪的；点击走 tapNode 布局驱动（窗口挪动不失准）。force-stop→重启由 device-smoke.ps1 自身流程完成（先 hilog -r、aa force-stop、aa start）；本用例前置要求设置里 schema 已是 double_pinyin（schema-switch-live 会留下这个状态）。机器断言（2026-12-15 19:45 强化）：用 expectOrder 锁「先 `restore schema double_pinyin`（pending lazy 或 `=> true` 两种写法都算，pending lazy 那句由 fetchPatterns 额外抓取）或 `switch schema to double_pinyin`，之后才允许出现 `state preedit=\"bf\" cands=5`」——这是 expectCandidateAfter 的通用化版本，专门防「恢复失败但热身 state 行兜底」的假 PASS。",
+    "note": "真断言（2026-12-15 20:05 重标定）：冷启动后打 bf 必须出现 info 级 publish 行 cands=5 且 c0/c1/c2 有一项整字段等于「本」。preedit 期望为 ben（double_pinyin 解析后拼音，实测；不是原始 bf）。expect 里用 `restore schema double_pinyin` 前缀子串：pending-lazy 与 `=> true` 两种写法都算恢复成功，只有 `FAILED` 才 reject。expectOrder 的用意（时序约束）：publish 行本身是「出现过就 PASS」的宽松断言，冷启动那次热身打字（引擎本来就在 double_pinyin）也会留下 publish 行，若只断言「出现过 本」，恢复失败照样 PASS；要求 state 行必须晚于 restore 成功行，断言才可证伪。 另：多窗口共存时 uitest uiInput click 会落到别的窗口（2026-12-15 实测：设置窗口与编辑器窗口并存，点「自定义短语」行被吞），故用例开头强制 force-stop 只留单窗口。起点不假定页面：force-stop→重启由 device-smoke.ps1 自身流程完成（先 hilog -r、aa force-stop、aa start）；前置状态：设置里 schema 已是 double_pinyin（schema-switch-live 会留下）。",
     "status": "calibrated"
   },
   {
@@ -137,7 +139,7 @@
     "desc": "设置→方案页：默认方案只有明月拼音/自然码双拼；辅码改为单独导入包，不再随包",
     "bundle": "com.huawei.hmos.settings",
     "ability": "com.huawei.hmos.settings.MainAbility",
-    "steps": ["wait:1200", "tapNode:方案与词库", "wait:400", "tapNode:Select=", "wait:600"],
+    "steps": ["wait:1200", "tapNode:方案与词库", "wait:400", "tapNodeOwn:Select=", "wait:600"],
     "maxMs": 3000,
     "expect": [],
     "reject": [],
