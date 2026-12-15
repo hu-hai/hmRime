@@ -939,6 +939,19 @@ test('内置 9 套 weasel 方案显式 border_width: 0；解析支持数字', ()
 });
 
 test('系统深浅色即时重绘：Environment.envProp → AppStorage → @StorageProp/@Watch', () => {
+test('深色跟随不依赖 envProp 成功：refreshDark 必须保留 Configuration 轮询兜底（真机 2026-12-15 实测 envProp=false）', () => {
+  const panel = repoText('entry/src/main/ets/inputmethod/pages/Panel.ets');
+  const at = panel.indexOf('private refreshDark(): void');
+  assert.ok(at > 0, '缺 refreshDark');
+  const body = panel.slice(at, at + 1400);
+  assert.ok(body.includes('ctx.resourceManager.getConfigurationSync()'),
+    'refreshDark 必须保留 Configuration 兜底：IME 扩展进程 envProp 返回 false，轮询才是真实路径');
+  assert.ok(body.includes('isDark = cfg.colorMode === 0;'), '未绑定时必须能从 Configuration 读到当前深浅色');
+  assert.ok(panel.includes('this.tick % 8 === 0'), '深色靠 pull() 每 8 tick 轮询 refreshDark（≈640ms 内跟上）');
+  assert.ok(panel.includes('colorModeEnvBound = ok;'), 'envProp 返回值只做 best-effort 记录，不得据此报错/降级');
+  assert.ok(panel.includes('colorMode env bound ok=%{public}s'), '必须保留绑定结果日志（真机据此判定 false）');
+  assert.ok(panel.includes('返回 false'), '注释里要写明实测结论：IME 扩展进程 envProp 返回 false');
+});
   const panel = repoText('entry/src/main/ets/inputmethod/pages/Panel.ets');
   assert.ok(panel.includes("Environment.envProp('colorMode', ColorMode.LIGHT)"), '必须把 colorMode 绑进 AppStorage');
   assert.ok(panel.includes("@StorageProp('colorMode') @Watch('onColorModeEnvChanged') colorMode: ColorMode = ColorMode.LIGHT;"),

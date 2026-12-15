@@ -131,8 +131,12 @@ struct CandidatePanel {
   private textHSig: string = '';
 
   aboutToAppear(): void {
-    // 系统深浅色（Environment 环境变量）绑进 AppStorage：切换深浅色时立即触发重绘，
-    // 不依赖重新唤起面板（此前 refreshDark 读的 Configuration 在面板进程里是旧值）。
+    // 系统深浅色跟随（实测结论 2026-12-15，真机 pid 42837，未重启输入法）：
+    // 1) IME 扩展进程里 Environment.envProp 返回 false —— 响应式绑定不可用（日志 colorMode env bound ok=false），
+    //    @StorageProp/@Watch 永远不会触发；这里保留调用只是 best-effort（某系统版本若返回 true 即为额外即时路径）。
+    // 2) 真正生效的是 pull() 里 `tick % 8 === 0` → refreshDark() 轮询读 resourceManager.getConfigurationSync()，
+    //    80ms tick ≈ 640ms 内跟上系统深浅色（真机深/浅/深两次切换 chip 都跟上了，无需切走切回输入法）。
+    // 3) 因此「深色跟随」不得依赖 envProp 成功：refreshDark 必须保留未绑定时的 Configuration 兜底分支。
     if (!colorModeEnvBound) {
       try {
         const ok: boolean = Environment.envProp('colorMode', ColorMode.LIGHT);
@@ -327,7 +331,11 @@ struct CandidatePanel {
     this.refreshDark();
   }
 
-  /** 跟随系统深浅色：优先读 Environment 绑定的 colorMode（实时），拿不到才回退旧 Configuration */
+  /**
+   * 跟随系统深浅色。实测（2026-12-15 真机）：IME 扩展进程 envProp 绑定失败，实际生效的是 Configuration 轮询；
+   * 这里优先读 Environment 绑定的 colorMode（若某版本 envProp 成功，值更实时），否则回退
+   * resourceManager.getConfigurationSync() —— 这一分支是当前真实路径，不能删。
+   */
   private refreshDark(): void {
     if (this.darkMode !== 'auto') {
       return;
@@ -354,7 +362,11 @@ struct CandidatePanel {
     }
   }
 
-  /** 系统深浅色变化（Environment 绑定 → AppStorage → 这里）：auto 模式立刻切色并重绘 */
+  /**
+   * 系统深浅色变化回调（AppStorage colorMode → @Watch）。
+   * 仅当 Environment.envProp 返回 true 时才可能触发；实测 IME 扩展进程返回 false，这条路径未走通，
+   * 保留是为了未来系统版本能即时重绘（不影响下面 refreshDark 的轮询兜底）。
+   */
   onColorModeEnvChanged(): void {
     if (this.darkMode !== 'auto') {
       return;
