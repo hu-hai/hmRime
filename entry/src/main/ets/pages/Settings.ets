@@ -23,7 +23,7 @@ import { exportUserDict } from '../common/Backup';
 import { UserDictRequest, UserDictResult, writeRequest, readResult, saveImportText } from '../common/UserDict';
 import { scanSchemas, pickSchemeFiles, importSchemeFiles, ImportReport, SchemaEntry, removeSchema,
   friendlyImportError, pickConfigFile, importConfigFile, fileNameFromUri, ConfigImportResult,
-  bundledSchemas, BundledSchema } from '../common/SchemeImport';
+  bundledSchemas, BundledSchema, BUILTIN_SCHEMA_IDS } from '../common/SchemeImport';
 import { util } from '@kit.ArkTS';
 import { readTextOrEmpty } from '../common/RimeConfigWriter';
 import fs from '@ohos.file.fs';
@@ -47,8 +47,6 @@ const TAG = 'HmRime/SettingsPage';
 const DARK_AUTO = 'auto';
 /** 版本号展示的兜底值：正常从 bundleManager 读，读不到时用它 */
 const APP_VERSION_FALLBACK = '1.0.0';
-/** 内置方案不允许在设置页删除 */
-const BUILTIN_SCHEMAS: string[] = ['luna_pinyin', 'double_pinyin', 'double_pinyin_fuzhu'];
 
 @Entry
 @Component
@@ -341,7 +339,7 @@ struct Settings {
 
   /**
    * 方案列表文案的唯一真相源：
-   * - 内置方案（luna_pinyin / double_pinyin / double_pinyin_fuzhu）一律用 RimeEngine.SCHEMAS 的 label，
+   * - 内置方案（luna_pinyin / double_pinyin；辅码已移出默认包、改为导入）一律用 RimeEngine.SCHEMAS 的 label，
    *   与输入法 subtype 列表（string.json 的三个 label）、候选窗「切换方案」提示同一套文案；
    * - 用户导入的外部方案没有 SCHEMAS 条目，仍用其 *.schema.yaml 里的 name。
    * 改方案名只改 RimeEngine.SCHEMAS + string.json 两处，别在这里另起一套。
@@ -881,7 +879,7 @@ struct Settings {
 
   /** 长按方案：确认后删除（内置方案不可删） */
   private confirmRemoveSchema(sc: SchemaEntry): void {
-    if (BUILTIN_SCHEMAS.indexOf(sc.id) >= 0) {
+    if (BUILTIN_SCHEMA_IDS.indexOf(sc.id) >= 0) {
       this.hint = `${sc.label} 是内置方案，不能删除`;
       return;
     }
@@ -955,7 +953,7 @@ struct Settings {
   private deletableSchemas(): SchemaEntry[] {
     const out: SchemaEntry[] = [];
     for (const sc of this.schemas) {
-      if (BUILTIN_SCHEMAS.indexOf(sc.id) < 0) {
+      if (BUILTIN_SCHEMA_IDS.indexOf(sc.id) < 0) {
         out.push(sc);
       }
     }
