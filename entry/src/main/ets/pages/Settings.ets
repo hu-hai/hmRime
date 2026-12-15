@@ -65,6 +65,10 @@ struct Settings {
   @State skinId: string = 'light';
   /** 左栏皮肤行鼠标悬停的 id；空串表示没有悬停（选中行不受它影响） */
   @State hoverSkinId: string = '';
+  /** 左栏皮肤行按下的 id（鼠标按下/触摸按下，抬起即清），仅做按压反馈 */
+  @State pressedSkinId: string = '';
+  /** 左栏皮肤行键盘焦点的 id（Tab 进入时画描边，Enter 应用） */
+  @State focusedSkinId: string = '';
   @State skins: Skin[] = allSkins();
   /** 皮肤导入/复制/编辑的提示与编辑框 */
   @State skinHint: string = '';
@@ -1715,9 +1719,17 @@ build() {
         .height(46)
         .padding({ left: 8, right: 8 })
         .borderRadius($r('sys.float.corner_radius_level8'))
-        // 选中行恒用 comp_background_secondary，不被 hover 覆盖；未选中行 hover 用 interactive_hover
+        // 选中行恒用 comp_background_secondary，不被 hover/按下覆盖；未选中行 hover 用 interactive_hover、
+        // 按下用 interactive_pressed（PC 桌面按压反馈）
         .backgroundColor(this.skinId === sk.id ? $r('sys.color.comp_background_secondary') :
-          (this.hoverSkinId === sk.id ? $r('sys.color.interactive_hover') : Color.Transparent))
+          (this.pressedSkinId === sk.id ? $r('sys.color.interactive_pressed') :
+            (this.hoverSkinId === sk.id ? $r('sys.color.interactive_hover') : Color.Transparent)))
+        // 键盘焦点描边：与 SettingRow 的 focused 样式一致（2vp 强调色），border 画在盒内不改尺寸
+        .border({
+          width: this.focusedSkinId === sk.id ? 2 : 0,
+          color: $r('sys.color.comp_background_emphasize'),
+          radius: $r('sys.float.corner_radius_level8')
+        })
         .onHover((isHover: boolean) => {
           if (isHover) {
             this.hoverSkinId = sk.id;
@@ -1725,7 +1737,30 @@ build() {
             this.hoverSkinId = '';
           }
         })
+        .onTouch((e: TouchEvent) => {
+          if (e.type === TouchType.Down) {
+            this.pressedSkinId = sk.id;
+          } else if (this.pressedSkinId === sk.id) {
+            this.pressedSkinId = '';
+          }
+        })
         .focusable(true)
+        .onFocus(() => { this.focusedSkinId = sk.id; })
+        .onBlur(() => {
+          if (this.focusedSkinId === sk.id) {
+            this.focusedSkinId = '';
+          }
+        })
+        // 键盘可达：Tab 到行后 Enter/空格=应用（与点击同一条路径，避免两套逻辑）
+        .onKeyEvent((event: KeyEvent) => {
+          if (event.type === KeyType.Down &&
+            (event.keyCode === KeyCode.KEYCODE_ENTER || event.keyCode === KeyCode.KEYCODE_NUMPAD_ENTER ||
+              event.keyCode === KeyCode.KEYCODE_SPACE)) {
+            this.selectSkin(sk.id);
+            this.hint = '皮肤 ' + sk.label;
+            event.stopPropagation();
+          }
+        })
         .onClick(() => {
           this.selectSkin(sk.id);
           this.hint = '皮肤 ' + sk.label;
