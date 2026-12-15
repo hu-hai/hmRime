@@ -392,4 +392,20 @@ foreach ($needle in @('.width(fullWidth ? ''100%'' : 248)', 'SkinPreview({', 'sa
 }
 # 旧的内置皮肤 4 色输入框必须已经退场（改由 YAML 文本承担）
 if ($settingsSrc.IndexOf('this.editBack') -ge 0) { throw 'Settings.ets: legacy color inputs still referenced' }
+
+# 25) 皮肤页 C 档：删除 / 重命名 / 表单化编辑（2026-12-15）
+foreach ($needle in @('export function deleteCustomSkin(', 'export function renameCustomSkin(', 'export function saveSkinForm(')) {
+  if ($skinSrc.IndexOf($needle) -lt 0) { throw "Skin.ets: missing $needle" }
+}
+# 只删自己目录里的文件，内置皮肤不能被删；重命名只改 name、id 保持不变
+if ($skinSrc.IndexOf('delete skin %{public}s: no own file') -lt 0) { throw 'Skin.ets: delete must refuse non-custom skins' }
+if ($skinSrc.IndexOf('next.label = name') -lt 0) { throw 'Skin.ets: rename must only change label' }
+if ($skinSrc.IndexOf('normalizeColor(c.back)') -lt 0) { throw 'Skin.ets: form save must validate colors' }
+foreach ($needle in @('this.saveSkinForm()', 'this.removeSkin()', 'this.finishRename()', 'this.fillForm(', 'this.formBack')) {
+  if ($settingsSrc.IndexOf($needle) -lt 0) { throw "Settings.ets: missing $needle" }
+}
+# 表单保存后必须是「刷新列表 + 应用 + 回填表单」，否则界面会停在旧值
+if ($settingsSrc.IndexOf('this.apply(this.curSkin(id)') -lt 0) {
+  throw 'Settings.ets: saveSkinForm must apply the saved skin'
+}
 Write-Host 'ALL SKIN PANEL TESTS PASSED'
