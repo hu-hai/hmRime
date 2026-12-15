@@ -44,6 +44,8 @@ const ITEM_RATIO = 1.55;
 const TEXT_BOX_RATIO = 1.3;
 // 候选行高最小值：字号大时行高必须跟着长，否则首选块被压扁（真机「上部留白比下部多」的根因之一）
 const ROW2_MIN = 26;
+// 探针日志开关：true 时打印候选行高/文字盒尺寸（排查用，日常 false 避免刷屏 hilog）
+const PANEL_PROBE: boolean = false;
 
 /**
  * 从 librime 的 context JSON 里取「本页可用的选择键」。
@@ -1183,8 +1185,10 @@ struct CandidatePanel {
                 const sig: string = `${newA.height}`;
                 if (sig !== this.textHSig) {
                   this.textHSig = sig;
-                  hilog.info(DOMAIN, TAG, 'cand text box=%{public}s font=%{public}s ratio=%{public}s',
+                  if (PANEL_PROBE) {
+                    hilog.info(DOMAIN, TAG, 'cand text box=%{public}s font=%{public}s ratio=%{public}s',
                     sig, String(this.fontSize), String(TEXT_BOX_RATIO));
+                  }
                 }
               })
             if (this.showComment && this.commentAt(idx).length > 0) {
@@ -1205,7 +1209,9 @@ struct CandidatePanel {
             const sig: string = `${newA.height}`;
             if (sig !== this.itemHSig) {
               this.itemHSig = sig;
-              hilog.info(DOMAIN, TAG, 'cand item h=%{public}s idx=%{public}d hi=%{public}s', sig, idx, String(idx === this.highlighted));
+              if (PANEL_PROBE) {
+                hilog.info(DOMAIN, TAG, 'cand item h=%{public}s idx=%{public}d hi=%{public}s', sig, idx, String(idx === this.highlighted));
+              }
             }
           })
           .onClick(() => this.pick(idx))
@@ -1240,8 +1246,10 @@ struct CandidatePanel {
                 const sig: string = `${newA.height}`;
                 if (sig !== this.textHSig) {
                   this.textHSig = sig;
-                  hilog.info(DOMAIN, TAG, 'cand text box=%{public}s font=%{public}s ratio=%{public}s',
+                  if (PANEL_PROBE) {
+                    hilog.info(DOMAIN, TAG, 'cand text box=%{public}s font=%{public}s ratio=%{public}s',
                     sig, String(this.fontSize), String(TEXT_BOX_RATIO));
+                  }
                 }
               })
             if (this.showComment && this.commentAt(idx).length > 0) {
@@ -1259,7 +1267,9 @@ struct CandidatePanel {
             const sig: string = `${newA.height}`;
             if (sig !== this.itemHSig) {
               this.itemHSig = sig;
-              hilog.info(DOMAIN, TAG, 'cand item h=%{public}s idx=%{public}d hi=%{public}s', sig, idx, String(idx === this.highlighted));
+              if (PANEL_PROBE) {
+                hilog.info(DOMAIN, TAG, 'cand item h=%{public}s idx=%{public}d hi=%{public}s', sig, idx, String(idx === this.highlighted));
+              }
             }
           })
           .onClick(() => this.pick(idx))
