@@ -1,15 +1,13 @@
 {
-  "generated": "2026-12-15T06:11:14",
-  "dataVersion": "d3b78b6c5d0cd",
-  "dataHash": "3b78b6c5d0cd396fba0c2a680b2226e8a28b567f865f8c25760b5b159b3ab31d",
+  "generated": "2026-12-15T07:05:56",
+  "dataVersion": "d817863c4084a",
+  "dataHash": "817863c4084aa3fe519dd507aea40f2676630d2882f86a10c8dc301c31e11260",
   "rimeVersion": "1.18.0",
   "files": [
     "default.custom.yaml",
     "default.yaml",
     "double_pinyin.custom.yaml",
     "double_pinyin.schema.yaml",
-    "double_pinyin_fuzhu.dict.yaml",
-    "double_pinyin_fuzhu.schema.yaml",
     "essay.txt",
     "key_bindings.yaml",
     "lua/date.lua",

@@ -659,7 +659,7 @@ function userSchemaSourceAt(context: common.Context, id: string): boolean {
  *
  * 只看这一段而不是整份文件：补丁里还有 style/、hmrime/ 等段，整份扫会误伤。
  */
-function schemaIdsInUserPatch(text: string): string[] {
+export function schemaIdsInUserPatch(text: string): string[] {
   const ids: string[] = [];
   const lines: string[] = text.split('\n');
   let start: number = -1;
@@ -911,11 +911,19 @@ function writeSettings(context: common.Context, next: RimeSettings, broadcast: b
   // `menu/page_size` 就「看起来没变」被跳过，写盘只补了 schema_list，文件停在 9——
   // 于是「事件应用了 7、部署了 7」，一重启扩展又读回 9。
   let onDisk: RimeSettings | null = null;
+  // 文件里到底有没有 `  schema_list:` —— 必须看**落盘文本**，不能用 `present`（=seenKeys）：
+  // schema_list 是容器键，parse 只把它记进 seenContainerKeys，叶子键里永远没有它，
+  // 所以 `present.indexOf('schema_list') < 0` 恒为真 → 每次保存都把 shared 版那 2 项补回去，
+  // 冲掉 ensureSchemaListed 刚登记的方案（真机 2026-12-15 14:55 又复现了一次：日志先有
+  // `lazy schema ... registered into schema_list`，随即 `schema_list missing in user patch,
+  // restore from shared` + `patched 2 key(s)`，清单回到 luna,double）。
+  let hasListOnDisk: boolean = false;
   if (exists) {
     try {
       const text: string = fs.readTextSync(path);
       onDisk = parse(text);
       present = seenKeys;
+      hasListOnDisk = /(^|\n)[ \t]*schema_list:/.test(text);
       const pageSize: string = numericValueAfter(text, 'menu/page_size');
       const limitKey: string = numericValueAfter(text, 'hmrime/candidate_limit');
       conflictingLimit = pageSize.length > 0 && limitKey.length > 0 && pageSize !== limitKey;
@@ -940,11 +948,11 @@ function writeSettings(context: common.Context, next: RimeSettings, broadcast: b
   // 它覆盖掉 shared 版之后，共享版里的 schema_list 就一起被遮蔽，回落到上游 default.yaml
   // 的 bopomofo / cangjie5 / … → 部署 4 个 failure 并报 `missing input schema: bopomofo`。
   // 真机 2026-12-10：导入只带 menu/page_size 的配置后正是这个现象。缺就补回。
-  // 只在用户文件里**真的缺** schema_list 时才补：旧写成 `items.length === 0 || 缺`，
-  // 后果是任何「本次没有键变化」的保存都会把整段清单重写成 shared 版那 2 项，
-  // 把 ensureSchemaListed 刚登记进去的懒编译方案（double_pinyin_fuzhu）冲掉 —— 真机
-  // 2026-12-15 14:42 现场：patch 里 schema 是 fuzhu，清单却被写回 luna,double。
-  if (present.indexOf('schema_list') < 0) {
+  // 只在用户文件里**真的缺** schema_list 时才补（判据是落盘文本，见上面的 hasListOnDisk）。
+  // 旧写法 `present.indexOf('schema_list') < 0` 恒真——schema_list 从来不在 seenKeys 里，
+  // 于是每次保存都会把整段清单重写成 shared 版那 2 项，把 ensureSchemaListed 刚登记进去的
+  // 方案（double_pinyin_fuzhu/导入方案）冲掉。真机 2026-12-15 14:42 与 14:55 两次现场。
+  if (!exists || !hasListOnDisk) {
     const listBlock: PatchBlock | null = schemaListBlock(context);
     if (listBlock !== null) {
       items.push(listBlock);
@@ -964,6 +972,10 @@ function writeSettings(context: common.Context, next: RimeSettings, broadcast: b
     lastText = fs.readTextSync(path);
   } catch (e) {
     lastText = '';
+  }
+  // 落盘后回读一次清单（真机复验判据：导入/懒登记后这里必须是 3 项，30 秒后仍 3 项）。
+  if (lastText.length > 0) {
+    hilog.info(DOMAIN, TAG, 'schema_list now=[%{public}s]', schemaIdsInUserPatch(lastText).join(','));
   }
   hilog.info(DOMAIN, TAG, 'saved limit=%{public}d size=%{public}d dark=%{public}s schema=%{public}s keys=%{public}s',
     clean.candidateLimit, clean.fontSize, clean.darkMode, clean.schema,

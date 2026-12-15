@@ -152,7 +152,7 @@ function rimeFiles(context: common.Context): string[] {
  * 清单在，就用清单；清单不在（老包/被裁掉），用这个常量兜底，效果是多铺一次盘。
  * 改动数据后忘了跑 update-rime-data 时，清单的 dataHash 与文件对不上，verify-prebuild 会拦下。
  */
-const DATA_VERSION = '42';
+const DATA_VERSION = '43';
 
 
 /** 递归删除目录/文件（fileIo 的 rmdirSync 只删空目录，旧实现删不掉，导致旧数据一直残留） */
@@ -453,12 +453,12 @@ export function healInterruptedDeploy(userDir: string): string {
 export const PREBUILD_FILES: string[] = [
   // 2026-12-15 13:20 撤回 A2（原「stroke 的 table/prism 不随包、首次选中再编」）：
   // 实测首装部署 64.8s（此前 13s），差的 50s 就是现场编 stroke 表；懒编译路径根本不可达。
-  // 源码级原因（别再猜）：luna_pinyin / double_pinyin / double_pinyin_fuzhu 三个方案都在
-  // schema.yaml 里写了 `dependencies: - stroke`（reverse_lookup 借 stroke 词典反查笔画），
+  // 源码级原因（别再猜）：随包的两个方案 luna_pinyin / double_pinyin 都在 schema.yaml 里写了
+  // `dependencies: - stroke`（reverse_lookup 借 stroke 词典反查笔画；导入的 double_pinyin_fuzhu 同样如此），
   // 而 librime 的 workspace_update 会把方案依赖**一并编译**：
   //   third_party/src/librime-1.17.0/src/rime/lever/deployment_tasks.cc:236-245
   //   if (auto dependencies = schema_config->GetList("schema/dependencies")) { ... build_schema(id, true) }
-  // 即「stroke 不在 schema_list 里 → 不会被编译」是错的。要真懒编译，得先摘掉这三条
+  // 即「stroke 不在 schema_list 里 → 不会被编译」是错的。要真懒编译，得先摘掉这些
   // dependencies 或按方案拆分 shared 目录，属于另一个改造（见 docs/待办清单.md）。
   'stroke.table.bin',
   'stroke.prism.bin',

@@ -29,13 +29,13 @@ export interface SchemaEntry {
  */
 export const BUILTIN_SCHEMAS: SchemaEntry[] = [
   { id: 'luna_pinyin', label: '明月拼音' },
-  { id: 'double_pinyin', label: '自然码双拼' },
-  { id: 'double_pinyin_fuzhu', label: '自然码双拼·辅码' }
+  { id: 'double_pinyin', label: '自然码双拼' }
 ];
 
 // 默认登记进 schema_list 的内置方案（单点定义在 RimeConfigWriter，避免与 Settings 循环依赖）。
-// double_pinyin_fuzhu **故意不在列**：它的 98MB 表要现场编译约 15s，首装不该替所有人付这笔钱；
-// 用户第一次选中时由 RimeEngine scheduleLazySchemaDeploy → ensureSchemaListed(:1117) 懒登记，源文件仍随包。
+// 2026-12-15 起 double_pinyin_fuzhu **不再随包**（源表与词库移入 `dist/hmRime-aux-fuzhu.zip`，
+// 由用户在设置页导入）：默认包只带明月拼音与自然码双拼，首装不为任何人付 98MB 表的编译钱。
+// 懒登记/懒编译链路（scheduleLazySchemaDeploy → ensureSchemaListed）保留给「随包但默认不登记」的未来方案。
 export const BUILTIN_SCHEMA_IDS: string[] = REGISTERED_SCHEMA_IDS;
 
 /** 一次导入的结果，直接展示给用户 */
@@ -1166,7 +1166,13 @@ export function ensureSchemaListed(context: common.Context, id: string): boolean
   if (listedSchemas(seedText).indexOf(safe) >= 0) {
     return true;
   }
-  return registerSchemas(context, [safe]) > 0;
+  const added: number = registerSchemas(context, [safe]);
+  // 写完回读确认（不信任返回值）：真机 2026-12-15 出现过「登记成功、随即被设置保存写回 2 项」，
+  // 现在 saveSettings 已不再整段重写清单，这一行用于复验 30 秒后是否仍是 3 项。
+  const now: string[] = listedSchemas(readTextOrEmpty(path));
+  hilog.info(DOMAIN, TAG, 'schema_list now=[%{public}s] added=%{public}d',
+    now.join(','), added);
+  return now.indexOf(safe) >= 0;
 }
 
 /**

@@ -324,13 +324,14 @@ function repoText(rel) {
   return readFileSync(new URL('../' + rel, import.meta.url), 'utf8');
 }
 
-test('SchemeImport：fuzhu 展示保留（BUILTIN_SCHEMAS）、登记清单单点定义且不含 fuzhu', () => {
+test('SchemeImport：fuzhu 不再随包（BUILTIN_SCHEMAS 不含）、登记清单单点定义且不含 fuzhu', () => {
   const src = repoText(ETS_COMMON + 'SchemeImport.ets');
   const listBlock = src.match(/export const BUILTIN_SCHEMAS[^=]*=\s*\[[\s\S]*?\n\];/);
   assert.ok(listBlock, '没解析到 BUILTIN_SCHEMAS 块（设置页/状态栏的展示清单）');
-  assert.ok(
+  assert.equal(
     listBlock[0].includes("'double_pinyin_fuzhu'"),
-    'BUILTIN_SCHEMAS 必须保留 fuzhu：展示清单里丢了，设置页就选不到它',
+    false,
+    'BUILTIN_SCHEMAS 不能含 fuzhu：源表已移出随包（dist/hmRime-aux-fuzhu.zip 导入提供），留着只会点出失败',
   );
   assert.ok(listBlock[0].includes("'luna_pinyin'") && listBlock[0].includes("'double_pinyin'"));
   // 2026-12-15 重构：登记清单单点定义在叶子模块 RimeConfigWriter（SchemeImport/Settings/RimeEngine 共用）。
@@ -422,11 +423,15 @@ test('随包 default.yaml / default.custom.yaml 的 schema_list 不含 fuzhu', (
   }
 });
 
-test('EngineData DATA_VERSION=42、与 MANIFEST dataVersion 同源，prebuild 仍 7 项', () => {
+test('EngineData DATA_VERSION=43、与 MANIFEST dataVersion 同源，files=16 / prebuild 仍 7 项', () => {
   const eng = repoText(ETS_COMMON + 'EngineData.ets');
-  assert.ok(/const DATA_VERSION = '42';/.test(eng), "EngineData.ets 的 DATA_VERSION 应为 '42'");
+  assert.ok(/const DATA_VERSION = '43';/.test(eng), "EngineData.ets 的 DATA_VERSION 应为 '43'");
   const man = JSON.parse(repoText(RIME + 'MANIFEST.json'));
-  assert.equal(man.dataVersion, 'd3b78b6c5d0cd', 'MANIFEST.dataVersion 变了就要同步确认 EngineData 的兜底');
+  assert.equal(man.dataVersion, 'd817863c4084a', 'MANIFEST.dataVersion 变了就要同步确认 EngineData 的兜底');
+  // 2026-12-15 B 方案：fuzhu 的 schema/dict 移出随包，files 18→16。
+  assert.equal(man.files.length, 16, `MANIFEST.files 应为 16 项（fuzhu 两个 yaml 已移出），实际 ${man.files.length}`);
+  assert.equal(man.files.some((f) => f.indexOf('double_pinyin_fuzhu') >= 0), false,
+    'MANIFEST.files 不能再列 fuzhu（随包已无该方案）');
   // gen-manifest --bump 的派生关系：dataVersion = 'd' + dataHash 前 12 位。
   // 关系断掉说明清单不是由 tools/update-rime-data.ps1 生成的（手改过），预编译校验会失准。
   assert.equal(
@@ -639,24 +644,34 @@ test('reconcileSchemaList：用户导入的同 id 方案保留（不能删用户
   assert.deepEqual(r.dropped, []);
 });
 
-test('isLazyPending：只随包、未登记、无产物 → true；有产物 / 用户导入 / 登记项 → false', () => {
-  assert.equal(isLazyPending('double_pinyin_fuzhu', { registered: REGISTERED, sharedSourceSize: 4268 }), true);
-  assert.equal(isLazyPending('double_pinyin_fuzhu', { registered: REGISTERED, sharedSourceSize: 4268, artifactSize: 5000 }), false);
-  assert.equal(isLazyPending('double_pinyin_fuzhu', { registered: REGISTERED, sharedSourceSize: 4268, userSourceSize: 4268 }), false);
+test('isLazyPending：只随包、未登记、无产物 → true；有产物 / 用户导入 / 登记项 → false（口径保留给未来方案）', () => {
+  // 2026-12-15 B 方案后 fuzhu 已不在随包，真正会走这套逻辑的是「将来随包但默认不登记」的方案，
+  // 所以用合成 id future_scheme 验逻辑本身。
+  const F = 'future_scheme';
+  assert.equal(isLazyPending(F, { registered: REGISTERED, sharedSourceSize: 4268 }), true);
+  assert.equal(isLazyPending(F, { registered: REGISTERED, sharedSourceSize: 4268, artifactSize: 5000 }), false);
+  assert.equal(isLazyPending(F, { registered: REGISTERED, sharedSourceSize: 4268, userSourceSize: 4268 }), false);
   assert.equal(isLazyPending('stroke', { registered: REGISTERED, sharedSourceSize: 900 }), true, 'stroke 也属随包未登记');
   assert.equal(isLazyPending('luna_pinyin', { registered: REGISTERED, sharedSourceSize: 4268 }), false, '登记项缺产物是真异常');
+  // fuzhu 已移出随包：shared 无源 → 不再是「懒待编译」（导入后由 ensureSchemaListed 登记并正常编译）
+  assert.equal(
+    isLazyPending('double_pinyin_fuzhu', { registered: REGISTERED, sharedSourceSize: 0 }),
+    false,
+    'fuzhu 不在随包 → isLazyPending=false；否则导入方案会被当「本次不编」永远 ready 不了',
+  );
 });
 
 test('isLazyPending：本次懒部署目标必须参与部署，不被「懒待编译跳过」（2026-12-15 14:42 现场）', () => {
+  const F = 'future_scheme';
   const base = { registered: REGISTERED, sharedSourceSize: 4268 };
-  assert.equal(isLazyPending('double_pinyin_fuzhu', { ...base, forced: '' }), true, '常规部署里仍是懒待编译');
+  assert.equal(isLazyPending(F, { ...base, forced: '' }), true, '常规部署里仍是懒待编译');
   assert.equal(
-    isLazyPending('double_pinyin_fuzhu', { ...base, forced: 'double_pinyin_fuzhu' }),
+    isLazyPending(F, { ...base, forced: F }),
     false,
     '目标方案被跳过 → 这次部署一个字节都编不出来（ms=356 的空转）',
   );
   assert.equal(
-    isLazyPending('stroke', { ...base, sharedSourceSize: 900, forced: 'double_pinyin_fuzhu' }),
+    isLazyPending('stroke', { ...base, sharedSourceSize: 900, forced: F }),
     true,
     '目标只对本单方案生效，不能连带放开别的方案',
   );
@@ -668,8 +683,11 @@ test('P0 源码口径未漂移：迁移 / 懒待编译 / 两类缺口文案 都�
     'function reconcileSchemaList(context: common.Context, s: RimeSettings, text: string): boolean',
     'schema_list: drop stale',
     "if (!reconcileTried && seenContainerKeys.indexOf('schema_list') >= 0) {",
-    // 缺陷 2（2026-12-15 14:42）：无变化的保存不能整段重写 schema_list，冲掉懒登记
-    'if (present.indexOf(\'schema_list\') < 0) {',
+    // 缺陷 2 根因（2026-12-15 14:55 真机复现）：schema_list 是容器键、永远不在 seenKeys 里，
+    // 判据必须看落盘文本，否则每次保存都会把 shared 的 2 项补回去。
+    'hasListOnDisk = /(^|\\n)[ \\t]*schema_list:/.test(text);',
+    'if (!exists || !hasListOnDisk) {',
+    'schema_list now=[%{public}s]',
   ]) {
     assert.ok(settings.includes(needle), `Settings.ets 里找不到「${needle}」——迁移口径已漂移`);
   }

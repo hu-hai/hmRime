@@ -1,47 +1,84 @@
-# 为什么不再提供「辅码方案导入包」
+# 辅助方案包：自然码双拼·辅码（`dist/hmRime-aux-fuzhu.zip`）
 
-2026-12-15 决定：**不再产出 `hmRime-aux-fuzhu.zip`**（`double_pinyin_fuzhu` 双拼辅码方案的手工导入包）。
-原任务要求把它做成「用户从设置页导入」的 zip；核查导入链路后确认这样做与本项目当前设计自相矛盾，故关闭。
+2026-12-15 起「自然码双拼·辅码」（`double_pinyin_fuzhu`）**不再随安装包发布**：它的
+98MB 预编译表要现场编译约 27 秒，默认包只保留明月拼音与自然码双拼，首装不为所有人付这笔钱。
+需要的用户从本仓库产出的 `dist/hmRime-aux-fuzhu.zip` 导入（`dist/` 不进 git，交付物另存）。
 
-## 一、懒编译已经覆盖了它的用途
+## 1. 这个包里有什么
 
-- `93eafc1`（`fix(engine): reconcile stale schema list and skip lazy-pending in deploy guard`）起，
-  `double_pinyin_fuzhu` 从默认 `schema_list` 摘除（`entry/src/main/resources/rawfile/rime/default.yaml:16-20`）。
-- 用户在设置页第一次选中该方案时，`RimeEngine` 会**懒登记 + 现场部署**（`ensureSchemaListed` → `scheduleLazySchemaDeploy`），
-  首次编译约 15 秒，之后就是普通方案。用户不需要任何导入动作。
-- 因此「安装 → 导入 zip → 再选中」比「直接选中」多一步，且没有任何额外收益。
+zip **根目录平铺**三个文件，不要再套一层目录（`SchemeImport.extractZip` 认平铺，也会剥唯一顶层目录）：
 
-## 二、方案文件必须继续随包，不能删
+| 文件 | 字节 | 作用 |
+| --- | --- | --- |
+| `double_pinyin_fuzhu.schema.yaml` | 4,268 | 方案定义（`dependencies: - stroke`，reverse_lookup 借笔画词典） |
+| `double_pinyin_fuzhu.dict.yaml` | 338,517 | 码表 + 33,818 条词条 |
+| `README.txt` | 621 | 给用户看的导入说明（UTF-8 BOM，librime 不读） |
 
-懒编译的前提是 shared 目录里有方案源码（`isLazyPending` 的判据之一就是「shared 有源、用户目录无源、未登记」），
-所以下面两个文件是**运行时依赖**，不是可分发资产：
+导入器 `extractZip`（`SchemeImport.ets:912-1016`）会把包内文件写到 `<filesDir>/rime-user/` 根下；
+`README.txt` 不是部署输入，只跟着落盘、不影响部署（`isDeployInput` 只认 yaml/opencc/老式 dict.txt）。
 
-| 文件 | 大小 |
-| --- | --- |
-| `entry/src/main/resources/rawfile/rime/double_pinyin_fuzhu.schema.yaml` | 4,268 B |
-| `entry/src/main/resources/rawfile/rime/double_pinyin_fuzhu.dict.yaml` | 338,517 B |
+## 2. 怎么生成（可复现）
 
-合计 342,785 B。把它们从包里拿掉（B 方案）会让 fuzhu 变成「不导入就没有」，还要同步推进
-`MANIFEST.json` 的 `dataVersion` 与 `EngineData.ets` 的 `DATA_VERSION`，属于包体语义变更，本次不做。
+两个 yaml 已从仓库 `rawfile/rime/` 移除，源在 git 历史里（随包移除前的最后一个提交：
+`ea9ce68`）。用 `git checkout` 取出来是**字节精确**的，不要用 `git show | Set-Content`——
+PowerShell 管道会按 UTF-8 重编码、丢行尾，实测 schema.yaml 4,268→4,125 B、dict.yaml 338,517→304,690 B。
 
-## 三、本 App 的导入器会拒收同 id 方案
+```powershell
+# 1) 取源（字节精确），拷出，再恢复工作区删除状态
+git checkout ea9ce68 -- entry/src/main/resources/rawfile/rime/double_pinyin_fuzhu.schema.yaml `
+    entry/src/main/resources/rawfile/rime/double_pinyin_fuzhu.dict.yaml
+New-Item -ItemType Directory -Force .tmp\aux-fuzhu | Out-Null
+Copy-Item entry\src\main\resources\rawfile\rime\double_pinyin_fuzhu.*.yaml .tmp\aux-fuzhu\
+Remove-Item entry\src\main\resources\rawfile\rime\double_pinyin_fuzhu.*.yaml -Force   # 别把它们留回仓库
 
-`entry/src/main/ets/common/SchemeImport.ets:997-1001`：解压时 `*.schema.yaml` 只要随包目录已有同名文件，
-就**跳过不覆盖**并记入 `conflicts`；调用方据此返回 `ok=false`，界面提示「N 个方案与内置同名（…），已跳过不覆盖」
-（同文件 `:1627`）。也就是说这个 zip 导入后什么都不会发生——被我们自己的代码拒收。
+# 2) README.txt（中文必须 UTF-8 带 BOM，否则 Windows 记事本乱码）
+#    内容六行：这是什么 / 怎么导入 / 导入后去哪选 / 导入后首次使用要编译 / 不用了怎么退
 
-## 四、核对用证据行
+# 3) 打平铺 zip
+Compress-Archive -Path .tmp\aux-fuzhu\double_pinyin_fuzhu.schema.yaml,`
+    .tmp\aux-fuzhu\double_pinyin_fuzhu.dict.yaml,.tmp\aux-fuzhu\README.txt `
+    -DestinationPath dist\hmRime-aux-fuzhu.zip -CompressionLevel Optimal
 
-```text
-rawfile/rime/double_pinyin_fuzhu.schema.yaml  4268 B
-rawfile/rime/double_pinyin_fuzhu.dict.yaml   338517 B
+# 4) 记 hash（追加到 dist/SHA256.txt，格式与其它交付物一致）
+Get-FileHash dist\hmRime-aux-fuzhu.zip -Algorithm SHA256   # 6E2FF29E…（138,438 B）
 ```
-- 登记清单单点：`entry/src/main/ets/common/RimeConfigWriter.ets:52`
-  `export const BUILTIN_SCHEMA_IDS: string[] = ['luna_pinyin', 'double_pinyin'];`（fuzhu 不在其中 = 不默认登记）
-- 同名校验：`entry/src/main/ets/common/SchemeImport.ets:997-1001`（跳过并记 `conflicts`）、`:1627`（提示文案）
 
-## 五、将来若确实要分发给桌面 rime
+当前产物：`dist/hmRime-aux-fuzhu.zip` 138,415 B，
+SHA256 `0C43DB640D3456D94FD227C2EAD60297A15A1309E1EFEB2BC7CA81034301F663`。
 
-Weasel / 小狼毫等「本身不带该方案」的客户端可以把上面两个 yaml（zip 根目录平铺，`opencc/` 目录可选）
-作为独立资产分发，README 需写明「仅用于不含该方案的输入法；hmRime 本体内直接选中即可」。
-那属于另一项分发需求，需单独提单，不要混进本仓库的导入流程。
+## 3. 导入后会发生什么
+
+1. 选择 zip → 解压到临时目录 → 三个文件写进 `<filesDir>/rime-user/`（用户目录优先于随包目录）。
+2. `validateSchemas` 校验依赖：`dictionary: double_pinyin_fuzhu` 与 `dependencies: stroke`
+   都能在 user/shared 找到（stroke 随包，含预编译表），于是 `missing=[]`。
+3. `registerSchemas` 把 `double_pinyin_fuzhu` 追加进 **`rime-user/default.custom.yaml` 的 `schema_list`**
+   （合并式写，不动其它键；已存在则跳过），日志 `schema_list now=[luna_pinyin,double_pinyin,double_pinyin_fuzhu] added=1`。
+4. 因为本次写了部署输入（yaml），`requestRedeploy` 把 `deploySeq+1` 存进设置 →
+   扩展进程收到设置事件后**立刻重部署一次**，这一次就把 33,818 条词条与约 98MB 的表编出来（约 27 秒）。
+5. 用户回到「当前方案」选中它即可用；表落在 `rime-user/build/`，想省空间可删（下次选中会重编）。
+
+> **已知缺口（2026-12-15 待定，属 RimeEngine.applyLiveSettings）**：设置页选中方案时，
+> 引擎侧的门禁只查 `rime-shared/<id>.schema.yaml`（`RimeEngine.ets:2620`），而导入方案的源在
+> `rime-user/` → 该门禁不通过，日志 `schema <id> not deployed, keep <cur>`，不会走
+> `scheduleLazySchemaDeploy`。冷启动（`applySavedModes`）不受影响。修法：门禁改成
+> 「shared 或 user 任一有源」，或先查 `schemaArtifactPresent` 再判源。在修好之前，
+> 导入后**重启一次输入法**再选辅码最稳。
+
+## 4. 为什么不再走「随包 + 懒登记」
+
+- `93eafc1` 起 fuzhu 从默认 `schema_list` 摘除、改为首次选中懒登记 + 现场部署；
+  但 `a2` 回退后 stroke 依赖与随包数据都在，99% 用户用不到辅码，白背 0.34MB 源表 + 首装编译风险。
+- 随包 + 导入包并存会撞同名校验：包内 `*.schema.yaml` 与随包同名即被跳过
+  （`SchemeImport.ets:997-1001`，提示见 `:1633`），导入了也不生效——所以只能二选一。
+- 独立包还有个好处：词库（33,818 条）与方案可以单独迭代，不必跟安装包版本号绑在一起。
+
+## 5. 复验清单（真机）
+
+```
+# 导入后
+hilog | Select-String 'schema_list now=|deploy schema list effective:'
+#   → schema_list now=[luna_pinyin,double_pinyin,double_pinyin_fuzhu]
+#   → deploy schema list effective=[luna_pinyin,double_pinyin,double_pinyin_fuzhu]
+# 30 秒后再看 user patch：三行 `- schema:` 仍在（不再被写回 2 项）
+# 选中辅码：candidates 出「本/体」这类辅码词即为方案生效
+```

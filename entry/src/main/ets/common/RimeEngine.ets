@@ -14,7 +14,7 @@ import {
   beginDeployGuard, commitDeployGuard, rollbackDeployGuard, healInterruptedDeploy, fileSha256
 } from './EngineData';
 import { syncFuzzyPatches, BUILTIN_SCHEMAS, BUILTIN_SCHEMA_IDS, SchemaEntry, ensureSchemaListed } from './SchemeImport';
-import { currentSettings, loadSettings, pendingLazySchema, persistWantedSchema, saveSettings, RimeSettings } from './Settings';
+import { currentSettings, loadSettings, pendingLazySchema, persistWantedSchema, saveSettings, schemaIdsInUserPatch, RimeSettings } from './Settings';
 import { PatchBlock, patchKeysAt, rimeFilesRoot, MAX_PAGE_SIZE } from './RimeConfigWriter';
 import {
   initEngine, deployEngine, deployLastError, processKey, getContext, getCommit,
@@ -1006,6 +1006,8 @@ class RimeEngineImpl {
     // `missing input schema`（真机 2026-12-10 导入只带 menu/page_size 的配置后复现）。
     // 部署前先把它补回用户文件，是这条链路唯一可靠的自愈点。
     this.ensureUserSchemaList();
+    // 与 ensureSchemaListed 同一份解析的落点，真机复验看这一行：导入/懒登记后必须是 3 项。
+    hilog.info(DOMAIN, TAG, 'schema_list now=[%{public}s]', this.listedSchemas().join(','));
     const missing: string[] = this.checkSchemaList();
     if (missing.length > 0) {
       // 部署还没开始，build 一个字节都没动：不用备份/回滚，直接给可重试的失败
@@ -1898,6 +1900,21 @@ class RimeEngineImpl {
 
   /** 解析 default.custom.yaml 里 patch 过的 schema_list（部署进度的分母） */
   private listedSchemas(): string[] {
+    // 走与 ensureSchemaListed / RimeConfigWriter 同一份解析（Settings.schemaIdsInUserPatch）：
+    // 用户补丁里写了 schema_list 就以落盘文本为准（含导入方案），没写才回落到 shared 清单。
+    // 两套解析各算各的，正是 2026-12-15「登记成功、部署却按 2 项算」的隐患来源。
+    let userText: string = '';
+    try {
+      userText = fs.readTextSync(this.userDefaultCustom());
+    } catch (e) {
+      userText = '';
+    }
+    if (/(^|\n)[ \t]*schema_list:/.test(userText)) {
+      const fromUser: string[] = schemaIdsInUserPatch(userText);
+      if (fromUser.length > 0) {
+        return fromUser;
+      }
+    }
     const ids: string[] = [];
     const patch: string = this.effectiveSchemaListText();
     const re: RegExp = new RegExp('-\\s*(?:\\{\\s*)?schema:\\s*([A-Za-z0-9_]+)', 'g');
