@@ -19,7 +19,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-serialized.ps1
 - `scripts\device-smoke.ps1 -Case <名称>`：装包 → 设 IME → 启动载体 → 按序列注入按键 → 过滤日志 → 输出 PASS/FAIL 表。用例在 `scripts\device-smoke.cases.json`，新增载体只改 JSON。
 - 输入注入统一走 `uitest uiInput`（`click x y` / `keyEvent <MMI 码>`），不要用 `uinput`。
 - **别用 `bm uninstall` 抓日志**：它连 App 数据目录一起删（设置、用户词、导入方案全丢），2026-12-14 因此清过一次用户数据。要重装用 `bm install -p`（覆盖）或 `bm install -r`。
-- 含中文的 `.ps1` 必须存成 **UTF-8 带 BOM**：`powershell.exe`（5.1）按 ANSI 读脚本，无 BOM 会把中文注释解成乱码、连行、最后炸语法（2026-12-14 踩过：测试脚本中文注释吞掉了下一行 `const`）。
+- 含中文的 `.ps1` 必须存成 **UTF-8 带 BOM**，且**行首 `#` 不能丢**：`powershell.exe`（5.1）按 ANSI 读脚本，无 BOM 会把中文注释解成乱码、连行、最后炸语法（2026-12-14 踩过：测试脚本中文注释吞掉了下一行 `const`；2026-12-15 又踩两次：加/修 BOM 时把首行 `# ` 吃掉，PS 把第一行当命令 → ParserError）。写完必须自检字节头 `EF BB BF 23 20`，并**先跑 `device-smoke.ps1 -List` 或 `-WhatIf` 类干跑、确认退出码 0，才允许上设备**；禁止「改一版脚本 → 立刻上设备 → 失败 → 再改」的循环。
 - 日志只在设备端过滤后再回传：`hilog -x | Select-String '<关键字>' | Select-Object -Last 10`。
 
 ## 四条硬规则
@@ -41,11 +41,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-serialized.ps1
 | `scribe` | `docs/**`（代码零写权） | 文档批处理 |
 | `editor` / `config` | 文案 / rime 配置与模糊音 | 按需 |
 
-三条硬约束：
+四条硬约束：
 
 1. **一个任务只落一个代理**：跨域改动必须先拆成两单（例：皮肤保存不生效 → `ui` 表单回填 + `engine-data` 写盘），禁止主代理「顺手改一下」。
 2. **主代理保留的写操作只有**：`git commit`、一次性诊断代码（当天回滚）。业务代码与测试脚本都永不直接改（脚本找 `qa`，代码找对应域代理）。
 3. **代理交付必须带证据**：改了哪些文件 + 自己跑过的构建/测试输出行；主代理审完 diff 才允许提交。
+4. **耗时熔断**：同一件事连续两轮不过，或单步超过约 20 分钟没有可验证的新进展，**立即停手**：写清当前可证伪的假设、换路线或换代理，不许「再试一版」硬耗（2026-12-15 一次 smoke 脚本返工耗掉约 20 分钟 + 4 次设备复跑，就是没及时熔断）。
 
 ## 提交
 
