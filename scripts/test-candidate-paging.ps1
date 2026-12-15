@@ -536,6 +536,24 @@ if (([regex]::Matches($engineSrc2, "schema: 'luna_pinyin',")).Count -ne 1) {
 if ($engineSrc2.IndexOf('fallback to luna_pinyin') -lt 0) {
   throw 'RimeEngine.ets: 缺 schema missing fallback to luna_pinyin 日志'
 }
+# 2026-12-15 B 方案（辅码改为单独导入包，数据已落地）：源表/词库移出随包，改由 dist/hmRime-aux-fuzhu.zip 导入。
+# 锁三处硬事实：①SchemeImport.BUILTIN_SCHEMAS 只剩 明月拼音+自然码双拼；②rawfile/rime 下无 fuzhu 源；
+# ③MANIFEST.files 不再列 fuzhu。任一处被「顺手拷回来」这里先炸，别等真机点出点不动的方案。
+$schemesSrc = Get-Content -Raw -Encoding UTF8 'entry/src/main/ets/common/SchemeImport.ets'
+$builtinMatch = [regex]::Match($schemesSrc, 'export const BUILTIN_SCHEMAS: SchemaEntry\[\] = \[(.*?)\];', [System.Text.RegularExpressions.RegexOptions]::Singleline)
+if (-not $builtinMatch.Success) { throw 'SchemeImport.ets: 找不到 BUILTIN_SCHEMAS 数组字面量' }
+$builtinIds = @([regex]::Matches($builtinMatch.Groups[1].Value, "id:\s*'([A-Za-z0-9_]+)'") | ForEach-Object { $_.Groups[1].Value })
+if ($builtinIds.Count -ne 2) { throw "SchemeImport.ets: BUILTIN_SCHEMAS 应恰 2 项（明月拼音/自然码双拼），实际 $($builtinIds -join ',')" }
+foreach ($need in @('luna_pinyin', 'double_pinyin')) {
+  if ($builtinIds -notcontains $need) { throw "SchemeImport.ets: BUILTIN_SCHEMAS 缺 $need" }
+}
+if ($builtinIds -contains 'double_pinyin_fuzhu') { throw 'SchemeImport.ets: BUILTIN_SCHEMAS 仍含 fuzhu（已移出随包，留着会列出点不动的方案）' }
+$rawFuzhu = @(Get-ChildItem 'entry/src/main/resources/rawfile/rime' -Filter '*fuzhu*' -ErrorAction SilentlyContinue)
+if ($rawFuzhu.Count -gt 0) { throw "rawfile/rime 仍有 fuzhu 源：$($rawFuzhu.Name -join ',')" }
+$man = Get-Content -Raw -Encoding UTF8 'entry/src/main/resources/rawfile/rime/MANIFEST.json' | ConvertFrom-Json
+$manFiles = @($man.files)
+if (@($manFiles | Where-Object { $_ -match 'fuzhu' }).Count -gt 0) { throw 'MANIFEST.files 仍列 fuzhu（生成器把删掉的文件又拷回来了）' }
+if ($manFiles.Count -ne 16) { throw "MANIFEST.files 应为 16 项（fuzhu 两 yaml 移出后），实际 $($manFiles.Count)" }
 Write-Host 'ALL LAZY FUZHU REGISTRATION TESTS PASSED'
 # ---------------------------------------------------------------------------
 # 30) 默认成对皮肤口径（2026-12-15 882ff9d）：鸿蒙墨韵·浅是默认方案，深色方案只作配对

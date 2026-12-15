@@ -100,39 +100,7 @@
     "status": "calibrated"
   }
 ,
-  {
-    "name": "lazy-fuzhu-first-select",
-    "desc": "设置页首次选「自然码双拼·辅码」→ 应懒登记进 schema_list 并在现场编译一次（耗时 <16s）；已编译过/未清数据的设备自动 SKIP 并说明原因",
-    "bundle": "org.hmrime.ime",
-    "ability": "EntryAbility",
-    "steps": [
-      "wait:1200",
-      "tapNode:Select=", "wait:1000",
-      "tapNode:Option=自然码双拼·辅码", "wait:1000",
-      "wait:22000"
-    ],
-    "expect": [
-      "lazy schema double_pinyin_fuzhu: registered into schema_list, compiling once",
-      "lazy schema double_pinyin_fuzhu ready ms="
-    ],
-    "reject": [
-      "lazy schema double_pinyin_fuzhu deploy incomplete",
-      "schema switch failed: want=double_pinyin_fuzhu",
-      "lazy schema double_pinyin_fuzhu: register into schema_list FAILED"
-    ],
-    "maxMs": [{ "pattern": "lazy schema double_pinyin_fuzhu ready ms=", "limit": 16000 }],
-    "skipIfDeviceFiles": [
-      "/data/app/el2/100/base/org.hmrime.ime/haps/entry/files/rime-user/build/double_pinyin_fuzhu.schema.yaml",
-      "/data/app/el2/100/base/org.hmrime.ime/files/rime-user/build/double_pinyin_fuzhu.schema.yaml"
-    ],
-    "skipUnless": {
-      "pattern": "lazy schema double_pinyin_fuzhu",
-      "whenPresent": "switch schema to double_pinyin_fuzhu => true",
-      "reason": "设备上已有 fuzhu 编译产物（非首装，未清数据）：没有走懒编译路径，本用例只验证首装懒登记，清 App 数据后重跑。"
-    },
-    "note": "懒登记口径（dd5a06c）：自然码双拼·辅码首装不进 schema_list，首次选中才登记并现场编译；日志只有 registered-into-schema_list(1条) + ready ms=N(1条)，断言 ready 且 <16000ms，用来兜住「编译成功但慢成 30s」的回归。reject 三条对应失败路径（部署不完整/切换返回 false/登记失败）。跑完会把设置里的方案留在 fuzhu，建议放在最后跑。",
-    "status": "unverified"
-  },
+
   {
     "name": "default-skin",
     "desc": "默认皮肤口径：设置→外观→皮肤，列表里鸿蒙墨韵·浅是选中项（✓ 在它那行），素白没选中",
@@ -154,5 +122,24 @@
     ],
     "note": "只看无障碍树文本（不截图）：皮肤子页必现「皮肤列表」标题，✓ 必须落在「鸿蒙墨韵·浅」那一行（同 y 带、在其右侧），「素白」行不能有 ✓。tap 全走 tapNode（文本驱动，不写坐标）：侧边导航「外观」→ 外观分类里皮肤行的值文本（默认就是鸿蒙墨韵·浅）进入子页。前提：设备当前皮肤仍是默认值（别的用例没改过皮肤；若改过先把皮肤点回鸿蒙墨韵·浅再跑）。",
     "status": "staged"
+  },
+  {
+    "name": "default-schemes",
+    "desc": "设置→方案页：默认方案只有明月拼音/自然码双拼；辅码改为单独导入包，不再随包",
+    "bundle": "com.huawei.hmos.settings",
+    "ability": "com.huawei.hmos.settings.MainAbility",
+    "steps": ["wait:1200", "tapNode:方案与词库", "wait:400", "tapNode:Select=", "wait:600"],
+    "maxMs": 3000,
+    "expect": [],
+    "reject": [],
+    "layoutExpect": [
+      { "text": "明月拼音" },
+      { "text": "自然码双拼" }
+    ],
+    "layoutReject": [
+      { "text": "自然码双拼·辅码" },
+      { "text": "随包方案" }
+    ],
+    "note": "纯文本驱动（无坐标）：点开「当前方案」的 Select 下拉后 dump，断言两个默认方案都出现在列表里；reject 断言随包辅码不在列表、且「随包方案」整块不存在（辅码改成单独导入包后，随包区应为空）。设备若导入过辅码包，下拉里会出现该方案——那不是随包，先在设置页「删除导入方案」再跑，否则漏判。若 dumpLayout 抓不到 Select 的下拉浮层（ArkUI 浮层可能在独立窗口），会报 missing: 明月拼音，此时要换断言手法而不是改产品。"
   }
 ]

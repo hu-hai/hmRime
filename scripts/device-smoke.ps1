@@ -321,13 +321,29 @@ Start-Sleep -Milliseconds 800
 $patterns = @($one.expect) + @($one.reject)
 $lines = Get-FilteredLog -Patterns $patterns
 $text = ($lines -join "`n")
+# 只信本 App 的日志：hilog -x 里混着 foundation 等系统进程的行（如 `C01340/foundation/Ext: [ABCM584]empty`），
+# reject 词一旦是 empty/fail 这种常见词就会被系统噪音误命中（2026-12-15 14:52 default-skin 假 FAIL 就是这么来的）。
+# 所以 reject 只在含 `HmRime` 的行上判；expect 仍看全量（只做「出现过」的宽松断言）。
+$hmLines = @($lines | Where-Object { $_ -match 'HmRime' })
+$hmText = ($hmLines -join "`n")
 
 $fails = @()
 foreach ($p in @($one.expect)) {
-    if ($text -notmatch [regex]::Escape($p)) { $fails += "missing: $p" }
+    # @($null) 的 Count 是 1：没写 expect 的用例会在这里空转一条 label 为空的「missing:」，
+    # 同理 reject 会打出 `unexpected: ` 空 label（2026-12-15 踩过），必须先滤空。
+    if ($null -eq $p -or ([string]$p).Trim() -eq '') { continue }
+    if ($text -notmatch [regex]::Escape([string]$p)) { $fails += "missing: $p" }
 }
 foreach ($p in @($one.reject)) {
-    if ($text -match [regex]::Escape($p)) { $fails += "unexpected: $p" }
+    if ($null -eq $p -or ([string]$p).Trim() -eq '') { continue }
+    if ($hmText -match [regex]::Escape([string]$p)) {
+        # 失败项必须带命中行原文（≤3 行），只打一个模式串无法判断是系统噪音还是真回归。
+        $hitLines = @($hmLines | Where-Object { $_ -match [regex]::Escape([string]$p) } | Select-Object -First 3 |
+            ForEach-Object { ($_.Trim() -replace '\s+', ' ') })
+        $detail = $hitLines -join ' || '
+        if ($detail.Length -gt 300) { $detail = $detail.Substring(0, 300) + '...' }
+        $fails += "unexpected: $p <= $detail"
+    }
 }
 
 Write-Host ''
@@ -464,6 +480,8 @@ if ($one.skipUnless -and $fails.Count -gt 0) {
         exit 0
     }
 }
+$unexpectedCount = @($fails | Where-Object { $_ -like 'unexpected:*' }).Count
+Write-Host ('[smoke] log lines: all={0}, HmRime={1}; fails={2} (unexpected={3})' -f $lines.Count, $hmLines.Count, $fails.Count, $unexpectedCount)
 Write-Host ('=== {0} : {1} ===' -f $one.name, $(if ($fails.Count -eq 0) { 'PASS' } else { 'FAIL' }))
 if ($fails.Count -gt 0) { $fails | ForEach-Object { Write-Host " - $_" } }
 Write-Host '--- evidence (max 8 lines) ---'
