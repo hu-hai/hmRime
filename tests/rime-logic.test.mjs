@@ -864,7 +864,8 @@ test('缺字段回退不等于硬编码常量：描边/翻页/首选都回退到
   assert.ok(chipStart > 0 && chipEnd > chipStart, 'chip 取色函数段缺失');
   const chipBlock = panel.slice(chipStart, chipEnd);
   assert.ok(!chipBlock.includes('this.colors()'), 'chip 取名不能读皮肤（否则又和皮肤耦合）');
-  for (const c of ["'#FFFFFF'", "'#2E2E2E'", "'#007DFF'", "'#5EA0FF'", "'#1A000000'", "'#1AFFFFFF'",
+  // chip 已去描边（用户 2026-12-15 要求），不再有 #1A 半透明描边常量
+  for (const c of ["'#FFFFFF'", "'#2E2E2E'", "'#007DFF'", "'#5EA0FF'",
     "'#EBEBEB'", "'#2A2A2A'", "'#1F007DFF'", "'#1F5EA0FF'"]) {
     assert.ok(chipBlock.includes(c), `chip 常量缺 ${c}（浅/深两套 + 按下 + 激活）`);
   }
@@ -939,6 +940,15 @@ test('内置 9 套 weasel 方案显式 border_width: 0；解析支持数字', ()
 });
 
 test('系统深浅色即时重绘：Environment.envProp → AppStorage → @StorageProp/@Watch', () => {
+test('chip 无描边：Panel.ets 不得再有 chipStroke/0.5vp 描边，底色与图标逻辑保留', () => {
+  const panel = repoText('entry/src/main/ets/inputmethod/pages/Panel.ets');
+  assert.ok(!panel.includes('chipStroke'), 'chipStroke() 应已删除（用户要求去掉 chip 上那圈 0.5vp 描边）');
+  assert.ok(!/\.border\(\{\s*width: 0\.5/.test(panel), 'chip 不得再有 0.5vp 描边');
+  for (const fn of ['chipBack()', 'chipGlyph()', 'chipBackPressed()', 'chipActive()']) {
+    assert.ok(panel.includes(fn), 'chip 底色/图标/按下/激活逻辑必须保留：' + fn);
+  }
+});
+
 test('深色跟随不依赖 envProp 成功：refreshDark 必须保留 Configuration 轮询兜底（真机 2026-12-15 实测 envProp=false）', () => {
   const panel = repoText('entry/src/main/ets/inputmethod/pages/Panel.ets');
   const at = panel.indexOf('private refreshDark(): void');

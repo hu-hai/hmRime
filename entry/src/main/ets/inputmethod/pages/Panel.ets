@@ -828,10 +828,6 @@ struct CandidatePanel {
     return this.dark ? '#5EA0FF' : '#007DFF';
   }
 
-  private chipStroke(): string {
-    return this.dark ? '#1AFFFFFF' : '#1A000000';
-  }
-
   /** 按下：底色再加深 8%（白 #FFFFFF→#EBEBEB，深 #2E2E2E→#2A2A2A） */
   private chipBackPressed(): string {
     return this.dark ? '#2A2A2A' : '#EBEBEB';
@@ -942,7 +938,6 @@ struct CandidatePanel {
           .textAlign(TextAlign.Center)
           .backgroundColor(this.chipBack())
           .borderRadius(4)
-          .border({ width: 0.5, color: this.chipStroke() })
           .stateStyles({
             pressed: {
               .backgroundColor(this.chipBackPressed())
@@ -962,7 +957,6 @@ struct CandidatePanel {
           .textAlign(TextAlign.Center)
           .backgroundColor(this.chipBack())
           .borderRadius(4)
-          .border({ width: 0.5, color: this.chipStroke() })
           .stateStyles({
             pressed: {
               .backgroundColor(this.chipBackPressed())
@@ -987,7 +981,6 @@ struct CandidatePanel {
           .textAlign(TextAlign.Center)
           .backgroundColor(this.chipBack())
           .borderRadius(4)
-          .border({ width: 0.5, color: this.chipStroke() })
           .stateStyles({
             pressed: {
               .backgroundColor(this.chipBackPressed())
@@ -1007,7 +1000,6 @@ struct CandidatePanel {
           .textAlign(TextAlign.Center)
           .backgroundColor(this.chipBack())
           .borderRadius(4)
-          .border({ width: 0.5, color: this.chipStroke() })
           .stateStyles({
             pressed: {
               .backgroundColor(this.chipBackPressed())
@@ -1088,7 +1080,6 @@ struct CandidatePanel {
       .fontSize(11)
       .fontColor(this.chipGlyph())
       .backgroundColor(active ? this.chipActive() : this.chipBack())
-      .border({ width: 0.5, color: this.chipStroke() })
       .stateStyles({
         pressed: {
           .backgroundColor(active ? this.chipActive() : this.chipBackPressed())
@@ -1110,7 +1101,6 @@ struct CandidatePanel {
       .fontSize(11)
       .fontColor(this.chipGlyph())
       .backgroundColor(this.darkMode === mode ? this.chipActive() : this.chipBack())
-      .border({ width: 0.5, color: this.chipStroke() })
       .stateStyles({
         pressed: {
           .backgroundColor(this.darkMode === mode ? this.chipActive() : this.chipBackPressed())
