@@ -1,4 +1,4 @@
-# device-smoke.ps1 - one-command device smoke test for hmRime IME.
+﻿# device-smoke.ps1 - one-command device smoke test for hmRime IME.
 #
 # What it does:
 #   1. (optional) install the signed hap, select org.hmrime.ime
@@ -141,7 +141,8 @@ if (-not $SkipInstall) {
     if (-not (Test-Path $Hap)) { throw "hap not found: $Hap (build first)" }
     Write-Host "[smoke] installing $Hap"
     & $hdc -t $Serial file send $Hap /data/local/tmp/smoke.hap 2>&1 | Select-Object -Last 1 | Out-Null
-    Invoke-Hdc 'bm uninstall -n org.hmrime.ime' -Quiet
+    # 绝不 uninstall：它会连 App 数据目录一起删（设置、用户词、导入方案全丢，2026-12-14 踩过）。
+    # bm install -p 是覆盖安装，签名一致即可原地替换。
     $inst = (Invoke-Hdc 'bm install -p /data/local/tmp/smoke.hap') -join ' '
     if ($inst -notmatch 'success') { throw "install failed: $inst" }
     Invoke-Hdc 'ime -s org.hmrime.ime' -Quiet

@@ -28,5 +28,37 @@
     "expect": ["enter sendKeyFunction newline ok=true"],
     "reject": ["not consumed sym=65293"],
     "status": "needs-calibration"
+  },
+  {
+    "name": "schema-switch-live",
+    "desc": "设置页选「自然码双拼」后打 bf：候选应出「本」，日志应报引擎真的切到 double_pinyin",
+    "bundle": "org.hmrime.ime",
+    "ability": "EntryAbility",
+    "steps": ["tap:1500,560", "wait:1000", "tap:1500,900", "wait:600", "key:2018", "key:2022", "wait:800"],
+    "expect": [
+      "switch schema to double_pinyin => true (engine now double_pinyin)"
+    ],
+    "reject": [
+      "schema switch failed: want=double_pinyin",
+      "missing, fallback to luna_pinyin"
+    ],
+    "note": "前置：设置里方案已可选项含「自然码双拼」；坐标 1500,560(方案项)/1500,900(设置页输入框) 需按 dumpLayout 校准。键码 b=2018 f=2022（KEYCODE_A=2017 顺推），不是 2013/2019（2013=DPAD_DOWN、2019=C）。「候选含本」机型可查的日志只有 debug 行 publish preedit=\"bf\" … all=本|锛|体（RimeEngine.ets:2835，默认 hilog 级别可能不落盘），故未放进 expect 免得假失败；若确要断言请在 hilog 打开 debug 后把该子串加成 expect。",
+    "status": "needs-calibration"
+  },
+  {
+    "name": "schema-recover-boot",
+    "desc": "冷启动恢复方案：force-stop 后重新聚焦输入框打 bf，应报 restore schema double_pinyin => true",
+    "bundle": "org.hmrime.ime",
+    "ability": "EntryAbility",
+    "steps": ["tap:1500,900", "wait:800", "key:2018", "key:2022", "wait:800"],
+    "expect": [
+      "restore schema double_pinyin => true (engine now double_pinyin)"
+    ],
+    "reject": [
+      "restore schema double_pinyin FAILED",
+      "missing, fallback to luna_pinyin"
+    ],
+    "note": "force-stop→重启由 device-smoke.ps1 自身流程完成（:154-159 先 hilog -r、aa force-stop、aa start），steps 只需聚焦输入框并敲 bf。前置：设置里 schema 已存成 double_pinyin 且 rawfile 有 double_pinyin.schema.yaml；坐标 1500,900 需校准。",
+    "status": "needs-calibration"
   }
 ]
