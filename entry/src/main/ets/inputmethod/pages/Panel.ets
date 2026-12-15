@@ -684,6 +684,56 @@ struct CandidatePanel {
     return this.colors().hilite;
   }
 
+  /** 首选序号色（hilited_label / hilited_candidate_label），缺省回退 label */
+  private hilitedLabelColor(): string {
+    const c: string = this.colors().hilitedLabel ?? '';
+    return c.length > 0 ? c : this.labelColor();
+  }
+
+  /** 首选候选描边（hilited_candidate_border_color），缺省回退 hilite */
+  private hilitedBorderColor(): string {
+    const c: string = this.colors().hilitedBorder ?? '';
+    return c.length > 0 ? c : this.highlightColor();
+  }
+
+  /** 候选底（candidate_back_color），缺省回退面板底色 */
+  private candidateBackColor(): string {
+    const c: string = this.colors().candidateBack ?? '';
+    return c.length > 0 ? c : this.bgColor();
+  }
+
+  /** 翻页箭头色：prevpage_color / nextpage_color，缺省回退 accent */
+  private prevPageColor(): string {
+    const c: string = this.colors().prevpage ?? '';
+    return c.length > 0 ? c : this.accentColor();
+  }
+
+  private nextPageColor(): string {
+    const c: string = this.colors().nextpage ?? '';
+    return c.length > 0 ? c : this.accentColor();
+  }
+
+  /** chip 底：divider（weasel 的 border_color）比硬编码灰更贴皮肤 */
+  private chipBackColor(): string {
+    const c: string = this.colors().divider;
+    return c.length > 0 ? c : this.hintColor();
+  }
+
+  /** 圆角：皮肤 corner_radius 夹 0~24；皮肤没配时用小圆角 */
+  private cornerRadiusVp(fallback: number): number {
+    const r: number = this.colors().radius;
+    return r > 0 ? Math.max(0, Math.min(r, 24)) : fallback;
+  }
+
+  /** 内阴影近似色：shadow_color（8 位带 alpha 时用其 RGB），无则把底色压暗 */
+  private innerShadowColor(): string {
+    const s: string = this.colors().shadow ?? '';
+    if (s.length > 0) {
+      return s;
+    }
+    return this.dark ? '#101214' : '#9AA0A6';
+  }
+
   /**
    * 没有任何内容（无组合串、无候选、无状态）时，面板整体透明。
    *
@@ -710,7 +760,9 @@ struct CandidatePanel {
     .width('100%')
     .height('100%')
     .backgroundColor(this.isEmptyPanel() ? Color.Transparent : this.bgColor())
-    .borderRadius(this.isEmptyPanel() ? 0 : 8)
+    .borderRadius(this.isEmptyPanel() ? 0 : this.cornerRadiusVp(8))
+    // IME Kit 面板窗口会裁掉外阴影：用内缘 1.5vp 描边近似阴影（shadow_color 有值就用它）
+    .border({ width: this.isEmptyPanel() ? 0 : 1.5, color: this.innerShadowColor() })
   }
 
   @Builder
@@ -736,7 +788,7 @@ struct CandidatePanel {
           .width(24)
           .height(CHIP_H)
           .textAlign(TextAlign.Center)
-          .backgroundColor(this.dark ? '#3C4043' : '#F1F3F4')
+          .backgroundColor(this.chipBackColor())
           .borderRadius(4)
           .onClick(() => this.stepLimit(-2))
         Text(`${this.candLimit}`)
@@ -750,7 +802,7 @@ struct CandidatePanel {
           .width(24)
           .height(CHIP_H)
           .textAlign(TextAlign.Center)
-          .backgroundColor(this.dark ? '#3C4043' : '#F1F3F4')
+          .backgroundColor(this.chipBackColor())
           .borderRadius(4)
           .onClick(() => this.stepLimit(2))
       }
@@ -769,7 +821,7 @@ struct CandidatePanel {
           .width(24)
           .height(CHIP_H)
           .textAlign(TextAlign.Center)
-          .backgroundColor(this.dark ? '#3C4043' : '#F1F3F4')
+          .backgroundColor(this.chipBackColor())
           .borderRadius(4)
           .onClick(() => this.stepFont(-1))
         Text(`${this.fontSize}`)
@@ -783,7 +835,7 @@ struct CandidatePanel {
           .width(24)
           .height(CHIP_H)
           .textAlign(TextAlign.Center)
-          .backgroundColor(this.dark ? '#3C4043' : '#F1F3F4')
+          .backgroundColor(this.chipBackColor())
           .borderRadius(4)
           .onClick(() => this.stepFont(1))
       }
@@ -859,7 +911,7 @@ struct CandidatePanel {
     Text(label)
       .fontSize(11)
       .fontColor(active ? Color.White : this.mainColor())
-      .backgroundColor(active ? this.accentColor() : (this.dark ? '#3C4043' : '#F1F3F4'))
+      .backgroundColor(active ? this.accentColor() : this.chipBackColor())
       .borderRadius(4)
       .height(CHIP_H)
       .padding({ left: 8, right: 8 })
@@ -875,7 +927,7 @@ struct CandidatePanel {
     Text(label)
       .fontSize(11)
       .fontColor(this.darkMode === mode ? Color.White : this.mainColor())
-      .backgroundColor(this.darkMode === mode ? this.accentColor() : (this.dark ? '#3C4043' : '#F1F3F4'))
+      .backgroundColor(this.darkMode === mode ? this.accentColor() : this.chipBackColor())
       .borderRadius(4)
       .height(CHIP_H)
       .padding({ left: 8, right: 8 })
@@ -899,7 +951,7 @@ struct CandidatePanel {
           Text('重试')
             .fontSize(11)
             .fontColor(Color.White)
-            .backgroundColor('#1A73E8')
+            .backgroundColor(this.accentColor())
             .borderRadius(4)
             .width(CHIP_W)
             .height(CHIP_H)
@@ -929,7 +981,7 @@ struct CandidatePanel {
             Row() {
               SymbolGlyph($r('sys.symbol.chevron_left'))
                 .fontSize(16)
-                .fontColor([this.page > 0 ? this.mainColor() : this.dividerColor()])
+                .fontColor([this.page > 0 ? this.prevPageColor() : this.dividerColor()])
             }
             .width(ARROW_W)
             .justifyContent(FlexAlign.Center)
@@ -941,7 +993,7 @@ struct CandidatePanel {
             Row() {
               SymbolGlyph($r('sys.symbol.chevron_right'))
                 .fontSize(16)
-                .fontColor([!this.lastPage ? this.mainColor() : this.dividerColor()])
+                .fontColor([!this.lastPage ? this.nextPageColor() : this.dividerColor()])
             }
             .width(ARROW_W)
             .justifyContent(FlexAlign.Center)
@@ -986,7 +1038,7 @@ struct CandidatePanel {
           Row({ space: 4 }) {
             Text(this.selectKeyLabel(idx))
               .fontSize(9)
-              .fontColor(this.labelColor())
+              .fontColor(idx === this.highlighted ? this.hilitedLabelColor() : this.labelColor())
               .width(this.measureVp(this.selectKeyLabel(idx), 9) + 4)
               .textAlign(TextAlign.End)
             Text(text)
@@ -1005,8 +1057,9 @@ struct CandidatePanel {
           .width('100%')
           .height(this.fontSize * ITEM_RATIO)
           .padding({ left: 6, right: 6 })
-          .borderRadius(this.colors().radius > 0 ? Math.min(this.colors().radius, 8) : 4)
-          .backgroundColor(idx === this.highlighted ? this.highlightColor() : Color.Transparent)
+          .borderRadius(this.cornerRadiusVp(4))
+          .backgroundColor(idx === this.highlighted ? this.highlightColor() : this.candidateBackColor())
+          .border({ width: idx === this.highlighted ? 1.5 : 0, color: this.hilitedBorderColor() })
           .onClick(() => this.pick(idx))
         }, (text: string, idx: number) => `v-${idx}-${text}-${this.commentAt(idx)}`)
       }
@@ -1026,7 +1079,7 @@ struct CandidatePanel {
       } else {
         ForEach(this.visibleCandidates(), (text: string, idx: number) => {
           Row({ space: 3 }) {
-            Text(this.selectKeyLabel(idx)).fontSize(9).fontColor(this.labelColor())
+            Text(this.selectKeyLabel(idx)).fontSize(9).fontColor(idx === this.highlighted ? this.hilitedLabelColor() : this.labelColor())
             Text(text).fontSize(this.fontSize).fontColor(this.mainColor())
             if (this.showComment && this.commentAt(idx).length > 0) {
               Text(this.commentAt(idx))
@@ -1036,8 +1089,9 @@ struct CandidatePanel {
             }
           }
           .padding({ left: 6, right: 6, top: 1, bottom: 1 })
-          .borderRadius(this.colors().radius > 0 ? Math.min(this.colors().radius, 8) : 4)
-          .backgroundColor(idx === this.highlighted ? this.highlightColor() : Color.Transparent)
+          .borderRadius(this.cornerRadiusVp(4))
+          .backgroundColor(idx === this.highlighted ? this.highlightColor() : this.candidateBackColor())
+          .border({ width: idx === this.highlighted ? 1.5 : 0, color: this.hilitedBorderColor() })
           .onClick(() => this.pick(idx))
         }, (text: string, idx: number) => `${idx}-${text}-${this.commentAt(idx)}`)
       }

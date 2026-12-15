@@ -776,3 +776,47 @@ test('rime 根统一到模块级沙箱：两个进程落到同一物理目录（
   }
   assert.deepEqual(violations, [], '仍有裸 filesDir 拼 rime 路径：\n' + violations.join('\n'));
 });
+
+// ---------------------------------------------------------------- Skin 配色扩展（2026-12-15 批次）
+test('皮肤配色扩展：解析新键 + 8 位色保留 alpha + 回退链', () => {
+  const skin = repoText('entry/src/main/ets/common/Skin.ets');
+  // 1) 六个新键必须进解析（weasel/squirrel 同名）
+  for (const key of ['hilited_candidate_label_color', 'hilited_label_color',
+    'hilited_candidate_border_color', 'candidate_back_color', 'prevpage_color', 'nextpage_color']) {
+    assert.ok(skin.includes(`'${key}'`), `解析缺键 ${key}`);
+  }
+  // 2) 8 位色保留 alpha，统一输出 #AARRGGBB
+  assert.ok(skin.includes('alpha = v.substring(0, 2)'), '8 位色必须保 alpha 而不是丢弃');
+  assert.ok(skin.includes('return `#${alpha}${v}`.toUpperCase()'), '输出必须是 #AARRGGBB（alpha 在前）');
+  assert.ok(skin.includes("n.length === 9 ? n.substring(3)"), 'rgbOfColor 必须能跳过 alpha 取 RGB');
+  // 3) 回退链：hilitedLabel→label、hilitedBorder→hilite、candidateBack→back、prev/next→accent
+  assert.ok(skin.includes('readableOn(baseLabel, hilite, relativeLuminance(hilite) <= 0.5, 4.5)'),
+    'hilitedLabel 缺省时必须按首选底收口到 4.5');
+  assert.ok(skin.includes('hilitedBorder: dark ? (s.darkHilitedBorder ?? s.darkHilite) : (s.hilitedBorder ?? s.hilite)'),
+    'hilitedBorder 回退链必须是 hilite');
+  assert.ok(skin.includes('candidateBack: dark ? (s.darkCandidateBack ?? s.darkBack) : (s.candidateBack ?? s.back)'),
+    'candidateBack 回退链必须是 back');
+  assert.ok(skin.includes('prevpage: dark ? (s.darkPrevpage ?? s.darkAccent) : (s.prevpage ?? s.accent)'),
+    'prevpage 回退链必须是 accent');
+  // 4) 老事件载荷/旧皮肤缺字段时补齐（面板不会读到 undefined）
+  assert.ok(skin.includes('function completeColors('), '缺 completeColors：旧载荷会带 undefined 进渲染');
+  // 5) 深色首选态可读性：ensureReadable 必须处理 hilitedLabel-on-hilite
+  assert.ok(skin.includes('contrastRatio(p.hilitedLabel, p.hilite) >= 4.5'),
+    '首选序号没有对比度收口：深色皮肤会掉到不可读');
+  // 6) 圆角夹 0~24
+  assert.ok(skin.includes('Math.min(s.radius, 24)'), '候选窗圆角必须夹 24 上限');
+});
+
+test('面板渲染：chip/箭头/首选态/圆角/阴影都从皮肤取色', () => {
+  const panel = repoText('entry/src/main/ets/inputmethod/pages/Panel.ets');
+  for (const fn of ['chipBackColor()', 'prevPageColor()', 'nextPageColor()',
+    'hilitedLabelColor()', 'hilitedBorderColor()', 'candidateBackColor()', 'cornerRadiusVp(', 'innerShadowColor()']) {
+    assert.ok(panel.includes(fn), `面板缺 ${fn}：该项仍会被硬编码`);
+  }
+  for (const hard of ["'#3C4043'", "'#F1F3F4'", "'#1A73E8'"]) {
+    assert.ok(!panel.includes(hard), `面板仍有硬编码色 ${hard}`);
+  }
+  assert.ok(panel.includes('.border({ width: idx === this.highlighted ? 1.5 : 0, color: this.hilitedBorderColor() })'),
+    '首选描边没接 hilitedBorder');
+  assert.ok(repoText('entry/src/main/ets/common/Skin.ets').includes('shadow_color'), '内阴影近似必须认 shadow_color');
+});

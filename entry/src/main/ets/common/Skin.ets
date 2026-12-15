@@ -72,6 +72,19 @@ export interface Skin {
   darkHilite: string;
   darkLabelColor: string;
   darkCommentColor: string;
+  // 可选扩展色（老皮肤没有这些键 → undefined，取色处按回退链兜底，行为与扩展前等价）
+  hilitedLabel?: string;
+  hilitedBorder?: string;
+  candidateBack?: string;
+  prevpage?: string;
+  nextpage?: string;
+  shadow?: string;
+  darkHilitedLabel?: string;
+  darkHilitedBorder?: string;
+  darkCandidateBack?: string;
+  darkPrevpage?: string;
+  darkNextpage?: string;
+  darkShadow?: string;
 }
 
 /** 某一时刻真正用于绘制的一组颜色 */
@@ -83,6 +96,17 @@ export interface SkinColors {
   hilite: string;
   label: string;
   comment: string;
+  /** 首选序号色（hilited_label_color / hilited_candidate_label_color） */
+  hilitedLabel?: string;
+  /** 首选描边色（hilited_candidate_border_color） */
+  hilitedBorder?: string;
+  /** 候选底（candidate_back_color） */
+  candidateBack?: string;
+  /** 翻页箭头（prevpage_color / nextpage_color，缺省回退 accent） */
+  prevpage?: string;
+  nextpage?: string;
+  /** 阴影色（shadow_color；IME 面板裁外阴影，渲染用内缘描边近似） */
+  shadow?: string;
   radius: number;
   fontPoint: number;
   horizontal: boolean;
@@ -210,6 +234,13 @@ export function nextSkinId(id: string, dir: number): string {
 /** 按明暗取出真正要用的颜色 */
 export function colorsOf(id: string, dark: boolean): SkinColors {
   const s: Skin = skinById(id);
+  const hilite: string = dark ? s.darkHilite : s.hilite;
+  const baseLabel: string = dark ? s.darkLabelColor : s.labelColor;
+  const authoredHilitedLabel: string | undefined = dark ? s.darkHilitedLabel : s.hilitedLabel;
+  // 老皮肤/内置皮肤没有 hilited_label：回退到 label，并按首选底收口到 ≥4.5（深色皮肤不再掉对比度）
+  const hilitedLabel: string = authoredHilitedLabel !== undefined && authoredHilitedLabel.length > 0
+    ? authoredHilitedLabel
+    : readableOn(baseLabel, hilite, relativeLuminance(hilite) <= 0.5, 4.5);
   return {
     back: dark ? s.darkBack : s.back,
     text: dark ? s.darkText : s.text,
@@ -218,7 +249,16 @@ export function colorsOf(id: string, dark: boolean): SkinColors {
     hilite: dark ? s.darkHilite : s.hilite,
     label: dark ? s.darkLabelColor : s.labelColor,
     comment: dark ? s.darkCommentColor : s.commentColor,
-    radius: s.radius,
+    // 回退链（老皮肤没有扩展键时与扩展前完全等价）：hilitedLabel → label；hilitedBorder → hilite；
+    // candidateBack → back；prev/next → accent；shadow → hilite
+    hilitedLabel: hilitedLabel,
+    hilitedBorder: dark ? (s.darkHilitedBorder ?? s.darkHilite) : (s.hilitedBorder ?? s.hilite),
+    candidateBack: dark ? (s.darkCandidateBack ?? s.darkBack) : (s.candidateBack ?? s.back),
+    prevpage: dark ? (s.darkPrevpage ?? s.darkAccent) : (s.prevpage ?? s.accent),
+    nextpage: dark ? (s.darkNextpage ?? s.darkAccent) : (s.nextpage ?? s.accent),
+    shadow: dark ? (s.darkShadow ?? s.darkHilite) : (s.shadow ?? s.hilite),
+    // 圆角夹 0~24：太大会把候选窗切成胶囊
+    radius: s.radius > 0 ? Math.max(0, Math.min(s.radius, 24)) : 0,
     fontPoint: s.fontPoint > 0 ? s.fontPoint : styleDefaults.fontPoint,
     horizontal: s.horizontal
   };
@@ -253,10 +293,29 @@ export function decodeColors(text: string): SkinColors | null {
     return null;
   }
   try {
-    return JSON.parse(decodeURIComponent(text)) as SkinColors;
+    const parsed: SkinColors = JSON.parse(decodeURIComponent(text)) as SkinColors;
+    return completeColors(parsed);
   } catch (e) {
     return null;
   }
+}
+
+/**
+ * 旧版事件载荷/旧皮肤没有扩展色字段：补齐回退链，避免面板读到 undefined。
+ * 回退与 colorsOf 一致，保证「老数据 → 新渲染」行为不变。
+ */
+function completeColors(c: SkinColors): SkinColors {
+  const pick = (v: string | undefined, fb: string): string => {
+    return v !== undefined && v !== null && v.length > 0 ? v : fb;
+  };
+  c.hilitedLabel = pick(c.hilitedLabel, c.label);
+  c.hilitedBorder = pick(c.hilitedBorder, c.hilite);
+  c.candidateBack = pick(c.candidateBack, c.back);
+  c.prevpage = pick(c.prevpage, c.accent);
+  c.nextpage = pick(c.nextpage, c.accent);
+  c.shadow = pick(c.shadow, c.hilite);
+  c.radius = c.radius > 0 ? Math.max(0, Math.min(c.radius, 24)) : 0;
+  return c;
 }
 
 let sharedSkinId: string = '';
@@ -356,8 +415,10 @@ export function normalizeColor(raw: string, bgr: boolean = false): string {
   }
   const fromHex0x: boolean = /^0x/i.test(v);
   v = v.replace(/^0x/i, '').replace(/^#/, '');
+  // 8 位色保留 alpha：weasel 的 0xAABBGGRR / 内部 #AARRGGBB 统一输出 #AARRGGBB
+  let alpha: string = '';
   if (v.length === 8) {
-    // 0xAABBGGRR：前两位是 alpha，丢掉（颜色部分仍是 BBGGRR）
+    alpha = v.substring(0, 2);
     v = v.substring(2);
   } else if (v.length === 7) {
     v = v.substring(1);
@@ -369,16 +430,22 @@ export function normalizeColor(raw: string, bgr: boolean = false): string {
     // BBGGRR -> RRGGBB
     v = `${v.substring(4, 6)}${v.substring(2, 4)}${v.substring(0, 2)}`;
   }
-  return `#${v.toUpperCase()}`;
+  // alpha=FF 即不透明：与扩展前输出保持完全一致（weasel 的 0xFFBBGGRR 都走这条路）
+  if (alpha.toUpperCase() === 'FF') {
+    alpha = '';
+  }
+  return `#${alpha}${v}`.toUpperCase();
 }
 
 /** 内部 #RRGGBB → Weasel 的 0xBBGGRR（写盘用，保证 Weasel/Squirrel 能直接读） */
 function toHex0x(c: string): string {
   const n: string = normalizeColor(c);
-  if (n.length === 0) {
+  // 有 alpha 时丢弃 alpha（weasel 的 0x 值不带透明度），只写 RGB
+  const rgb: string = n.length === 9 ? n.substring(3) : (n.length === 7 ? n.substring(1) : '');
+  if (rgb.length === 0) {
     return '0x000000';
   }
-  return `0x${n.substring(5, 7)}${n.substring(3, 5)}${n.substring(1, 3)}`;
+  return `0x${rgb.substring(4, 6)}${rgb.substring(2, 4)}${rgb.substring(0, 2)}`;
 }
 
 function rawString(v: string | undefined): string {
@@ -485,6 +552,12 @@ export interface Palette {
   hilite: string;
   label: string;
   comment: string;
+  hilitedLabel: string;
+  hilitedBorder: string;
+  candidateBack: string;
+  prevpage: string;
+  nextpage: string;
+  shadow: string;
 }
 
 interface Rgb {
@@ -501,7 +574,8 @@ interface Hsl {
 
 function rgbOfColor(hex: string): Rgb {
   const n: string = normalizeColor(hex);
-  const v: string = n.length === 7 ? n.substring(1) : '000000';
+  // 9 位 #AARRGGBB：跳过 alpha 再取 RGB（透明度在 ArkUI 里由 opacity/Color 另算）
+  const v: string = n.length === 9 ? n.substring(3) : (n.length === 7 ? n.substring(1) : '000000');
   return { r: parseInt(v.substring(0, 2), 16), g: parseInt(v.substring(2, 4), 16),
     b: parseInt(v.substring(4, 6), 16) } as Rgb;
 }
@@ -631,7 +705,11 @@ function ensureReadable(p: Palette): Palette {
   const darkHilite: boolean = relativeLuminance(p.hilite) <= 0.5;
   const accent: string = contrastRatio(p.accent, p.hilite) >= 4.5 ? p.accent
     : readableOn(p.accent, p.hilite, darkHilite, 4.5);
-  if (text === p.text && accent === p.accent) {
+  // 首选序号画在首选底上：深色皮肤最容易在这里掉对比度，超线就只调明度救回来
+  const hilitedLabel: string = p.hilitedLabel.length === 0 ? ''
+    : (contrastRatio(p.hilitedLabel, p.hilite) >= 4.5 ? p.hilitedLabel
+      : readableOn(p.hilitedLabel, p.hilite, darkHilite, 4.5));
+  if (text === p.text && accent === p.accent && hilitedLabel === p.hilitedLabel) {
     return p;
   }
   return {
@@ -641,7 +719,13 @@ function ensureReadable(p: Palette): Palette {
     divider: p.divider,
     hilite: p.hilite,
     label: p.label,
-    comment: p.comment
+    comment: p.comment,
+    hilitedLabel: hilitedLabel,
+    hilitedBorder: p.hilitedBorder,
+    candidateBack: p.candidateBack,
+    prevpage: p.prevpage,
+    nextpage: p.nextpage,
+    shadow: p.shadow
   } as Palette;
 }
 
@@ -659,7 +743,13 @@ export function deriveDarkPalette(light: Palette): Palette {
     divider: tune(b.h, Math.min(b.s, 0.25), 0.26),
     hilite: backdropFor(accent, light.hilite, true),
     label: readableOn(tune(t.h, Math.min(t.s, 0.30), 0.62), back, true, 4.5),
-    comment: readableOn(tune(t.h, Math.min(t.s, 0.30), 0.55), back, true, 4.5)
+    comment: readableOn(tune(t.h, Math.min(t.s, 0.30), 0.55), back, true, 4.5),
+    hilitedLabel: readableOn(tune(t.h, Math.min(t.s, 0.30), 0.75), backdropFor(accent, light.hilite, true), true, 4.5),
+    hilitedBorder: tune(b.h, Math.min(b.s, 0.20), 0.34),
+    candidateBack: back,
+    prevpage: accent,
+    nextpage: accent,
+    shadow: tune(b.h, Math.min(b.s, 0.30), 0.04)
   } as Palette;
 }
 
@@ -677,7 +767,13 @@ export function deriveLightPalette(dark: Palette): Palette {
     divider: tune(b.h, Math.min(b.s, 0.15), 0.86),
     hilite: backdropFor(accent, dark.hilite, false),
     label: readableOn(tune(t.h, Math.min(t.s, 0.20), 0.42), back, false, 4.5),
-    comment: readableOn(tune(t.h, Math.min(t.s, 0.20), 0.48), back, false, 4.5)
+    comment: readableOn(tune(t.h, Math.min(t.s, 0.20), 0.48), back, false, 4.5),
+    hilitedLabel: readableOn(tune(t.h, Math.min(t.s, 0.20), 0.22), backdropFor(accent, dark.hilite, false), false, 4.5),
+    hilitedBorder: tune(b.h, Math.min(b.s, 0.12), 0.78),
+    candidateBack: back,
+    prevpage: accent,
+    nextpage: accent,
+    shadow: tune(b.h, Math.min(b.s, 0.20), 0.88)
   } as Palette;
 }
 
@@ -710,6 +806,13 @@ function paletteOf(bag: Map<string, string>, bgr: boolean): Palette {
   const divider: string = pick('border_color', 'hilited_candidate_back_color', 'text_color');
   const labelColor: string = pick('label_color', 'text_color', '');
   const commentColor: string = pick('comment_text_color', 'text_color', '');
+  // 扩展键（weasel/squirrel 均认）：缺省由回退链兜底，老皮肤行为不变
+  const hilitedLabelRaw: string = pick('hilited_candidate_label_color', 'hilited_label_color', 'label_color');
+  const hilitedBorderRaw: string = pick('hilited_candidate_border_color', 'hilited_back_color', 'hilited_candidate_back_color');
+  const candidateBackRaw: string = pick('candidate_back_color', 'back_color', '');
+  const prevpageRaw: string = pick('prevpage_color', 'hilited_candidate_text_color', '');
+  const nextpageRaw: string = pick('nextpage_color', 'hilited_candidate_text_color', '');
+  const shadowRaw: string = pick('shadow_color', 'hilited_candidate_back_color', 'text_color');
   // 兜底不再写死白底/深灰字：缺哪一侧就按已有颜色的色相推出来，
   // 保证「导入的浅色皮肤深色模式不会变成白底黑字」这类情况有确定的落点。
   let bg: string = back;
@@ -737,7 +840,15 @@ function paletteOf(bag: Map<string, string>, bgr: boolean): Palette {
     divider: divider.length > 0 ? divider : fg,
     hilite: hilite.length > 0 ? hilite : bg,
     label: labelColor.length > 0 ? labelColor : fg,
-    comment: commentColor.length > 0 ? commentColor : fg
+    comment: commentColor.length > 0 ? commentColor : fg,
+    // 回退链：hilitedLabel → label → text；hilitedBorder → hilite；candidateBack → back；
+    // prev/next → accent；shadow → hilite（再经 ensureReadable 保证首选态可读）
+    hilitedLabel: hilitedLabelRaw.length > 0 ? hilitedLabelRaw : (labelColor.length > 0 ? labelColor : fg),
+    hilitedBorder: hilitedBorderRaw.length > 0 ? hilitedBorderRaw : (hilite.length > 0 ? hilite : bg),
+    candidateBack: candidateBackRaw.length > 0 ? candidateBackRaw : bg,
+    prevpage: prevpageRaw.length > 0 ? prevpageRaw : (accent.length > 0 ? accent : fg),
+    nextpage: nextpageRaw.length > 0 ? nextpageRaw : (accent.length > 0 ? accent : fg),
+    shadow: shadowRaw.length > 0 ? shadowRaw : (hilite.length > 0 ? hilite : fg)
   } as Palette);
 }
 
@@ -856,11 +967,24 @@ function schemesFromFlat(flat: Map<string, string>, custom: boolean, bgr: boolea
     }
     lightPal = ensureReadable(lightPal);
     darkPal = ensureReadable(darkPal);
-    out.push(mk(id, label, radius > 0 ? radius : styleDefaults.radius,
+    const sk: Skin = mk(id, label, radius > 0 ? radius : styleDefaults.radius,
       lightPal.back, lightPal.text, lightPal.accent, lightPal.divider, lightPal.hilite,
       darkPal.back, darkPal.text, darkPal.accent, darkPal.divider, darkPal.hilite,
       fontPoint, horizontal,
-      lightPal.label, lightPal.comment, darkPal.label, darkPal.comment, custom));
+      lightPal.label, lightPal.comment, darkPal.label, darkPal.comment, custom);
+    sk.hilitedLabel = lightPal.hilitedLabel;
+    sk.hilitedBorder = lightPal.hilitedBorder;
+    sk.candidateBack = lightPal.candidateBack;
+    sk.prevpage = lightPal.prevpage;
+    sk.nextpage = lightPal.nextpage;
+    sk.shadow = lightPal.shadow;
+    sk.darkHilitedLabel = darkPal.hilitedLabel;
+    sk.darkHilitedBorder = darkPal.hilitedBorder;
+    sk.darkCandidateBack = darkPal.candidateBack;
+    sk.darkPrevpage = darkPal.prevpage;
+    sk.darkNextpage = darkPal.nextpage;
+    sk.darkShadow = darkPal.shadow;
+    out.push(sk);
   }
   return out;
 }
