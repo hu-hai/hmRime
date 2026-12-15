@@ -86,6 +86,7 @@ function Show-Cases($cases) {
 # 语法：tapNode:文字            -> text 精确等于「文字」（找不到再退子串）
 #       tapNode:Type=           -> 只按 type（TextArea / BackButton / Select / Option ...）
 #       tapNode:Option=明月拼音 -> type + text 双匹配
+#       tapNodeOwn:Web=          -> 只按 type，点节点自身中心（不做可点祖先替换）
 $script:layoutNodes = $null
 function Get-LayoutNodes {
     param([switch]$Force)
@@ -122,7 +123,7 @@ function Get-LayoutNodes {
 }
 
 function Tap-Node {
-    param([string]$Query)
+    param([string]$Query, [switch]$Own)
     $typeQ = ''
     $textQ = $Query
     $eq = $Query.IndexOf('=')
@@ -143,7 +144,7 @@ function Tap-Node {
     $target = $cand[0]
     $cx = [int](($target.x1 + $target.x2) / 2)
     $cy = [int](($target.y1 + $target.y2) / 2)
-    if (-not $target.clickable) {
+    if (-not $Own -and -not $target.clickable) {
         $wrap = @($nodes | Where-Object {
             $_.clickable -and $_.x1 -le $cx -and $_.x2 -ge $cx -and $_.y1 -le $cy -and $_.y2 -ge $cy
         } | Sort-Object area)
@@ -155,11 +156,12 @@ function Tap-Node {
     }
     $desc = ($target.text -replace "`r?`n", ' ')
     if ($desc.Length -gt 24) { $desc = $desc.Substring(0, 24) + '...' }
-    Write-Host ("[smoke] tapNode '{0}' -> {1},{2} ({3} '{4}')" -f $Query, $cx, $cy, $target.type, $desc)
+    $label = if ($Own) { 'tapNodeOwn' } else { 'tapNode' }
+    Write-Host ("[smoke] {0} '{1}' -> {2},{3} ({4} '{5}')" -f $label, $Query, $cx, $cy, $target.type, $desc)
     Invoke-Hdc "uitest uiInput click $cx $cy" | Out-Null
     $script:layoutNodes = $null
 }
-# step syntax: "tap:1500,430" | "tapNode:自定义短语" | "tapNode:TextArea=" | "tapNode:Option=明月拼音" | "key:2017" | "wait:400" | "text:hello" | "launch" | "back"
+# step syntax: "tap:1500,430" | "tapNode:自定义短语" | "tapNode:TextArea=" | "tapNode:Option=明月拼音" | "tapNodeOwn:Web=" | "key:2017" | "wait:400" | "text:hello" | "launch" | "back"
 function Invoke-Step {
     param([string]$Step)
     $parts = $Step.Split(':', 2)
@@ -168,6 +170,11 @@ function Invoke-Step {
     switch ($kind) {
         'tapNode' {
             Tap-Node $arg
+        }
+        'tapNodeOwn' {
+            # 点语义节点自身中心，不做「最小可点祖先」替换：Web 编辑区这类节点 clickable=false，
+            # 但点它中心就是把光标点进正文，换成祖先中心会点偏甚至点空。
+            Tap-Node $arg -Own
         }
         'tap' {
             $xy = $arg.Split(',')

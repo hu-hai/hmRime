@@ -4,10 +4,10 @@
     "desc": "备忘录正文（Web 编辑区）：回车走宿主通道换行",
     "bundle": "com.huawei.hmos.hinotepad",
     "ability": "EntryAbility",
-    "steps": ["tap:2021,1187", "wait:800", "key:2054"],
+    "steps": ["tapNodeOwn:Web=", "wait:1000", "key:2054"],
     "expect": ["enter sendKeyFunction newline ok=true", "enter newline via=host"],
     "reject": ["enter newline via=sync"],
-    "note": "hinotepad 正文是 Web 编辑区，无障碍树里没有 RichEditor 节点；2021,1187 是 dumpLayout 里 Web 节点 [976,596][3066,1779] 的中心（2026-12-15 校准，窗口 [976,461][3066,1855]）。",
+    "note": "正文是 Web 节点：type=Web、text=resource:/RAWFILE/codeMirrorInterface/html/hiNoteIndex.html，全树唯一；无障碍树里没有 RichEditor/TextArea 节点，所以用 tapNodeOwn:Web= 按 type 取唯一 Web 节点、点其自身中心（该节点 clickable=false 且没有可点祖先，不做祖先替换）。为什么不写死坐标：窗口几何会变——2026-12-15 同一条用例两次 dump，Web 节点从 [976,596][3066,1779] 变成 [2166,596][3066,1779]（窗口被挪动/改宽），旧坐标 2021,1187 会点到别处。前提：dumpLayout 里仍只有一个 type=Web 节点；若 hinotepad 改版出现多个 Web 视图，改用 tapNodeOwn:Web=<unique-text> 或加 desc 唯一化。",
     "status": "calibrated"
   },
   {
@@ -15,10 +15,10 @@
     "desc": "系统设置搜索框（单行）回车反例：不得插入换行",
     "bundle": "com.huawei.hmos.settings",
     "ability": "com.huawei.hmos.settings.MainAbility",
-    "steps": ["tap:330,242", "wait:800", "key:2054"],
+    "steps": ["tapNode:SearchField=", "wait:1000", "key:2054"],
     "expect": ["not consumed sym=65293"],
     "reject": ["enter -> newline", "insertTextSync newline"],
-    "note": "330,242 是 SearchField [117,204][544,280]（hint=搜索设置项）的中心；设置页全屏时等价坐标 [46,204][608,280]。",
+    "note": "搜索框在无障碍树里是 type=SearchField 的节点（text 为空，只能按 type 匹配），全树唯一；其父节点 type=Search（也唯一）点击等价。旧写法 tap:330,242 是 2026-12-15 dump 出的 SearchField [117,204][544,280] 中心，只在设置窗口全屏且未挪动时成立，窗口一挪就点空，故改用 tapNode 现场解析。",
     "status": "calibrated"
   },
   {
@@ -26,7 +26,7 @@
     "desc": "自带设置页「自定义短语」TextArea：回车换行",
     "bundle": "org.hmrime.ime",
     "ability": "EntryAbility",
-    "steps": ["tapNode:自定义短语", "wait:1400", "tapNode:TextArea=", "wait:1000", "key:2054"],
+    "steps": ["tapNode:自定义短语", "wait:1400", "tapNode:TextArea=", "wait:1800", "key:2054"],
     "expect": ["enter sendKeyFunction newline ok=true"],
     "reject": ["not consumed sym=65293"],
     "note": "两步点击，布局驱动（2026-12-15 11:30）：tapNode:自定义短语 进子页，再 tapNode:TextArea= 聚焦；坐标不再写死——dumpLayout 现场解析，窗口被挪动或设置页改版都不会失准（此前写死 1349,871 / 800,760，A3 改版后直接假 FAIL）。",
@@ -79,7 +79,7 @@
       "restore schema double_pinyin FAILED",
       "missing, fallback to luna_pinyin"
     ],
-    "note": "真断言（2026-12-15 A5）：重启后打 bf 必须出现 info 级 publish 行 cands=5 且 c0/c1/c2 有一项整字段等于「本」；`publish preedit=` 在 expect 里兜底，日志级别回退时 FAIL 而非假 PASS；expectCandidateAfter 要求候选行晚于 restore 成功行；点击走 tapNode 布局驱动（窗口挪动不失准）。force-stop→重启由 device-smoke.ps1 自身流程完成（先 hilog -r、aa force-stop、aa start）；本用例前置要求设置里 schema 已是 double_pinyin（schema-switch-live 会留下这个状态）。",
+    "note": "真断言（2026-12-15 A5）：重启后打 bf 必须出现 info 级 publish 行 cands=5 且 c0/c1/c2 有一项整字段等于「本」；`publish preedit=` 在 expect 里兜底，日志级别回退时 FAIL 而非假 PASS；expectCandidateAfter 的用意（时序约束）：publish 行本身是「出现过就算 PASS」的宽松断言，而冷启动前那次热身打字（引擎本来就在 double_pinyin）也会留下 publish 行；若只断言「出现过 本」，方案恢复失败照样 PASS。加上「命中行必须晚于 restore 成功行」才把断言变成可证伪的；点击走 tapNode 布局驱动（窗口挪动不失准）。force-stop→重启由 device-smoke.ps1 自身流程完成（先 hilog -r、aa force-stop、aa start）；本用例前置要求设置里 schema 已是 double_pinyin（schema-switch-live 会留下这个状态）。",
     "status": "calibrated"
   },
   {
