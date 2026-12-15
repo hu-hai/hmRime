@@ -152,7 +152,7 @@ function rimeFiles(context: common.Context): string[] {
  * 清单在，就用清单；清单不在（老包/被裁掉），用这个常量兜底，效果是多铺一次盘。
  * 改动数据后忘了跑 update-rime-data 时，清单的 dataHash 与文件对不上，verify-prebuild 会拦下。
  */
-const DATA_VERSION = '38';
+const DATA_VERSION = '39';
 
 
 /** 递归删除目录/文件（fileIo 的 rmdirSync 只删空目录，旧实现删不掉，导致旧数据一直残留） */
@@ -414,11 +414,10 @@ export function healInterruptedDeploy(userDir: string): string {
  * 否则设备会直接加载旧表、新数据等于没生效。
  */
 export const PREBUILD_FILES: string[] = [
-  // 2026-12-09：luna/double_pinyin 的表撤掉预编译。旧 .bin 是「词典在场、essay 词表不在场」
-  // 时编出来的，预设词表没进表 → 打什么都是单字（"词库覆盖弱"的真因）。
-  // 由首次部署在设备上重建（建表时 essay.txt 已在 shared 目录），只保留笔画这种冷门表的预编译。
-  'stroke.table.bin',
-  'stroke.prism.bin',
+  // 2026-12-15：stroke 的 table/prism 不再随包（两张表 7.68MB，占 release HAP 约 21%）。
+  // 笔画不在默认 schema_list 里，librime 本来就不编译它；第一次在设置页选中笔画时由
+  // RimeEngine.scheduleLazySchemaDeploy 登记进 schema_list 并现场部署一次（见那边注释）。
+  // stroke.reverse.bin 仍随包：luna/double_pinyin 的 reverse_lookup 用它反查，不编就没反查。
   'stroke.reverse.bin',
   // luna/double_pinyin 的表也随包预编译：真机首建 13MB 表要 40~60 秒，
   // 期间扩展进程一被杀就永远建不完（表现为「打字没候选」）。
@@ -490,6 +489,26 @@ export function seedPrebuild(context: common.Context, userDir: string, version: 
     }
     hilog.info(DOMAIN, TAG, 'prebuild stamp changed, reseeding (%{public}s -> %{public}s)',
       current, stampValue);
+    // 迁移分支（数据版本 38 -> 39，stroke 的 table/prism 不再随包）：
+    //   老用户 build 里若已有上一版铺进去的 stroke.table.bin + stroke.prism.bin，这里**故意不删**
+    //   （它们已不在 PREBUILD_FILES 里，下面的删除循环不会碰）。判定写清楚：
+    //     - 两张表都在（>1024B）说明这台设备编译过 stroke：保留，schema_list 一旦登记 stroke，
+    //       librime 按表内 checksum 判为有效直接复用，不会重编一次 → 老用户升级不重复编译。
+    //     - 否则表会在用户第一次选中笔画时由 RimeEngine 现场编一次（≤10s 量级）。
+    let legacyStroke = 0;
+    const legacyStrokeBins: string[] = ['stroke.table.bin', 'stroke.prism.bin'];
+    for (const name of legacyStrokeBins) {
+      try {
+        if (fs.statSync(`${buildDir}/${name}`).size > 1024) {
+          legacyStroke++;
+        }
+      } catch (e) {
+        // 没有就算了，按「未编译过」处理
+      }
+    }
+    hilog.info(DOMAIN, TAG,
+      'prebuild migration legacy_stroke_bins=%{public}d (%{public}s)',
+      legacyStroke, legacyStroke === 2 ? 'kept, no recompile on lazy deploy' : 'absent, compile on first stroke deploy');
     // 索引刚被重铺，build 里的配置产物也可能失效，必须让下一轮重新部署：
     // 否则会命中旧的 .deployed 戳而跳过部署，会话拿不到方案（schemaId 退化成 .default）。
     try {

@@ -13,7 +13,7 @@ import {
   prepareRimeData, prepareUserData, prepareCustomData, packagedDataVersion, seedPrebuild,
   beginDeployGuard, commitDeployGuard, rollbackDeployGuard, healInterruptedDeploy, fileSha256
 } from './EngineData';
-import { syncFuzzyPatches, BUILTIN_SCHEMAS, SchemaEntry } from './SchemeImport';
+import { syncFuzzyPatches, BUILTIN_SCHEMAS, SchemaEntry, ensureSchemaListed } from './SchemeImport';
 import { currentSettings, loadSettings, saveSettings, RimeSettings } from './Settings';
 import { PatchBlock, patchKeysAt, rimeFilesRoot, MAX_PAGE_SIZE } from './RimeConfigWriter';
 import {
@@ -205,6 +205,8 @@ class RimeEngineImpl {
   private initializing: Promise<boolean> | undefined = undefined;
   /** 部署单例：会话重启 / 双击编辑框会并发触发部署，只有第一个真部署，后来者复用同一个任务 */
   private deployTask: Promise<boolean> | null = null;
+  /** 懒编译方案（笔画）正在现场部署：期间重复的设置事件不再叠加部署 */
+  private lazySchemaDeploying: boolean = false;
   /** 并入当前部署的调用数（只用于日志与面板归属判断，不影响结果） */
   private deployJoins: number = 0;
   private commitSink: ((text: string) => void) | undefined = undefined;
@@ -2316,6 +2318,85 @@ class RimeEngineImpl {
       id, engineNow);
   }
 
+  /** build 里有该方案的编译产物吗：librime 只给 schema_list 里的方案生成 build/<id>.schema.yaml */
+  private schemaArtifactPresent(userDir: string, id: string): boolean {
+    if (id.length === 0) {
+      return false;
+    }
+    try {
+      return fs.statSync(`${userDir}/build/${id}.schema.yaml`).size > 32;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /**
+   * 懒编译方案（笔画 stroke）：登记 schema_list + 作废部署戳 + 现场部署一次，成功再切。
+   *
+   * 为什么需要：release HAP 不再随包带 stroke.table.bin/stroke.prism.bin（合计 7.68MB，
+   * 约占包体 21%），而笔画又不在默认 schema_list 里 —— librime 从来不会编译它，
+   * 不现场编一次就永远是「死按钮」。老用户 build 里留着上一版铺进去的 stroke.*.bin 时，
+   * librime 按表内 checksum 判为有效、直接复用，不会重编（seedPrebuild 只删清单里的文件）。
+   */
+  private scheduleLazySchemaDeploy(id: string, userDir: string): void {
+    if (this.lazySchemaDeploying) {
+      hilog.info(DOMAIN, TAG, 'lazy schema %{public}s: deploy already in flight, skip', id);
+      return;
+    }
+    const ctx: common.Context | undefined = this.appCtx;
+    if (ctx === undefined || !ensureSchemaListed(ctx, id)) {
+      hilog.error(DOMAIN, TAG, 'lazy schema %{public}s: register into schema_list FAILED', id);
+      this.reportSchemaSwitchFailure(id, schemaId(), userDir);
+      return;
+    }
+    this.lazySchemaDeploying = true;
+    hilog.info(DOMAIN, TAG,
+      'lazy schema %{public}s: registered into schema_list, compiling once (build artifact missing)', id);
+    this.dropDeployStamp(userDir);
+    void this.deployLazySchema(id, userDir, Date.now());
+  }
+
+  /** 现场部署一次并真的切过去；失败作废戳 + 面板「重试」，不静默 */
+  private async deployLazySchema(id: string, userDir: string, started: number): Promise<void> {
+    try {
+      const ok: boolean = await this.deployIfChanged(userDir);
+      const compiled: boolean = this.schemaArtifactPresent(userDir, id);
+      if (!ok || !compiled) {
+        hilog.warn(DOMAIN, TAG,
+          'lazy schema %{public}s deploy incomplete ok=%{public}s compiled=%{public}s ms=%{public}d',
+          id, String(ok), String(compiled), Date.now() - started);
+        // 用户可能已经改回别的方案：那就别把「重试」糊到他脸上
+        if (currentSettings().schema === id) {
+          this.reportSchemaSwitchFailure(id, schemaId(), userDir);
+        }
+        return;
+      }
+      // 部署这十几秒里用户可能又选了别的方案：只在设置仍指向它时才真正切
+      const want: string = currentSettings().schema;
+      if (want !== id) {
+        hilog.info(DOMAIN, TAG, 'lazy schema %{public}s compiled ms=%{public}d but settings now %{public}s, not switching',
+          id, Date.now() - started, want);
+        return;
+      }
+      await this.switchSchema(id, userDir);
+      const now: string = schemaId();
+      if (now !== id) {
+        // switchSchema 内部已经作废戳并推了「重试」，这里不重复报，也不假装成功
+        hilog.warn(DOMAIN, TAG, 'lazy schema %{public}s compiled but not switched (engine %{public}s) ms=%{public}d',
+          id, now, Date.now() - started);
+        return;
+      }
+      hilog.info(DOMAIN, TAG, 'lazy schema %{public}s ready ms=%{public}d engine=%{public}s',
+        id, Date.now() - started, now);
+      this.publish();
+    } catch (e) {
+      hilog.error(DOMAIN, TAG, 'lazy schema %{public}s deploy threw: %{public}s', id, (e as Error).message);
+      this.reportSchemaSwitchFailure(id, schemaId(), userDir);
+    } finally {
+      this.lazySchemaDeploying = false;
+    }
+  }
+
   private schemaLabelOf(id: string): string {
     if (id.length === 0 || id.startsWith('.')) {
       return '未知方案';
@@ -2364,22 +2445,29 @@ class RimeEngineImpl {
         exists = false;
       }
       if (exists) {
-        let switched: boolean = selectSchema(s.schema);
-        let now: string = schemaId();
-        // select_schema 只是登记请求，引擎可能要到下一次 update 才真正换方案。
-        // 这里读引擎自己的当前方案做校验，不一致就再试一次，别让界面显示成功而实际没换。
-        if (now !== s.schema) {
-          hilog.info(DOMAIN, TAG, 'schema not switched yet (%{public}s), retry', now);
-          switched = selectSchema(s.schema);
-          now = schemaId();
+        // 懒编译方案（随包带源文件、但默认没登记进 schema_list 的，如笔画 stroke）：
+        // build 里没有 <id>.schema.yaml，selectSchema 一定失败。先补登记 + 现场部署一次
+        // （部署会把它编出来），成功后再切；失败由面板给「重试」，绝不假装切成功。
+        if (!this.schemaArtifactPresent(this.userRimeDir(), s.schema)) {
+          this.scheduleLazySchemaDeploy(s.schema, this.userRimeDir());
+        } else {
+          let switched: boolean = selectSchema(s.schema);
+          let now: string = schemaId();
+          // select_schema 只是登记请求，引擎可能要到下一次 update 才真正换方案。
+          // 这里读引擎自己的当前方案做校验，不一致就再试一次，别让界面显示成功而实际没换。
+          if (now !== s.schema) {
+            hilog.info(DOMAIN, TAG, 'schema not switched yet (%{public}s), retry', now);
+            switched = selectSchema(s.schema);
+            now = schemaId();
+          }
+          hilog.info(DOMAIN, TAG, 'switch schema to %{public}s => %{public}s (engine now %{public}s)',
+            s.schema, String(switched), now);
+          // 重试完还不一致就是真失败：不能只留一行日志让界面显示「已切换」
+          if (now !== s.schema) {
+            this.reportSchemaSwitchFailure(s.schema, now, this.userRimeDir());
+          }
+          this.publish();
         }
-        hilog.info(DOMAIN, TAG, 'switch schema to %{public}s => %{public}s (engine now %{public}s)',
-          s.schema, String(switched), now);
-        // 重试完还不一致就是真失败：不能只留一行日志让界面显示「已切换」
-        if (now !== s.schema) {
-          this.reportSchemaSwitchFailure(s.schema, now, this.userRimeDir());
-        }
-        this.publish();
       } else {
         hilog.warn(DOMAIN, TAG, 'schema %{public}s not deployed, keep %{public}s',
           s.schema, this.currentSchema());

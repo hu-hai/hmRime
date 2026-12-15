@@ -1031,6 +1031,31 @@ export function registerAllBuiltins(context: common.Context): number {
 }
 
 /**
+ * 按需（懒）登记一个方案：把 id 补进 `default.custom.yaml` 的 schema_list。
+ *
+ * 用在「源文件随包带、但不默认启用」的方案上（典型是 `stroke` 笔画：设置页一直列出它，
+ * 但 `default.yaml` 的 schema_list 里没有，librime 就永远不编译它，选了也切不过去）。
+ * 第一次选中时由 RimeEngine 调这里登记，随后作废部署戳、现场部署一次。
+ *
+ * 返回 true 表示登记后清单里确实有它（本来就登记过也算 true）。
+ */
+export function ensureSchemaListed(context: common.Context, id: string): boolean {
+  const safe: string = safeSchemaId(id);
+  if (safe.length === 0) {
+    return false;
+  }
+  const path: string = userDefaultCustomPath(context);
+  const userText: string = readTextOrEmpty(path);
+  const seedText: string = /(^|\n)[ \t]*schema_list:/.test(userText)
+    ? userText
+    : readTextOrEmpty(`${sharedDir(context)}/${DEFAULT_CUSTOM}`);
+  if (listedSchemas(seedText).indexOf(safe) >= 0) {
+    return true;
+  }
+  return registerSchemas(context, [safe]) > 0;
+}
+
+/**
  * 重铺 rime-shared 之后，把 rime-user 里的方案重新登记进 schema_list。
  *
  * 为什么需要：schema_list 现在登记在 `rime-user/default.custom.yaml`（librime 官方补丁位置，
