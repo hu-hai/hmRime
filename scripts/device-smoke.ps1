@@ -113,9 +113,12 @@ function Invoke-Step {
 function Get-FilteredLog {
     param([string[]]$Patterns, [int]$Tail = 400)
     # hilog -x dumps the whole buffer; filter on device side already, then keep a small tail.
-    $joined = ($Patterns | ForEach-Object { $_ }) -join '|'
-    if (-not $joined) { $joined = 'Ext:' }
-    $cmd = "hilog -x | grep -a -E '$joined' | tail -n $Tail"
+    # 用 -F（固定串）而不是 -E：expect 里带括号（如 `(engine now double_pinyin)`），
+    # 交给 -E 会被当成正则分组，真实日志行反而被 grep 掉，用例假失败。
+    $alts = @($Patterns | Where-Object { $_ })
+    if ($alts.Count -eq 0) { $alts = @('Ext:') }
+    $grepArgs = ($alts | ForEach-Object { "-e '" + ($_ -replace "'", "'\''") + "'" }) -join ' '
+    $cmd = "hilog -x | grep -a -F $grepArgs | tail -n $Tail"
     $out = Invoke-Hdc $cmd
     return @($out | Where-Object { $_ -ne '' })
 }
@@ -143,7 +146,13 @@ if (-not $SkipInstall) {
     & $hdc -t $Serial file send $Hap /data/local/tmp/smoke.hap 2>&1 | Select-Object -Last 1 | Out-Null
     # 绝不 uninstall：它会连 App 数据目录一起删（设置、用户词、导入方案全丢，2026-12-14 踩过）。
     # bm install -p 是覆盖安装，签名一致即可原地替换。
-    $inst = (Invoke-Hdc 'bm install -p /data/local/tmp/smoke.hap') -join ' '
+    # 偶发空输出（设备忙/上一轮安装未收尾）→ 重试 3 次，别把它当用例失败。
+    $inst = ''
+    for ($i = 0; $i -lt 3; $i++) {
+        $inst = (Invoke-Hdc 'bm install -p /data/local/tmp/smoke.hap') -join ' '
+        if ($inst -match 'success') { break }
+        Start-Sleep -Seconds 2
+    }
     if ($inst -notmatch 'success') { throw "install failed: $inst" }
     Invoke-Hdc 'ime -s org.hmrime.ime' -Quiet
     Start-Sleep -Seconds 2
