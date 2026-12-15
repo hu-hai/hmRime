@@ -7,6 +7,8 @@
  * 所以所有依赖状态的控件都直接写在 build() 里，让依赖绑定生效。
  */
 import { common, bundleManager } from '@kit.AbilityKit';
+// 「复制路径」走系统粘贴板（不申请权限，也不需要拉起文件管理器）
+import { pasteboard } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   loadSettings, saveSettings, resetSettings, currentSettings, publishSettings, subscribeSettingsRequest, subscribeSnapshot, adoptSettings, requestSettings,
@@ -196,15 +198,49 @@ struct Settings {
   }
 
   /**
-   * 定制目录：<filesDir>/custom。部署前 EngineData.prepareCustomData() 会把这里的
+   * 自定义配置目录：<filesDir>/custom。部署前 EngineData.prepareCustomData() 会把这里的
    * *.custom.yaml 覆盖到 rime-user/（用户目录优先，改完重新部署即可生效）。
+   * 注意：这里给出的是设置页（普通 UIAbility）看到的路径，输入法扩展进程的 filesDir 不同，
+   * 所以只做展示，不能拿这个路径去操作扩展进程的文件。
    */
   private customDirPath(): string {
     return `${this.ctx.filesDir}/custom`;
   }
 
   /**
-   * 往定制目录写一份示例 .custom.yaml（只有注释，不写 patch，避免误改方案）。
+   * 进到这一行时顺手把目录建出来，用户拿路径去 hdc 推文件时不用先自己建目录。
+   * 失败只提示，不影响页面（例如 filesDir 只读或系统策略拒绝）。
+   */
+  private ensureCustomDir(): void {
+    const dir: string = this.customDirPath();
+    try {
+      if (!fs.accessSync(dir)) {
+        fs.mkdirSync(dir);
+        hilog.info(DOMAIN, TAG, 'created custom dir');
+      }
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'mkdir custom failed: %{public}s', (e as Error).message);
+      this.hint = '无法创建自定义配置目录：' + (e as Error).message;
+    }
+  }
+
+  /** 复制路径到系统粘贴板；成功 toast「已复制路径」，失败写进页面提示 */
+  private copyCustomDirPath(): void {
+    const dir: string = this.customDirPath();
+    try {
+      const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, dir);
+      pasteboard.getSystemPasteboard().setData(data).then(() => {
+        promptAction.showToast({ message: '已复制路径' });
+      }).catch((e: Error) => {
+        this.hint = '复制失败：' + e.message;
+      });
+    } catch (e) {
+      this.hint = '复制失败：' + (e as Error).message;
+    }
+  }
+
+  /**
+   * 写一份示例 .custom.yaml 到自定义配置目录（只有注释、不带 patch，避免误改方案）。
    * 已存在就不覆盖：用户可能已经改过，覆盖会丢内容。
    */
   private writeCustomSample(): void {
@@ -219,7 +255,7 @@ struct Settings {
         return;
       }
       const body: string = [
-        '# 定制示例：<filesDir>/custom/示例.custom.yaml',
+        '# 自定义配置示例：<filesDir>/custom/示例.custom.yaml',
         '#',
         '# 这个目录下的 *.custom.yaml 会在每次部署时覆盖到 rime-user/，',
         '# 用来给随包方案打补丁（patch: 叠加在原方案上），例如：',
@@ -1369,17 +1405,23 @@ build() {
         .cardShell()
       }
       ListItem() {
-        this.sectionTitle('定制目录')
+        this.sectionTitle('自定义配置目录')
       }
       ListItem() {
         Column() {
+          // 只显示设置页自己的 filesDir：扩展进程看到的路径与这里不同，不能拿来展示
           PcRow({ label: '路径' }) {
             Text(this.customDirPath())
               .fontSize($r('sys.float.ohos_id_text_size_caption'))
               .fontColor($r('sys.color.font_secondary'))
+              .wordBreak(WordBreak.BREAK_ALL)
               .maxLines(2)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
           }
+          this.rowSep()
+          PcLinkRow({
+            label: '复制路径',
+            onTap: () => { this.copyCustomDirPath(); }
+          })
           this.rowSep()
           PcLinkRow({
             label: '复制示例',
@@ -1387,13 +1429,16 @@ build() {
             onTap: () => { this.writeCustomSample(); }
           })
           this.rowSep()
-          Text('custom/ 下的 *.custom.yaml 会在每次部署时覆盖到 rime-user/（同名优先于随包方案），lua 脚本放 lua/ 子目录；改完点上面的「重新部署」生效。')
+          Text('放 rime 自定义配置，例如 *.custom.yaml；放 default.custom.yaml 可改默认方案与快捷键。改完点「重新部署」或下次输入时生效。')
             .fontSize($r('sys.float.ohos_id_text_size_caption'))
             .fontColor($r('sys.color.font_secondary'))
             .width('100%')
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
             .padding({ left: $r('sys.float.padding_level6'), right: $r('sys.float.padding_level6'), top: 10, bottom: 12 })
         }
         .width('100%')
+        .onAppear(() => { this.ensureCustomDir(); })
         .cardShell()
       }
       ListItem() {
