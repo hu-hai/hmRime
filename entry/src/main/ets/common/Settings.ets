@@ -25,7 +25,7 @@ import { fileIo as fs } from '@kit.CoreFileKit';
 import { commonEventManager } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { DEFAULT_CUSTOM, PatchBlock, atomicWriteText, ensureDir, fileExists, mergeBlocks,
+import { BUILTIN_SCHEMA_IDS, DEFAULT_CUSTOM, PatchBlock, atomicWriteText, ensureDir, fileExists, mergeBlocks,
   patchUserDefault, readPatchBlocks, rimeFilesRoot, stripComment, unquote, userDefaultCustomPath,
   rimeUserDir, rimeSharedDir, readTextOrEmpty } from './RimeConfigWriter';
 import { DEFAULT_SKIN_ID, pairedDarkIdOf, skinPayload } from './Skin';
@@ -171,6 +171,8 @@ let stamp: number = -1;
 let lastText: string = '';
 /** 本进程是否已经尝试过补写 schema_list（见 loadSettings 里的自愈分支） */
 let healTried: boolean = false;
+/** 本进程是否已经做过一次 schema_list 残留清理（迁移只做一次，避免反复改写用户补丁） */
+let reconcileTried: boolean = false;
 
 /** 当前生效的设置（内存缓存，读不到存储时的兜底也是它） */
 export function currentSettings(): RimeSettings {
@@ -553,6 +555,17 @@ export function loadSettings(context: common.Context, force: boolean = false): R
         }
       }
     }
+    // 一次性迁移：清掉 schema_list 里「既不是登记项、也不是用户导入、也不是当前选中」的残留
+    // （2026-12-15：新包把 double_pinyin_fuzhu 改成懒登记，老用户补丁残留会让部署永远失败）。
+    // 只在文件里确实有 schema_list 时做——上面缺失分支刚补过的是干净清单。
+    if (!reconcileTried && seenContainerKeys.indexOf('schema_list') >= 0) {
+      reconcileTried = true;
+      if (reconcileSchemaList(context, cache, text)) {
+        // 补丁被改写过：本次 cache 已是最新，下次读盘重新解析即可
+        lastText = '';
+        stamp = fileStamp(path);
+      }
+    }
   } catch (e) {
     hilog.warn(DOMAIN, TAG, 'read failed: %{public}s', String(e));
   }
@@ -630,6 +643,98 @@ export function pendingLazySchema(context: common.Context, text: string = ''): s
     // 没有产物 = 还没部署过，正是待懒编译
   }
   return id;
+}
+
+/** 用户目录里是否有该方案的源文件（= 用户自己导入/放进去的方案） */
+function userSchemaSourceAt(context: common.Context, id: string): boolean {
+  try {
+    return fs.statSync(`${rimeUserDir(context)}/${id}.schema.yaml`).size >= 32;
+  } catch (e) {
+    return false;
+  }
+}
+
+/**
+ * 从用户补丁的 `schema_list:` 段里按行序抠方案 id（`- schema: x` 与 `- {schema: x}` 两种写法）。
+ *
+ * 只看这一段而不是整份文件：补丁里还有 style/、hmrime/ 等段，整份扫会误伤。
+ */
+function schemaIdsInUserPatch(text: string): string[] {
+  const ids: string[] = [];
+  const lines: string[] = text.split('\n');
+  let start: number = -1;
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].replace(/\s+$/, '') === '  schema_list:') {
+      start = i;
+      break;
+    }
+  }
+  if (start < 0) {
+    return ids;
+  }
+  const re: RegExp = new RegExp('-\\s*(?:\\{\\s*)?schema:\\s*([A-Za-z0-9_]+)', 'g');
+  for (let j = start + 1; j < lines.length; j++) {
+    const line: string = lines[j];
+    if (line.trim().length === 0) {
+      continue;
+    }
+    // 4 空格缩进以内 = 段结束了
+    if (!line.startsWith('    ')) {
+      break;
+    }
+    const m: RegExpExecArray | null = re.exec(line);
+    if (m !== null && ids.indexOf(m[1]) < 0) {
+      ids.push(m[1]);
+    }
+  }
+  return ids;
+}
+
+/**
+ * 一次性迁移：删掉用户补丁 schema_list 里「既不是登记项、也不是用户导入、也不是当前选中」
+ * 的残留方案。只在真的删了条目时写回一次（本进程只尝试一次）。
+ *
+ * 现场（2026-12-15）：新包装上后老用户补丁里还留着 double_pinyin_fuzhu，而这版把它改成
+ * 懒登记（不在 BUILTIN_SCHEMA_IDS）。librime 不编它 → 部署判定 `未编译方案` 失败 →
+ * 每次启动重试、永远失败，用户看到的是「部署失败、候选退回原生拼音」。
+ *
+ * 保留集合：
+ *  - id ∈ BUILTIN_SCHEMA_IDS（登记项，即使暂时没产物也保留，stroke 这类反查依赖不能删）；
+ *  - userDir/<id>.schema.yaml 存在（用户导入的方案，删了就是动用户资产）；
+ *  - id === 当前选中方案（懒待编译也保留：下次打字会触发它自己的编译）。
+ */
+function reconcileSchemaList(context: common.Context, s: RimeSettings, text: string): boolean {
+  const ids: string[] = schemaIdsInUserPatch(text);
+  if (ids.length === 0) {
+    return false;
+  }
+  const keep: string[] = [];
+  const dropped: string[] = [];
+  for (const id of ids) {
+    const registered: boolean = BUILTIN_SCHEMA_IDS.indexOf(id) >= 0;
+    if (registered || id === s.schema || userSchemaSourceAt(context, id)) {
+      keep.push(id);
+    } else {
+      dropped.push(id);
+    }
+  }
+  if (dropped.length === 0) {
+    return false;
+  }
+  if (keep.length === 0) {
+    // 全都被判残留：保留现状（宁可让它按懒待编译跳过判定，也不要把 schema_list 清空）
+    hilog.warn(DOMAIN, TAG, 'schema_list: all ids look stale (%{public}s), keep as is', dropped.join(','));
+    return false;
+  }
+  const lines: string[] = ['  schema_list:'];
+  for (const id of keep) {
+    lines.push('    - {schema: ' + id + '}');
+  }
+  const ok: boolean = patchUserDefault(context, [{ key: 'schema_list', lines: lines } as PatchBlock], HEADER_LINES);
+  hilog.warn(DOMAIN, TAG,
+    'schema_list: drop stale %{public}s (not registered, source in rawfile only) keep=%{public}s ok=%{public}s',
+    dropped.join(','), keep.join(','), String(ok));
+  return ok;
 }
 
 /** 保存到共享文件并广播事件（设置窗口用）；返回是否落盘成功 */

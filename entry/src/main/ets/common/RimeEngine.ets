@@ -13,7 +13,7 @@ import {
   prepareRimeData, prepareUserData, prepareCustomData, packagedDataVersion, seedPrebuild,
   beginDeployGuard, commitDeployGuard, rollbackDeployGuard, healInterruptedDeploy, fileSha256
 } from './EngineData';
-import { syncFuzzyPatches, BUILTIN_SCHEMAS, SchemaEntry, ensureSchemaListed } from './SchemeImport';
+import { syncFuzzyPatches, BUILTIN_SCHEMAS, BUILTIN_SCHEMA_IDS, SchemaEntry, ensureSchemaListed } from './SchemeImport';
 import { currentSettings, loadSettings, pendingLazySchema, persistWantedSchema, saveSettings, RimeSettings } from './Settings';
 import { PatchBlock, patchKeysAt, rimeFilesRoot, MAX_PAGE_SIZE } from './RimeConfigWriter';
 import {
@@ -1010,6 +1010,10 @@ class RimeEngineImpl {
       this.listedSchemas().join(','), this.fileSize(this.userDefaultCustom()),
       this.fileSize(`${userDir}/build/default.yaml`), String(this.compiledSchemasPresent(userDir)),
       this.readStampState(userDir));
+    // 逐项来源 + 懒待编译清单：下一轮查「[参数] 与 librime 实际读到的是不是同一份」时，
+    // 这一行（单行 ≤200 字符）加上 deploy artifacts 就是判据，不用再翻大段日志。
+    hilog.info(DOMAIN, TAG, 'deploy schema list: %{public}s lazyPending=[%{public}s] userSchemaFiles=%{public}d',
+      this.schemaListSourceSummary(), this.lazyPendingIds(userDir).join(','), this.countUserSchemaFiles(userDir));
     // 保护带：先备份上次可用的 build 并打 marker。失败或被打断都能回到可用状态，
     // 不再出现「部署失败 → 停在半成品 build → 打字没候选 → 只能重启碰运气」。
     beginDeployGuard(userDir);
@@ -1045,6 +1049,7 @@ class RimeEngineImpl {
       hilog.info(DOMAIN, TAG, 'deploy post state: buildDefault=%{public}d compiled=%{public}s prebuiltReady=%{public}s',
         this.fileSize(`${userDir}/build/default.yaml`), String(this.compiledSchemasPresent(userDir)),
         String(this.buildReady(userDir)));
+      this.logArtifactSummary(userDir);
     }
     if (!started) {
       // 失败原因从 librime 自己的日志里取最后一条 ERROR —— 比"部署失败"四个字有用得多
@@ -1201,18 +1206,29 @@ class RimeEngineImpl {
     // 只查「源方案确实存在」的那些 id：清单里可能留着没有源文件的方案
     // （librime 自己会打 missing input schema 跳过它），那种缺口不该让部署判失败。
     const missingBuilt: string[] = [];
+    const pending: string[] = [];
     for (const id of this.listedSchemas()) {
       const hasSource: boolean = this.fileSize(`${this.sharedDir}/${id}.schema.yaml`) >= 32 ||
         this.fileSize(`${userDir}/${id}.schema.yaml`) >= 32;
       if (!hasSource) {
         continue;
       }
-      if (this.fileSize(`${userDir}/build/${id}.schema.yaml`) < 32) {
+      if (this.fileSize(`${userDir}/build/${id}.schema.yaml`) >= 32) {
+        continue;
+      }
+      // 懒待编译（随包、但默认不登记的方案，如 double_pinyin_fuzhu）：按设计这次部署
+      // **不会**产出它，用户首次选中时才有自己的编译流程。判它缺失会让部署永远失败。
+      if (this.isLazyPending(id, userDir)) {
+        pending.push(id);
+      } else {
         missingBuilt.push(id);
       }
     }
+    if (pending.length > 0) {
+      hilog.info(DOMAIN, TAG, '未编译方案(待懒编译) %{public}s [log only, not a failure]', pending.join(','));
+    }
     if (missingBuilt.length > 0) {
-      gaps.push('未编译方案 ' + missingBuilt.join(','));
+      gaps.push('未编译方案(缺失) ' + missingBuilt.join(','));
     }
     return gaps;
   }
@@ -1355,13 +1371,94 @@ class RimeEngineImpl {
         hilog.info(DOMAIN, TAG, 'deploy guard skips wanted schema %{public}s (no source file)', want);
       }
     }
-    return ids;
+    // 懒待编译方案不进守卫：它本来就「不该有产物」，算进来会让每次启动都判产物缺失。
+    const out: string[] = [];
+    for (const id of ids) {
+      if (this.isLazyPending(id, userDir)) {
+        hilog.info(DOMAIN, TAG, 'deploy guard skips lazy-pending %{public}s', id);
+      } else {
+        out.push(id);
+      }
+    }
+    return out;
   }
 
   /** 方案源文件是否在（内置 shared 或用户目录导入），与部署守卫同一口径（≥32B） */
   private schemaSourcePresent(id: string, userDir: string): boolean {
     return this.fileSize(`${this.sharedDir}/${id}.schema.yaml`) >= 32 ||
       this.fileSize(`${userDir}/${id}.schema.yaml`) >= 32;
+  }
+
+  /**
+   * 「懒待编译」方案：随包源在、用户目录没有导入源、也没有部署产物，且不在登记集合里。
+   *
+   * 这类方案（double_pinyin_fuzhu 是唯一一个）默认不进 schema_list，用户第一次选中时才
+   * 由 scheduleLazySchemaDeploy 现场编译。因此它**不能算部署缺失**：否则老用户补丁里
+   * 残留一项，每次启动都判「未编译方案」→ 无限重部署（2026-12-15 真机现场）。
+   *
+   * 反过来，只要它有产物、或是用户导入的、或是登记项，缺产物就仍是真异常。
+   */
+  private isLazyPending(id: string, userDir: string): boolean {
+    if (this.fileSize(`${userDir}/build/${id}.schema.yaml`) >= 32) {
+      return false;
+    }
+    if (this.fileSize(`${userDir}/${id}.schema.yaml`) >= 32) {
+      return false;
+    }
+    if (BUILTIN_SCHEMA_IDS.indexOf(id) >= 0) {
+      return false;
+    }
+    return this.fileSize(`${this.sharedDir}/${id}.schema.yaml`) >= 32;
+  }
+
+  /**
+   * 生效 schema_list 的逐项来源摘要（user / shared / builtin），单行、限长。
+   * 下一轮排查「[参数] 与 librime 读到的是不是同一份」时，这一行就是判据。
+   */
+  private schemaListSourceSummary(): string {
+    const parts: string[] = [];
+    for (const id of this.listedSchemas()) {
+      let src: string = 'builtin';
+      if (this.fileSize(`${this.userRimeDir()}/${id}.schema.yaml`) >= 32) {
+        src = 'user';
+      } else if (this.fileSize(`${this.sharedDir}/${id}.schema.yaml`) >= 32) {
+        src = 'shared';
+      }
+      parts.push(`${id}(${src})`);
+    }
+    const text: string = parts.join(' ');
+    return text.length > 200 ? text.substring(0, 200) : text;
+  }
+
+  /** 部署后：每个 listed 方案的产物尺寸摘要（缺哪个一眼看到） */
+  private logArtifactSummary(userDir: string): void {
+    const parts: string[] = [];
+    for (const id of this.listedSchemas()) {
+      const schemaYaml: number = this.fileSize(`${userDir}/build/${id}.schema.yaml`);
+      const prism: number = this.fileSize(`${userDir}/build/${id}.prism.bin`);
+      parts.push(`${id}:schema=${schemaYaml},prism=${prism}`);
+    }
+    hilog.info(DOMAIN, TAG, 'deploy artifacts: %{public}s', parts.join(' '));
+  }
+
+  /** 生效 schema_list 里属于懒待编译的 id（部署取证用） */
+  private lazyPendingIds(userDir: string): string[] {
+    const out: string[] = [];
+    for (const id of this.listedSchemas()) {
+      if (this.isLazyPending(id, userDir)) {
+        out.push(id);
+      }
+    }
+    return out;
+  }
+
+  /** 用户目录里 `.schema.yaml` 的数量（= 用户导入过的方案数，部署取证用） */
+  private countUserSchemaFiles(userDir: string): number {
+    try {
+      return fs.listFileSync(userDir).filter((n: string) => n.endsWith('.schema.yaml')).length;
+    } catch (e) {
+      return 0;
+    }
   }
 
   private buildReady(userDir: string): boolean {
@@ -1381,6 +1478,11 @@ class RimeEngineImpl {
     // 只查三件套会漏掉「方案在、词库表没建」这种半成品，正是后来"没有候选"的来源。
     const dicts: string[] = [];
     for (const id of schemas) {
+      // 懒待编译方案按设计没有产物，不能让它判 buildReady=false（否则永远重部署）
+      if (this.isLazyPending(id, userDir)) {
+        hilog.info(DOMAIN, TAG, 'buildReady skip lazy-pending %{public}s', id);
+        continue;
+      }
       if (sizes(`${id}.prism.bin`) < 1024) {
         hilog.info(DOMAIN, TAG, 'buildReady=false missing %{public}s.prism.bin', id);
         return false;

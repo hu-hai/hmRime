@@ -4,8 +4,8 @@ import { zlib } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { util } from '@kit.ArkTS';
 import { loadSettings, saveSettings, RimeSettings } from './Settings';
-import { DEFAULT_CUSTOM, PatchBlock, atomicWriteText, ensureDir, patchKeysAt, readPatchBlocks,
-  readTextOrEmpty, rimeFilesRoot, rimeSharedDir, rimeUserDir, stripComment, unquote,
+import { BUILTIN_SCHEMA_IDS as REGISTERED_SCHEMA_IDS, DEFAULT_CUSTOM, PatchBlock, atomicWriteText, ensureDir,
+  patchKeysAt, readPatchBlocks, readTextOrEmpty, rimeFilesRoot, rimeSharedDir, rimeUserDir, stripComment, unquote,
   userDefaultCustomPath } from './RimeConfigWriter';
 
 const DOMAIN = 0x0A21;
@@ -33,10 +33,10 @@ export const BUILTIN_SCHEMAS: SchemaEntry[] = [
   { id: 'double_pinyin_fuzhu', label: '自然码双拼·辅码' }
 ];
 
-// 默认登记进 schema_list 的内置方案。double_pinyin_fuzhu **故意不在列**：它的 98MB 表
-// 要现场编译约 15s，首装不该替所有人付这笔钱；用户第一次选中时由 RimeEngine
-// scheduleLazySchemaDeploy → ensureSchemaListed(:1117) 懒登记，源文件仍随包。
-export const BUILTIN_SCHEMA_IDS: string[] = ['luna_pinyin', 'double_pinyin'];
+// 默认登记进 schema_list 的内置方案（单点定义在 RimeConfigWriter，避免与 Settings 循环依赖）。
+// double_pinyin_fuzhu **故意不在列**：它的 98MB 表要现场编译约 15s，首装不该替所有人付这笔钱；
+// 用户第一次选中时由 RimeEngine scheduleLazySchemaDeploy → ensureSchemaListed(:1117) 懒登记，源文件仍随包。
+export const BUILTIN_SCHEMA_IDS: string[] = REGISTERED_SCHEMA_IDS;
 
 /** 一次导入的结果，直接展示给用户 */
 export interface ImportReport {
@@ -273,9 +273,23 @@ export function scanSchemas(context: common.Context): SchemaEntry[] {
     if (seen.indexOf(id) >= 0) {
       return;
     }
-    // 随包目录里未启用的方案不列（见函数注释第 3 条）
-    if (dir !== user && deployed.indexOf(id) < 0) {
-      return;
+    // 随包目录（rime-shared）里的方案：只有「已登记 + 已有产物」才算可用，才进切换列表；
+    // 未登记、或登记了但还没编译的（懒待编译）不列 —— 那是设置页「随包方案」的入口，
+    // 由 bundledSchemas 带 pendingCompile 交给 UI（2026-12-15：只看登记不看产物，
+    // 会让「登记了但没编出来」的方案既不可切换也不可重选）。
+    if (dir !== user) {
+      if (deployed.indexOf(id) < 0) {
+        return;
+      }
+      let built: boolean = false;
+      try {
+        built = fs.statSync(`${user}/build/${id}.schema.yaml`).size >= 32;
+      } catch (e) {
+        built = false;
+      }
+      if (!built) {
+        return;
+      }
     }
     let label: string = id;
     try {
@@ -296,23 +310,35 @@ export function scanSchemas(context: common.Context): SchemaEntry[] {
 }
 
 /**
- * 设置页「随包方案」条目：id + 显示名（来自 yaml 的 schema/name）。
- * 不能用 SchemaEntry.label —— 设置页/引擎侧的字段名不同，这里保持精简独立。
+ * 设置页「随包方案」条目：id + 显示名（来自 yaml 的 schema/name）+ 当前可用状态。
+ * 不能直接用 SchemaEntry.label —— 设置页/引擎侧的字段名不同，这里保持精简独立。
  */
 export interface BundledSchema {
   id: string;
   name: string;
+  /** 是否已登记在 schema_list 里（librime 下次部署会编译它） */
+  listed: boolean;
+  /** build 目录里是否已有 `<id>.schema.yaml` 产物（≥32B，即已经能切过去用） */
+  built: boolean;
+  /** 待懒编译 = !built。用户首次选择时才会现场编译（十几秒），设置页需提示耗时 */
+  pendingCompile: boolean;
 }
 
 /**
- * 列出 rawfile/rime 里随包自带、但 user/rime-shared 目录里还没有的 *.schema.yaml。
+ * 列出 rawfile/rime 里随包自带、但用户目录里还没有同名文件的 *.schema.yaml。
  *
  * 为什么需要它：设置页跑在普通 App 进程，只能看到自己的沙箱；而方案文件是引擎
- * （扩展进程）部署进 rime-shared 的。像「笔画」这种随包但默认不进 schema_list 的方案，
- * 设置页扫目录永远扫不到，导致「懒编译」入口不可达。这里直接反查包内 rawfile。
+ * （扩展进程）部署进 rime-shared 的。像「笔画」「自然码双拼·辅码」这种随包但默认
+ * 不进 schema_list 的方案，设置页扫目录永远扫不到，导致「懒编译」入口不可达。
+ * 这里直接反查包内 rawfile。
  *
- * 过滤规则与 `scanSchemas` 一致：user/shared 目录已有同名 yaml、或已在 schema_list
- * （`deployedSchemaIds`）里的不列；三个内置方案另由 `scanSchemas` 兜底，这里也不重复列。
+ * 过滤规则（2026-12-15 修正）：
+ *  - 三个内置方案的登记项不列（由 scanSchemas 兜底）；
+ *  - **用户目录**已有同名 yaml 的不列（那是用户自己导入的方案，见 scanSchemas）；
+ *  - `rime-shared` 里有同名 yaml **不再跳过** —— 那是引擎从 rawfile 铺出去的副本，
+ *    跳过会让「随包可选方案」永远为空（真机：随包列表只剩「笔画」，辅码消失）。
+ *  - 已登记（listed）但还没有产物（built=false）的**必须列**，交给 UI 显示「首次选择需编译」，
+ *    否则一旦 patch 里残留登记项，用户与引擎都没有入口重新选它。
  *
  * 失败（rawfile 读不到等）只打 warn 并返回空数组，绝不抛给调用方。
  */
@@ -326,15 +352,16 @@ export async function bundledSchemas(context: common.Context): Promise<BundledSc
     return out;
   }
 
-  const onDisk: string[] = [];
-  for (const dir of [userDir(context), sharedDir(context)]) {
-    try {
-      for (const n of fs.listFileSync(dir)) {
-        onDisk.push(n);
-      }
-    } catch (e) {
-      // 目录可能还没建（引擎没启动过），跳过
+  // 只看用户目录：这里的同名 yaml 才是「用户自己导入/放进去的方案」，
+  // rime-shared 里的同名文件是随包副本，不算用户导入（见函数注释）。
+  const user: string = userDir(context);
+  const userOnDisk: string[] = [];
+  try {
+    for (const n of fs.listFileSync(user)) {
+      userOnDisk.push(n);
     }
+  } catch (e) {
+    // 用户目录可能还没建（没导入过东西），跳过
   }
   const deployed: string[] = deployedSchemaIds(context);
 
@@ -349,10 +376,7 @@ export async function bundledSchemas(context: common.Context): Promise<BundledSc
     if (BUILTIN_SCHEMA_IDS.indexOf(id) >= 0) {
       continue;
     }
-    if (onDisk.indexOf(n) >= 0) {
-      continue;
-    }
-    if (deployed.indexOf(id) >= 0) {
+    if (userOnDisk.indexOf(n) >= 0) {
       continue;
     }
     let name: string = id;
@@ -362,11 +386,23 @@ export async function bundledSchemas(context: common.Context): Promise<BundledSc
     } catch (e) {
       hilog.warn(DOMAIN, TAG, 'bundledSchemas: read rime/%{public}s failed', n);
     }
-    out.push({ id: id, name: name } as BundledSchema);
+    let built: boolean = false;
+    try {
+      built = fs.statSync(`${user}/build/${id}.schema.yaml`).size >= 32;
+    } catch (e) {
+      built = false;
+    }
+    out.push({
+      id: id,
+      name: name,
+      listed: deployed.indexOf(id) >= 0,
+      built: built,
+      pendingCompile: !built
+    } as BundledSchema);
   }
   out.sort((a: BundledSchema, b: BundledSchema) => a.id.localeCompare(b.id));
   hilog.info(DOMAIN, TAG, 'bundledSchemas = %{public}s',
-    out.map((s: BundledSchema) => `${s.id}:${s.name}`).join(','));
+    out.map((s: BundledSchema) => `${s.id}:${s.name}(listed=${String(s.listed)},built=${String(s.built)})`).join(','));
   return out;
 }
 

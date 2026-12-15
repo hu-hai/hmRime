@@ -38,6 +38,19 @@ export const DEFAULT_CUSTOM = 'default.custom.yaml';
  */
 export const MAX_PAGE_SIZE = 9;
 
+/**
+ * 默认登记进 schema_list 的内置方案（随包、首装即部署）。
+ *
+ * double_pinyin_fuzhu **故意不在列**：它的 98MB 表要现场编译约 15s，首装不该替所有人
+ * 付这笔钱；用户第一次选中时由 RimeEngine.scheduleLazySchemaDeploy → ensureSchemaListed
+ * 懒登记，源文件仍随包。
+ *
+ * 单点定义在这里（叶子模块，无循环依赖）：SchemeImport / Settings / RimeEngine 共用。
+ * 「登记项」= librime 每次部署都必须编出来的方案，缺产物就是真异常；
+ * 不在列里的随包方案 = 懒待编译，缺产物属于预期，部署判定要跳过。
+ */
+export const BUILTIN_SCHEMA_IDS: string[] = ['luna_pinyin', 'double_pinyin'];
+
 /** 沙箱统一完成标记：放在共享根目录下，存在即不再迁移 */
 const UNIFIED_MARK = '.sandbox-unified';
 /** 每个进程只解析并迁移一次（getApplicationContext + 目录遍历都不便宜） */

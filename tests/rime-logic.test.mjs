@@ -4,7 +4,10 @@
 //   buildComplete 错 → 半成品部署被当成完成 → 只有拼音没有候选
 //   panelWidth   错 → 面板右侧被裁
 
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -321,25 +324,38 @@ function repoText(rel) {
   return readFileSync(new URL('../' + rel, import.meta.url), 'utf8');
 }
 
-test('SchemeImport：fuzhu 展示保留（BUILTIN_SCHEMAS）、登记移除（BUILTIN_SCHEMA_IDS）', () => {
+test('SchemeImport：fuzhu 展示保留（BUILTIN_SCHEMAS）、登记清单单点定义且不含 fuzhu', () => {
   const src = repoText(ETS_COMMON + 'SchemeImport.ets');
   const listBlock = src.match(/export const BUILTIN_SCHEMAS[^=]*=\s*\[[\s\S]*?\n\];/);
-  const idsBlock = src.match(/export const BUILTIN_SCHEMA_IDS[^=]*=\s*\[[\s\S]*?\];/);
   assert.ok(listBlock, '没解析到 BUILTIN_SCHEMAS 块（设置页/状态栏的展示清单）');
-  assert.ok(idsBlock, '没解析到 BUILTIN_SCHEMA_IDS 块（默认登记进 schema_list 的清单）');
   assert.ok(
     listBlock[0].includes("'double_pinyin_fuzhu'"),
     'BUILTIN_SCHEMAS 必须保留 fuzhu：展示清单里丢了，设置页就选不到它',
   );
   assert.ok(listBlock[0].includes("'luna_pinyin'") && listBlock[0].includes("'double_pinyin'"));
+  // 2026-12-15 重构：登记清单单点定义在叶子模块 RimeConfigWriter（SchemeImport/Settings/RimeEngine 共用）。
+  // 锁三件事：①定义处只有一份字面量且不含 fuzhu；②SchemeImport 是转引不是又抄一份；③别处不得再自定义。
+  const rcw = repoText(ETS_COMMON + 'RimeConfigWriter.ets');
+  const idsBlock = rcw.match(/export const BUILTIN_SCHEMA_IDS[^=]*=\s*\[[\s\S]*?\];/);
+  assert.ok(idsBlock, 'RimeConfigWriter.ets 里没有 BUILTIN_SCHEMA_IDS 字面量（单点定义丢了或被改成引用别处）');
   assert.equal(
     idsBlock[0].includes("'double_pinyin_fuzhu'"),
     false,
     'BUILTIN_SCHEMA_IDS 不能含 fuzhu：首装不该替所有人编 98MB 表',
   );
   assert.ok(idsBlock[0].includes("'luna_pinyin'") && idsBlock[0].includes("'double_pinyin'"));
+  assert.ok(
+    /export const BUILTIN_SCHEMA_IDS: string\[\] = REGISTERED_SCHEMA_IDS;/.test(src),
+    'SchemeImport 应转引 RimeConfigWriter 的 BUILTIN_SCHEMA_IDS（别名 REGISTERED_SCHEMA_IDS），不要再抄字面量',
+  );
+  for (const f of ['Settings.ets', 'RimeEngine.ets']) {
+    assert.equal(
+      /export const BUILTIN_SCHEMA_IDS/.test(repoText(ETS_COMMON + f)),
+      false,
+      `${f} 不应再自行定义 BUILTIN_SCHEMA_IDS（单点定义在 RimeConfigWriter，重复定义会让懒登记口径分叉）`,
+    );
+  }
 });
-
 // 解析 rime yaml 里的 schema_list（支持 `- schema: x` 与 `- {schema: x}`，跳过注释行）
 export function parseSchemaListYaml(text) {
   const lines = text.split('\n');
@@ -406,11 +422,11 @@ test('随包 default.yaml / default.custom.yaml 的 schema_list 不含 fuzhu', (
   }
 });
 
-test('EngineData DATA_VERSION=41、与 MANIFEST dataVersion 同源，prebuild 仍 7 项', () => {
+test('EngineData DATA_VERSION=42、与 MANIFEST dataVersion 同源，prebuild 仍 7 项', () => {
   const eng = repoText(ETS_COMMON + 'EngineData.ets');
-  assert.ok(/const DATA_VERSION = '41';/.test(eng), "EngineData.ets 的 DATA_VERSION 应为 '41'");
+  assert.ok(/const DATA_VERSION = '42';/.test(eng), "EngineData.ets 的 DATA_VERSION 应为 '42'");
   const man = JSON.parse(repoText(RIME + 'MANIFEST.json'));
-  assert.equal(man.dataVersion, 'd875ccb1eb5b8', 'MANIFEST.dataVersion 变了就要同步确认 EngineData 的兜底');
+  assert.equal(man.dataVersion, 'd3b78b6c5d0cd', 'MANIFEST.dataVersion 变了就要同步确认 EngineData 的兜底');
   // gen-manifest --bump 的派生关系：dataVersion = 'd' + dataHash 前 12 位。
   // 关系断掉说明清单不是由 tools/update-rime-data.ps1 生成的（手改过），预编译校验会失准。
   assert.equal(
@@ -437,4 +453,220 @@ test('EngineData 备份跳过索引产物：skipArtifacts + 三后缀 + 调用�
   // 反向：guard backup 处必须真的跳过，写 false 就等于又拷 100MB
   assert.equal(eng.includes('copyTree(build, buildBackupDir(userDir), false'), false,
     'guard backup 的 copyTree 第三参必须是 true（跳过索引产物）');
+});
+// ===================== 默认皮肤：鸿蒙墨韵成对方案（T3 882ff9d） =====================
+// 这一组和上面几组不同：不镜像逻辑，而是**直接跑真实 ArkTS 源码**。
+// Node 26 能剥类型直接跑 .mts，所以把 Skin.ets / Settings.ets 拷进临时目录、把 import 指向桩模块，
+// 再调 loadBundledSkins / allSkins / skinById / pairedDarkIdOf / flattenYaml / DEFAULT_SETTINGS。
+// 唯一替身是文件系统（本组不读用户目录，fs 类调用一律抛错，漏桩会立刻炸），
+// 以及从 RimeConfigWriter.ets **原样抽出**的 stripComment / unquote —— 保证 YAML 解析也是真实现。
+// 也就是说：Skin.ets 里措辞/分支被改，这里的结论会跟着变，不是「源码里出现过某个字面量」的软断言。
+const SKIN_HARNESS_KIT = `export const fileIo = new Proxy({}, { get: () => () => { throw new Error("fileIo stub"); } });
+export const commonEventManager = new Proxy({}, { get: () => () => { throw new Error("commonEventManager stub"); } });
+export const common = {};
+export const hilog = { info() {}, warn() {}, error() {}, debug() {} };
+export const util = { TextDecoder: { create: () => ({ decodeToString: (u8: Uint8Array): string => new TextDecoder().decode(u8) }) } };
+export class BusinessError extends Error {}
+`;
+const SKIN_HARNESS_RCW_STUBS = `export const DEFAULT_CUSTOM = "default.custom.yaml";
+export class PatchBlock {}
+export const atomicWriteText = (..._a: unknown[]): void => { throw new Error("stub"); };
+export const ensureDir = (..._a: unknown[]): void => { throw new Error("stub"); };
+export const fileExists = (..._a: unknown[]): boolean => false;
+export const mergeBlocks = (a: PatchBlock[]): PatchBlock[] => a;
+export const readPatchBlocks = (): PatchBlock[] => [];
+export const patchUserDefault = (..._a: unknown[]): void => { throw new Error("stub"); };
+export const rimeFilesRoot = (): string => { throw new Error("stub"); };
+export const rimeUserDir = (): string => { throw new Error("stub"); };
+export const rimeSharedDir = (): string => { throw new Error("stub"); };
+export const userDefaultCustomPath = (): string => { throw new Error("stub"); };
+export const readTextOrEmpty = (..._a: unknown[]): string => "";
+`;
+
+function extractFunctionSource(src, header) {
+  const at = src.indexOf(header);
+  assert.ok(at >= 0, `RimeConfigWriter.ets 里找不到「${header}」`);
+  let depth = 0;
+  for (let i = src.indexOf('{', at); i < src.length; i += 1) {
+    if (src[i] === '{') depth += 1;
+    else if (src[i] === '}') {
+      depth -= 1;
+      if (depth === 0) return src.slice(at, i + 1);
+    }
+  }
+  assert.fail(`花括号不配对：「${header}」`);
+}
+
+const ARKTS_HARNESS_DIR = (() => {
+  const dir = join(tmpdir(), `hmrime-arkts-${process.pid}`);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'kit.mts'), SKIN_HARNESS_KIT);
+  const rcw = repoText(ETS_COMMON + 'RimeConfigWriter.ets');
+  // BUILTIN_SCHEMA_IDS 用**真实源码里的字面量**（2026-12-15 起单点定义在这里）：
+  // Settings.ets 会 import 它，桩缺了会在模块链接期直接炸，桩写死又会让口径漂移。
+  const idsLiteral = rcw.match(/export const BUILTIN_SCHEMA_IDS[^=]*=\s*\[[\s\S]*?\];/);
+  assert.ok(idsLiteral, 'RimeConfigWriter.ets 缺 BUILTIN_SCHEMA_IDS 字面量（harness 需要它真实导出）');
+  writeFileSync(join(dir, 'RimeConfigWriter.mts'), [
+    extractFunctionSource(rcw, 'export function stripComment'),
+    extractFunctionSource(rcw, 'export function unquote'),
+    idsLiteral[0],
+    SKIN_HARNESS_RCW_STUBS,
+  ].join('\n'));
+  const rewrites = [
+    [/from '@kit\.CoreFileKit'/g, "from './kit.mts'"],
+    [/from '@kit\.BasicServicesKit'/g, "from './kit.mts'"],
+    [/from '@kit\.AbilityKit'/g, "from './kit.mts'"],
+    [/from '@kit\.PerformanceAnalysisKit'/g, "from './kit.mts'"],
+    [/from '@kit\.ArkTS'/g, "from './kit.mts'"],
+    [/from '\.\/RimeConfigWriter'/g, "from './RimeConfigWriter.mts'"],
+    [/from '\.\/Skin'/g, "from './Skin.mts'"],
+  ];
+  for (const [srcRel, outName] of [['Skin.ets', 'Skin.mts'], ['Settings.ets', 'Settings.mts']]) {
+    let src = repoText(ETS_COMMON + srcRel);
+    for (const [re, to] of rewrites) src = src.replace(re, to);
+    writeFileSync(join(dir, outName), src);
+  }
+  return dir;
+})();
+const skinSource = await import(pathToFileURL(join(ARKTS_HARNESS_DIR, 'Skin.mts')).href);
+skinSource.loadBundledSkins({
+  resourceManager: {
+    getRawFileContentSync: () => new TextEncoder().encode(repoText('entry/src/main/resources/rawfile/skin/weasel.json')),
+  },
+});
+const settingsSource = await import(pathToFileURL(join(ARKTS_HARNESS_DIR, 'Settings.mts')).href);
+const SKIN_YAML = RIME + 'default.yaml';
+const SKIN_CUSTOM_YAML = RIME + 'default.custom.yaml';
+const WEASEL_JSON = 'entry/src/main/resources/rawfile/skin/weasel.json';
+
+test('默认皮肤：DEFAULT_SETTINGS.skin 是 harmony_ink_light，且配对深色底真能解析出来', () => {
+  assert.equal(settingsSource.DEFAULT_SETTINGS.skin, 'harmony_ink_light');
+  assert.equal(skinSource.DEFAULT_SKIN_ID, 'harmony_ink_light');
+  const light = skinSource.skinById(skinSource.DEFAULT_SKIN_ID);
+  assert.equal(light.id, 'harmony_ink_light', '默认皮肤按 id 查不到 = 会退回 fallback，用户看到的是别的皮肤');
+  assert.equal(light.label, '鸿蒙墨韵·浅');
+  assert.equal(light.back, '#F2EEE4');
+  assert.equal(light.darkBack, '#0E1320', '深色底没解析出来 = 暗色模式下候选窗会是浅色');
+  assert.equal(light.darkText, '#F4EFE4');
+});
+
+test('默认皮肤：pairedDarkIdOf 指向 harmony_ink_dark，成对深色方案不进 allSkins()', () => {
+  assert.equal(skinSource.pairedDarkIdOf('harmony_ink_light'), 'harmony_ink_dark');
+  assert.equal(skinSource.pairedDarkIdOf('light'), '', '没有配对的皮肤（素白）必须返回空串，否则会误配到别人的深色');
+  const ids = skinSource.allSkins().map((s) => s.id);
+  assert.ok(ids.includes('harmony_ink_light'), '默认皮肤必须在皮肤列表里');
+  assert.equal(ids.includes('harmony_ink_dark'), false, '成对的深色方案只能当别名，进列表用户就会选到只剩深色的皮肤');
+  assert.equal(skinSource.skinById('harmony_ink_dark').id, 'harmony_ink_light', '深色 id 必须被 alias 解析回浅色方案');
+  assert.equal(skinSource.allSkins()[0].id, 'light', '列表第一项仍是内置素白：鸿蒙墨韵排在内置四色之后，别指望它在第一行');
+});
+
+test('默认皮肤：default.yaml / default.custom.yaml 的 color_scheme 两行与默认设置一致', () => {
+  const skinId = settingsSource.DEFAULT_SETTINGS.skin;
+  const yaml = skinSource.flattenYaml(repoText(SKIN_YAML));
+  assert.equal(yaml.get('style/color_scheme'), skinId, 'default.yaml 浅色方案与 DEFAULT_SETTINGS.skin 不一致');
+  assert.equal(
+    yaml.get('style/color_scheme_dark'),
+    skinSource.pairedDarkIdOf(skinId),
+    'default.yaml 深色方案与 pairedDarkIdOf 不一致 -> 暗色模式下加载不到配对皮肤',
+  );
+  const custom = repoText(SKIN_CUSTOM_YAML);
+  assert.ok(custom.includes(`style/color_scheme: ${skinId}`), 'default.custom.yaml 缺浅色方案行');
+  assert.ok(custom.includes('style/color_scheme_dark: harmony_ink_dark'), 'default.custom.yaml 缺深色方案行');
+});
+
+test('默认皮肤：weasel.json 两个方案都在，浅色 dark:false / 深色 dark:true', () => {
+  const weasel = JSON.parse(repoText(WEASEL_JSON));
+  assert.equal(weasel.patch['style/color_scheme'], 'harmony_ink_light');
+  assert.equal(weasel.patch['style/color_scheme_dark'], 'harmony_ink_dark');
+  const schemes = weasel.patch.preset_color_schemes;
+  assert.ok(schemes.harmony_ink_light && schemes.harmony_ink_dark, '两个鸿蒙墨韵方案缺一不可');
+  assert.equal(schemes.harmony_ink_light.dark, false, '浅色方案不能标成 dark:true');
+  assert.equal(schemes.harmony_ink_dark.dark, true, '深色方案必须 dark:true，否则系统切暗色时不会自动换');
+  assert.equal(schemes.harmony_ink_light.name, '鸿蒙墨韵·浅 / Harmony Ink Light');
+  assert.equal(schemes.harmony_ink_dark.name, '鸿蒙墨韵·深 / Harmony Ink Dark');
+});
+
+// ---- 对应 Settings.reconcileSchemaList()：schema_list 残留清理的保留集合 ----
+export function schemaListKeep(ids, current, registered, hasUserSource) {
+  const keep = [];
+  const dropped = [];
+  for (const id of ids) {
+    if (registered.includes(id) || id === current || hasUserSource(id)) {
+      keep.push(id);
+    } else {
+      dropped.push(id);
+    }
+  }
+  return { keep, dropped };
+}
+
+// ---- 对应 RimeEngine.isLazyPending()：懒待编译判定 ----
+export function isLazyPending(id, opt) {
+  if ((opt.artifactSize ?? 0) >= 32) return false;
+  if ((opt.userSourceSize ?? 0) >= 32) return false;
+  if (opt.registered.includes(id)) return false;
+  return (opt.sharedSourceSize ?? 0) >= 32;
+}
+
+const REGISTERED = ['luna_pinyin', 'double_pinyin'];
+
+test('reconcileSchemaList：残留的 fuzhu 被丢，登记项保留（2026-12-15 部署死循环回归）', () => {
+  const r = schemaListKeep(
+    ['luna_pinyin', 'double_pinyin', 'double_pinyin_fuzhu'],
+    'luna_pinyin',
+    REGISTERED,
+    () => false,
+  );
+  assert.deepEqual(r.keep, ['luna_pinyin', 'double_pinyin']);
+  assert.deepEqual(r.dropped, ['double_pinyin_fuzhu']);
+  assert.equal(
+    schemaListKeep(['luna_pinyin'], 'luna_pinyin', REGISTERED, () => false).dropped.length,
+    0,
+    '没有残留时不能动文件（否则每次启动都改写用户补丁）',
+  );
+});
+
+test('reconcileSchemaList：当前选中项即使残留也保留（懒待编译靠它触发）', () => {
+  const r = schemaListKeep(['luna_pinyin', 'double_pinyin_fuzhu'], 'double_pinyin_fuzhu', REGISTERED, () => false);
+  assert.deepEqual(r.keep, ['luna_pinyin', 'double_pinyin_fuzhu']);
+  assert.deepEqual(r.dropped, []);
+});
+
+test('reconcileSchemaList：用户导入的同 id 方案保留（不能删用户资产）', () => {
+  const r = schemaListKeep(['luna_pinyin', 'double_pinyin_fuzhu'], 'luna_pinyin', REGISTERED, (id) => id === 'double_pinyin_fuzhu');
+  assert.deepEqual(r.dropped, []);
+});
+
+test('isLazyPending：只随包、未登记、无产物 → true；有产物 / 用户导入 / 登记项 → false', () => {
+  assert.equal(isLazyPending('double_pinyin_fuzhu', { registered: REGISTERED, sharedSourceSize: 4268 }), true);
+  assert.equal(isLazyPending('double_pinyin_fuzhu', { registered: REGISTERED, sharedSourceSize: 4268, artifactSize: 5000 }), false);
+  assert.equal(isLazyPending('double_pinyin_fuzhu', { registered: REGISTERED, sharedSourceSize: 4268, userSourceSize: 4268 }), false);
+  assert.equal(isLazyPending('stroke', { registered: REGISTERED, sharedSourceSize: 900 }), true, 'stroke 也属随包未登记');
+  assert.equal(isLazyPending('luna_pinyin', { registered: REGISTERED, sharedSourceSize: 4268 }), false, '登记项缺产物是真异常');
+});
+
+test('P0 源码口径未漂移：迁移 / 懒待编译 / 两类缺口文案 都在', () => {
+  const settings = readFileSync(new URL('../entry/src/main/ets/common/Settings.ets', import.meta.url), 'utf8');
+  for (const needle of [
+    'function reconcileSchemaList(context: common.Context, s: RimeSettings, text: string): boolean',
+    'schema_list: drop stale',
+    "if (!reconcileTried && seenContainerKeys.indexOf('schema_list') >= 0) {",
+  ]) {
+    assert.ok(settings.includes(needle), `Settings.ets 里找不到「${needle}」——迁移口径已漂移`);
+  }
+  const engine = readFileSync(new URL('../entry/src/main/ets/common/RimeEngine.ets', import.meta.url), 'utf8');
+  for (const needle of [
+    'private isLazyPending(id: string, userDir: string): boolean',
+    'buildReady skip lazy-pending',
+    'deploy guard skips lazy-pending',
+    '未编译方案(待懒编译)',
+    '未编译方案(缺失)',
+    'deploy schema list:',
+  ]) {
+    assert.ok(engine.includes(needle), `RimeEngine.ets 里找不到「${needle}」——部署判定口径已漂移`);
+  }
+  const schemes = readFileSync(new URL('../entry/src/main/ets/common/SchemeImport.ets', import.meta.url), 'utf8');
+  for (const needle of ['pendingCompile: boolean', 'listed: deployed.indexOf(id) >= 0', 'userOnDisk.indexOf(n) >= 0']) {
+    assert.ok(schemes.includes(needle), `SchemeImport.ets 里找不到「${needle}」——随包方案字段已漂移`);
+  }
 });
