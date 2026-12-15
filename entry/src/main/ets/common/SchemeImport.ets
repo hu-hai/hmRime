@@ -33,7 +33,10 @@ export const BUILTIN_SCHEMAS: SchemaEntry[] = [
   { id: 'double_pinyin_fuzhu', label: '自然码双拼·辅码' }
 ];
 
-export const BUILTIN_SCHEMA_IDS: string[] = ['luna_pinyin', 'double_pinyin', 'double_pinyin_fuzhu'];
+// 默认登记进 schema_list 的内置方案。double_pinyin_fuzhu **故意不在列**：它的 98MB 表
+// 要现场编译约 15s，首装不该替所有人付这笔钱；用户第一次选中时由 RimeEngine
+// scheduleLazySchemaDeploy → ensureSchemaListed(:1117) 懒登记，源文件仍随包。
+export const BUILTIN_SCHEMA_IDS: string[] = ['luna_pinyin', 'double_pinyin'];
 
 /** 一次导入的结果，直接展示给用户 */
 export interface ImportReport {

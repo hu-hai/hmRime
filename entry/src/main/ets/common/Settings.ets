@@ -254,8 +254,8 @@ function schemaListBlock(context: common.Context): PatchBlock | null {
   }
   return {
     key: 'schema_list',
-    lines: ['  schema_list:', '    - schema: luna_pinyin', '    - schema: double_pinyin',
-      '    - schema: double_pinyin_fuzhu']
+    // 兜底清单与随包 default.yaml 保持一致：fuzhu 走懒登记，不在默认清单里
+    lines: ['  schema_list:', '    - schema: luna_pinyin', '    - schema: double_pinyin']
   } as PatchBlock;
 }
 

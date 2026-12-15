@@ -152,7 +152,7 @@ function rimeFiles(context: common.Context): string[] {
  * 清单在，就用清单；清单不在（老包/被裁掉），用这个常量兜底，效果是多铺一次盘。
  * 改动数据后忘了跑 update-rime-data 时，清单的 dataHash 与文件对不上，verify-prebuild 会拦下。
  */
-const DATA_VERSION = '40';
+const DATA_VERSION = '41';
 
 
 /** 递归删除目录/文件（fileIo 的 rmdirSync 只删空目录，旧实现删不掉，导致旧数据一直残留） */
@@ -254,8 +254,13 @@ function hasCompiledSchemaIn(build: string): boolean {
   return false;
 }
 
+/** 备份时跳过的索引产物：可由 rawfile/prebuild 重铺或重新编译得到，没必要每次部署多拷 100MB */
+function isIndexArtifact(name: string): boolean {
+  return name.endsWith('.table.bin') || name.endsWith('.prism.bin') || name.endsWith('.reverse.bin');
+}
+
 /** 递归复制目录（备份用；rename 跨目录不保证原子，且 build 得留在原地继续部署） */
-function copyTree(src: string, dst: string): boolean {
+function copyTree(src: string, dst: string, skipArtifacts: boolean = false, skipped: number[] = []): boolean {
   ensureDir(dst);
   let names: string[] = [];
   try {
@@ -265,6 +270,11 @@ function copyTree(src: string, dst: string): boolean {
   }
   let ok: boolean = true;
   for (const name of names) {
+    if (skipArtifacts && isIndexArtifact(name)) {
+      // 回滚后这些文件缺失也不要紧：下次启动 seedPrebuild 会按 manifest 补齐
+      skipped[0]++;
+      continue;
+    }
     const from: string = `${src}/${name}`;
     const to: string = `${dst}/${name}`;
     let st: fs.Stat | null = null;
@@ -275,7 +285,7 @@ function copyTree(src: string, dst: string): boolean {
       continue;
     }
     if (st.isDirectory()) {
-      if (!copyTree(from, to)) {
+      if (!copyTree(from, to, skipArtifacts, skipped)) {
         ok = false;
       }
       continue;
@@ -348,7 +358,13 @@ export function beginDeployGuard(userDir: string): boolean {
   } else if (pathExists(build)) {
     removeTree(buildBackupDir(userDir));
     hilog.info(DOMAIN, TAG, 'guard: bak cleared');
-    const copied: boolean = copyTree(build, buildBackupDir(userDir));
+    const skipped: number[] = [0];
+    const copied: boolean = copyTree(build, buildBackupDir(userDir), true, skipped);
+    if (skipped[0] > 0) {
+      // 索引产物不备份：22.86MB（启用辅码后 120MB+）只在 build 里有意义，
+      // 回滚丢了大不了下次启动按 manifest 重铺/重编，比每次部署多拷一遍划算
+      hilog.info(DOMAIN, TAG, 'guard backup skipped artifacts count=%{public}d', skipped[0]);
+    }
     hilog.info(DOMAIN, TAG, 'guard: copied=%{public}s', String(copied));
     // 备份不完整就不要它：回滚时把半份/空的备份 rename 回 build，
     // 比"不备份"更糟（2026-12-14 真机上两次「部署失败」就是空备份回滚后

@@ -7,10 +7,11 @@ config_version: '0.50'
 # 本项目的数据资产，写在这里会让 schema_list 指向不存在的 yaml（新用户首启就报
 # missing input schema，只能靠 rime-user/default.custom.yaml 兜底，很脆弱）。
 # stroke 随包附带但不默认启用（它是笔画反查演示，用户可在设置页手动加）。
+# double_pinyin_fuzhu 同理：源表随包、但**不进默认清单**——它的 98MB 表要现场编译（约 15s），
+# 用户第一次在设置页选中时才由 RimeEngine 懒登记 + 现场部署（ensureSchemaListed）。
 schema_list:
   - schema: luna_pinyin
   - schema: double_pinyin
-  - schema: double_pinyin_fuzhu
 
 switcher:
   caption: 〔方案選單〕

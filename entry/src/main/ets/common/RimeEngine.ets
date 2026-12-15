@@ -906,8 +906,8 @@ class RimeEngineImpl {
       listText = '';
     }
     if (listText.length === 0) {
-      listText = '  schema_list:\n    - schema: luna_pinyin\n    - schema: double_pinyin\n'
-        + '    - schema: double_pinyin_fuzhu';
+      // 兜底清单与随包 default.yaml 一致：fuzhu 走懒登记，不在默认清单里
+      listText = '  schema_list:\n    - schema: luna_pinyin\n    - schema: double_pinyin';
     }
     return listText;
   }

@@ -2,4 +2,4 @@ patch:
   schema_list:
     - {schema: luna_pinyin}
     - {schema: double_pinyin}
-    - {schema: double_pinyin_fuzhu}
+    # double_pinyin_fuzhu 不默认启用：它的 98MB 表要现场编译，用户首次选中时懒登记
