@@ -22,7 +22,8 @@ import { loadPhrases, savePhrases, countPhrases } from '../common/Phrases';
 import { exportUserDict } from '../common/Backup';
 import { UserDictRequest, UserDictResult, writeRequest, readResult, saveImportText } from '../common/UserDict';
 import { scanSchemas, pickSchemeFiles, importSchemeFiles, ImportReport, SchemaEntry, removeSchema,
-  friendlyImportError, pickConfigFile, importConfigFile, fileNameFromUri, ConfigImportResult } from '../common/SchemeImport';
+  friendlyImportError, pickConfigFile, importConfigFile, fileNameFromUri, ConfigImportResult,
+  bundledSchemas, BundledSchema } from '../common/SchemeImport';
 import { util } from '@kit.ArkTS';
 import { readTextOrEmpty } from '../common/RimeConfigWriter';
 import fs from '@ohos.file.fs';
@@ -105,6 +106,12 @@ struct Settings {
   @State userDictHint: string = '';
   /** 输入方案列表（含导入的外部方案；空则回落到内置 SCHEMAS） */
   @State schemas: SchemaEntry[] = [];
+  /**
+   * 随包但还没部署的方案（rawfile 里有、部署目录里没有，scanSchemas 扫不到）。
+   * 例如「笔画」：设置页在扩展进程之外，看不到扩展进程的部署目录，只能靠 engine-data
+   * 的 bundledSchemas() 提供清单。选中它走和已部署方案完全相同的切换路径。
+   */
+  @State bundledNotDeployed: SchemaEntry[] = [];
   /** 外部方案导入结果 */
   @State importHint: string = '';
   /** Rime 配置文件导入结果（default.custom.yaml / weasel.custom.yaml 等） */
@@ -333,6 +340,8 @@ struct Settings {
    * 改方案名只改 RimeEngine.SCHEMAS + string.json 两处，别在这里另起一套。
    */
   private refreshSchemas(): void {
+    // 随包未部署的方案是异步取的（要读 rawfile），先不阻塞已部署列表的同步渲染
+    this.refreshBundledSchemas();
     const found: SchemaEntry[] = scanSchemas(this.ctx);
     if (found.length === 0) {
       this.schemas = SCHEMAS.filter((sc: SchemaInfo) => ENABLED_SCHEMAS.indexOf(sc.id) >= 0)
@@ -347,6 +356,54 @@ struct Settings {
       }
       return e;
     });
+  }
+
+  /**
+   * 合并「随包但未部署」的方案：
+   * - 已部署的照旧来自 scanSchemas（this.schemas，顺序不变）；
+   * - 未部署的按 id 去重后追加，只放进 bundledNotDeployed 给「随包方案」卡片用，
+   *   **不并进 this.schemas**——否则会混进「管理方案」的删除列表、也会让下拉多一条假的已部署项。
+   */
+  private refreshBundledSchemas(): void {
+    bundledSchemas(this.ctx).then((list: BundledSchema[]) => {
+      const deployed: string[] = [];
+      for (const sc of this.schemas) {
+        deployed.push(sc.id);
+      }
+      const rows: SchemaEntry[] = [];
+      for (const b of list) {
+        if (deployed.indexOf(b.id) < 0) {
+          rows.push({ id: b.id, label: this.bundledLabel(b) } as SchemaEntry);
+        }
+      }
+      this.bundledNotDeployed = rows;
+    }).catch((e: Error) => {
+      hilog.warn(DOMAIN, TAG, 'bundled schemas failed: %{public}s', e.message);
+    });
+  }
+
+  /**
+   * 随包方案的显示名：rawfile 里 stroke.schema.yaml 的 name 是繁体「五筆畫」，
+   * 设置页统一显示简体「笔画」。其它方案沿用 yaml 里的 name，不改 rawfile。
+   */
+  private bundledLabel(b: BundledSchema): string {
+    if (b.id === 'stroke') {
+      return '笔画';
+    }
+    return b.name;
+  }
+
+  /**
+   * 选一个随包但还没部署的方案：走和「当前方案」下拉完全相同的切换路径
+   * （apply → saveSettings → 引擎侧收到设置后自己部署），不新造部署逻辑。
+   *
+   * 不置 loading、不禁点：引擎侧对同一方案的重复切换已有 in-flight 去重，
+   * 编译期间再点一次只是再发一次同样的设置，不会排队也不会卡 UI。
+   */
+  private pickBundledSchema(row: SchemaEntry): void {
+    this.schemaId = row.id;
+    this.apply(this.next(2, 0, row.id), '方案 ' + row.label);
+    promptAction.showToast({ message: '首次使用该方案需编译，约 10 秒' });
   }
 
   /** 选择并导入外部方案（官方 .zip 包、单个 yaml、码表文件均可） */
@@ -886,6 +943,12 @@ struct Settings {
         return sc.label;
       }
     }
+    // 刚选了随包未部署的方案：它还没进已部署列表，用随包清单兜一下，别显示成裸 id
+    for (const sc of this.bundledNotDeployed) {
+      if (sc.id === this.schemaId) {
+        return sc.label + '（随包）';
+      }
+    }
     return this.schemaId;
   }
 
@@ -1193,6 +1256,27 @@ build() {
         }
         .width('100%')
         .cardShell()
+      }
+      if (this.bundledNotDeployed.length > 0) {
+        ListItem() {
+          this.sectionTitle('随包方案')
+        }
+        ListItem() {
+          Column() {
+            ForEach(this.bundledNotDeployed, (row: SchemaEntry, index: number) => {
+              if (index > 0) {
+                this.rowSep()
+              }
+              PcLinkRow({
+                label: row.label,
+                value: '随包 · 首次选择需编译',
+                onTap: () => { this.pickBundledSchema(row); }
+              })
+            }, (row: SchemaEntry) => row.id)
+          }
+          .width('100%')
+          .cardShell()
+        }
       }
       ListItem() {
         this.sectionTitle('词库')
