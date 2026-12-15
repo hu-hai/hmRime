@@ -2615,13 +2615,32 @@ class RimeEngineImpl {
     // 目标方案时这里永远为 false，引擎就再也不会被切换。要比引擎自己的当前方案。
     const engineSchema: string = schemaId();
     if (s.schema.length > 0 && s.schema !== engineSchema) {
-      let exists: boolean = false;
+      // 导入的辅助方案（zip 里的 *.schema.yaml）落在 userDir/rime-user，不在 rime-shared；
+      // 只查 shared 会让「导入后立刻选中」直接被拦（真机 2026-12-15：要重启才生效）。
+      // 放行条件放宽为三选一：shared 有源 / user 有源 / build 已有产物。
+      let source: string = '';
       try {
-        exists = fs.accessSync(this.sharedDir + '/' + s.schema + '.schema.yaml');
+        if (fs.accessSync(this.sharedDir + '/' + s.schema + '.schema.yaml')) {
+          source = 'shared';
+        }
       } catch (e) {
-        exists = false;
+        source = '';
       }
-      if (exists) {
+      if (source.length === 0) {
+        try {
+          if (fs.accessSync(this.userRimeDir() + '/' + s.schema + '.schema.yaml')) {
+            source = 'user';
+          }
+        } catch (e) {
+          source = '';
+        }
+      }
+      if (source.length === 0 && this.schemaArtifactPresent(this.userRimeDir(), s.schema)) {
+        source = 'artifact';
+      }
+      hilog.info(DOMAIN, TAG, 'applyLiveSettings: schema %{public}s source=%{public}s',
+        s.schema, source.length === 0 ? 'none' : source);
+      if (source.length > 0) {
         // 懒编译方案（随包带源文件、但默认没登记进 schema_list 的，如笔画 stroke）：
         // build 里没有 <id>.schema.yaml，selectSchema 一定失败。先补登记 + 现场部署一次
         // （部署会把它编出来），成功后再切；失败由面板给「重试」，绝不假装切成功。

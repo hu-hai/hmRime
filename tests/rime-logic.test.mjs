@@ -701,6 +701,10 @@ test('P0 源码口径未漂移：迁移 / 懒待编译 / 两类缺口文案 都�
     'deploy schema list:',
     'this.lazyDeployTarget = id;',
     'id === this.lazyDeployTarget',
+    // 门禁放宽（2026-12-15 15:10）：导入方案落在 rime-user，只查 rime-shared 会让「导入后选中即刻生效」
+    // 变成「必须重启」；三选一放行（shared / user / build 产物），日志带 source 便于真机复验。
+    "source = 'user';",
+    'applyLiveSettings: schema %{public}s source=%{public}s',
   ]) {
     assert.ok(engine.includes(needle), `RimeEngine.ets 里找不到「${needle}」——部署判定口径已漂移`);
   }

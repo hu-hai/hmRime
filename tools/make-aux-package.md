@@ -1,4 +1,4 @@
-# 辅助方案包：自然码双拼·辅码（`dist/hmRime-aux-fuzhu.zip`）
+﻿# 辅助方案包：自然码双拼·辅码（`dist/hmRime-aux-fuzhu.zip`）
 
 2026-12-15 起「自然码双拼·辅码」（`double_pinyin_fuzhu`）**不再随安装包发布**：它的
 98MB 预编译表要现场编译约 27 秒，默认包只保留明月拼音与自然码双拼，首装不为所有人付这笔钱。
@@ -55,14 +55,14 @@ SHA256 `0C43DB640D3456D94FD227C2EAD60297A15A1309E1EFEB2BC7CA81034301F663`。
    （合并式写，不动其它键；已存在则跳过），日志 `schema_list now=[luna_pinyin,double_pinyin,double_pinyin_fuzhu] added=1`。
 4. 因为本次写了部署输入（yaml），`requestRedeploy` 把 `deploySeq+1` 存进设置 →
    扩展进程收到设置事件后**立刻重部署一次**，这一次就把 33,818 条词条与约 98MB 的表编出来（约 27 秒）。
-5. 用户回到「当前方案」选中它即可用；表落在 `rime-user/build/`，想省空间可删（下次选中会重编）。
+5. 用户回到「当前方案」选中它即可用，**不需要重启**（2026-12-15 15:10 修，见下）；表落在 `rime-user/build/`，想省空间可删（下次选中会重编）。
 
-> **已知缺口（2026-12-15 待定，属 RimeEngine.applyLiveSettings）**：设置页选中方案时，
-> 引擎侧的门禁只查 `rime-shared/<id>.schema.yaml`（`RimeEngine.ets:2620`），而导入方案的源在
-> `rime-user/` → 该门禁不通过，日志 `schema <id> not deployed, keep <cur>`，不会走
-> `scheduleLazySchemaDeploy`。冷启动（`applySavedModes`）不受影响。修法：门禁改成
-> 「shared 或 user 任一有源」，或先查 `schemaArtifactPresent` 再判源。在修好之前，
-> 导入后**重启一次输入法**再选辅码最稳。
+> **已修（`c66fa53`，2026-12-15）**：设置页选中方案时，引擎侧门禁原先只查
+> `rime-shared/<id>.schema.yaml`（旧 `RimeEngine.ets:2620`），而导入方案的源在 `rime-user/`
+> → 命中 `schema <id> not deployed, keep <cur>`，得重启才生效。现在改为三选一放行：
+> shared 有源 / user 有源 / `schemaArtifactPresent(userDir, id)` 已有产物，日志
+> `applyLiveSettings: schema <id> source=user`；三者都没有才拦。用户视角：导入 → 列表里
+> 就有它 → 选中当即切换（首次要等约 30 秒编译完，日志 `lazy schema <id> ready`）。
 
 ## 4. 为什么不再走「随包 + 懒登记」
 
