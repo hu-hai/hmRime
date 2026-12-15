@@ -959,6 +959,9 @@ test('状态条拖动：起点锁存 + 最近帧收尾 + moveTo 串行化（不�
   assert.ok(s.includes('this.statusDragLastDx = dx'), '必须记住最近一帧位移，节流丢帧后 end 才能收尾');
   assert.ok(s.includes('this.statusDragLastDy = dy'), 'must remember dy');
   assert.ok(s.includes('this.applyStatusDragTarget()'), '位移换算必须走统一入口（move 与 end 共用）');
+  assert.ok(s.includes('if (this.statusDragAt !== 0 && now - this.statusDragAt < 8)'),
+    '跟手：首帧立即发、之后最小间隔 8ms（不得回到 16ms）');
+  assert.ok(s.includes('status drag move x=%{public}d y=%{public}d'), '每次应用必须打 status drag move，供真机统计帧率');
   assert.ok(s.includes('this.statusMoveToPending'), 'moveTo 必须串行化：上一次未完成时只记最新目标');
   assert.ok(s.includes('this.statusMoveToTarget = { x: x, y: y }'), '未完成时只更新最新目标，resolve 后补发');
   assert.ok(s.includes('this.statusAppliedX = this.statusDragBase.x'), 'start 必须锁存起点（不可用被改写的 statusPosVp）');

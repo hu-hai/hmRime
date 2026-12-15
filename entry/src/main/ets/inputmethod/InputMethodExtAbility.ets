@@ -1667,7 +1667,9 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       this.statusDragLastDx = dx;
       this.statusDragLastDy = dy;
       const now: number = Date.now();
-      if (now - this.statusDragAt < 16) {
+      // 跟手优先：首帧立即应用；之后最小间隔 8ms（≈120fps）。
+      // 页面已每帧上报，这里只做合并，真正防积压靠 moveStatusPanel 串行化。
+      if (this.statusDragAt !== 0 && now - this.statusDragAt < 8) {
         return;
       }
       this.statusDragAt = now;
@@ -1708,6 +1710,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     this.statusAppliedX = nx;
     this.statusAppliedY = ny;
     this.statusPosVp = { x: nx / density, y: ny / density };
+    hilog.info(DOMAIN, TAG, 'status drag move x=%{public}d y=%{public}d', nx, ny);
     this.moveStatusPanel(nx, ny);
   }
 
