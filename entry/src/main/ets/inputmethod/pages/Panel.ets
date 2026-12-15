@@ -16,7 +16,7 @@ import { getContext as rimeContextJson } from 'libhmrime.so';
 import { display } from '@kit.ArkUI';
 import measure, { MeasureOptions } from '@ohos.measure';
 import { common } from '@kit.AbilityKit';
-import { skinById, nextSkinId, colorsOf, loadSkinId, saveSkinId, loadCustomSkins, SkinColors, recalledColors, adoptSharedColors } from '../../common/Skin';
+import { skinById, nextSkinId, colorsOf, loadSkinId, saveSkinId, loadCustomSkins, SkinColors, recalledColors, adoptSharedColors, colorsSignature, refreshSkinsIfChanged } from '../../common/Skin';
 import {
   RimeEngine, panelStorage, KEY_LIMIT, KEY_FONT, KEY_DARK, KEY_SKIN, KEY_OPEN_SETTINGS, KEY_PREEDIT, KEY_CANDIDATES, KEY_HIGHLIGHTED, KEY_CURSOR, KEY_ASCII, KEY_COMMENTS, KEY_SHOW_COMMENT,
   KEY_SIMPLIFIED, KEY_PUNCT, KEY_PAGE, KEY_LAST_PAGE, KEY_ERROR, KEY_LAYOUT
@@ -106,6 +106,10 @@ struct CandidatePanel {
   /** 候选选择键（Rime 的 menu/alternative_select_keys）；空数组 = 沿用 1-9 */
   @State altKeys: string[] = [];
   private altKeysAt: number = 0;
+  /** 颜色指纹：skin id 没变但内容变了（导入新版/改 yaml/同族深浅切换）时，靠它判断要不要重绘 */
+  private colorsSig: string = '';
+  private lastBack: string = '';
+  @State colorsEpoch: number = 0;
 
   aboutToAppear(): void {
     try {
@@ -128,6 +132,9 @@ struct CandidatePanel {
       // 必须在 adopt 之后：loadSkinId 优先返回事件里带来的 id（本进程 skin.txt 可能是旧副本）
       this.skinId = loadSkinId(ctx);
       hilog.info(DOMAIN, TAG, 'panel skin id=%{public}s back=%{public}s', this.skinId, this.colors().back);
+      // 冷启动就把指纹种上：首帧颜色不算「变化」，避免每次出现面板都打一行
+      this.colorsSig = colorsSignature(this.colors());
+      this.lastBack = this.colors().back;
       this.candLimit = s.candidateLimit;
       this.fontSize = s.fontSize;
       this.darkMode = s.darkMode;
@@ -208,16 +215,33 @@ struct CandidatePanel {
       hilog.info(DOMAIN, TAG, 'panel skin id=%{public}s back=%{public}s', this.skinId, this.colors().back);
     }
     const err: string = panelStorage.get<string>(KEY_ERROR) ?? '';
+    // 皮肤文件内容变了（导入新版本、编辑后重导入）而 id 没变：定时按 mtime/size 重扫一次注册表。
+    // 只扫「变了才解析」，每秒开销是几次 stat；这是「同 id 内容变了也要刷新」的兜底路径。
+    if (this.tick % 10 === 0) {
+      try {
+        if (refreshSkinsIfChanged(getContext(this) as common.Context)) {
+          hilog.info(DOMAIN, TAG, 'skin files changed, registry reloaded');
+        }
+      } catch (e) {
+        hilog.warn(DOMAIN, TAG, 'skin registry refresh failed');
+      }
+    }
     const lay: string = panelStorage.get<string>(KEY_LAYOUT) ?? this.layout;
     // 设置窗口在另一个进程，面板只能从 panelStorage 拿它推过来的值
     const limit: number = panelStorage.get<number>(KEY_LIMIT) ?? this.candLimit;
     const font: number = panelStorage.get<number>(KEY_FONT) ?? this.fontSize;
     const dark: string = panelStorage.get<string>(KEY_DARK) ?? this.darkMode;
     const settingsChanged: boolean = limit !== this.candLimit || font !== this.fontSize || dark !== this.darkMode;
+    // 颜色每次都由最新源重算（colorsFor → 设置页共享快照 / 最新注册表），并做指纹比较：
+    // 「同 id 但内容变了」「同族深浅切换」都会体现在指纹里。颜色变了也必须算状态变化，
+    // 否则组件不重绘、chip 还是旧色（真机反馈的「改皮肤有变化但没规律」）。
+    const wantDark: boolean = dark === DARK_DARK ? true : (dark === DARK_LIGHT ? false : this.dark);
+    const sigNow: string = colorsSignature(this.colorsFor(this.skinId, wantDark));
+    const colorsChanged: boolean = sigNow !== this.colorsSig;
     const changed: boolean = p !== this.preedit || c !== this.candRaw || cmt !== this.commentRaw || show !== this.showComment || h !== this.highlighted
       || cur !== this.cursor || asc !== this.ascii || sim !== this.simplified || pun !== this.punct
       || pg !== this.page || last !== this.lastPage || err !== this.errorText || lay !== this.layout
-      || settingsChanged || skinBefore !== this.skinId;
+      || settingsChanged || skinBefore !== this.skinId || colorsChanged;
     if (!changed) {
       return;
     }
@@ -242,6 +266,17 @@ struct CandidatePanel {
     this.lastPage = last;
     this.errorText = err;
     this.layout = lay;
+    if (colorsChanged) {
+      const cs: SkinColors = this.colorsFor(this.skinId, this.dark);
+      const backChanged: boolean = this.lastBack.length > 0 && this.lastBack !== cs.back;
+      hilog.info(DOMAIN, TAG,
+        'panel colors skin=%{public}s back=%{public}s div=%{public}s acc=%{public}s hilite=%{public}s backChanged=%{public}s',
+        this.skinId, cs.back, cs.divider, cs.accent, cs.hilite, String(backChanged));
+      this.colorsSig = colorsSignature(cs);
+      this.lastBack = cs.back;
+      // 只改颜色时其它 @State 都不变：显式动一次状态，保证 build 重跑、chip 用上新颜色
+      this.colorsEpoch++;
+    }
     hilog.info(DOMAIN, TAG, 'state preedit="%{public}s" cands=%{public}d hl=%{public}d page=%{public}d last=%{public}s',
       p, this.candidates().length, h, pg, String(last));
     this.reportWidth();
@@ -498,8 +533,8 @@ struct CandidatePanel {
     const n: number = Math.min(this.visibleCandidates().length, 9);
     const itemH: number = Math.round(this.fontSize * ITEM_RATIO);
     const h: number = this.layout === 'vertical' && n > 0
-      ? ROW1_H + 3 + 1 + 4 + n * itemH + 4
-      : ROW2_H + ROW1_H + 3 + 1 + 5 + 4;
+      ? ROW1_H + 3 + 1 + 4 + n * itemH + 7
+      : ROW2_H + ROW1_H + 3 + 1 + 5 + 7;
     if (Math.abs(h - this.reportedHeight) < 4) {
       return;
     }
@@ -641,16 +676,24 @@ struct CandidatePanel {
 
   // ------------------------------------------------------------ 配色
 
-  /** 当前生效的一组颜色：皮肤定颜色，明暗开关定用哪一套 */
-  private colors(): SkinColors {
-    if (skinById(this.skinId).id !== this.skinId) {
+  /**
+ * 指定皮肤/明暗下的颜色：**每次都从最新源重算**（不缓存），
+ * 这样设置页刚推送的共享快照、刚重扫的注册表立刻可见。
+ */
+  private colorsFor(id: string, dark: boolean): SkinColors {
+    if (skinById(id).id !== id) {
       // 设置页写到皮肤目录里的方案，本进程可能扫不到（沙箱根不同），用设置页记下的颜色兜底
-      const rec: SkinColors | null = recalledColors(getContext(this) as common.Context, this.skinId, this.dark);
+      const rec: SkinColors | null = recalledColors(getContext(this) as common.Context, id, dark);
       if (rec !== null) {
         return rec;
       }
     }
-    return colorsOf(this.skinId, this.dark);
+    return colorsOf(id, dark);
+  }
+
+  /** 当前生效的一组颜色：皮肤定颜色，明暗开关定用哪一套 */
+  private colors(): SkinColors {
+    return this.colorsFor(this.skinId, this.dark);
   }
 
   private bgColor(): string {
@@ -1067,6 +1110,8 @@ struct CandidatePanel {
     .width('100%')
     .alignItems(HorizontalAlign.Start)
     .margin({ top: 4 })
+    // 底边空间 +3vp：真机反馈候选行贴底太紧，首选描边/字脚看着被压住（BorderRow: +3 与 reportHeight 同步）
+    .padding({ bottom: 3 })
   }
 
   /** 横排：候选在一行里依次排开（原有观感） */
@@ -1100,6 +1145,8 @@ struct CandidatePanel {
     .width('100%')
     .height(ROW2_H)
     .margin({ top: 5 })
+    // 底边空间 +3vp（与竖排一致；reportHeight 已同步 +3）
+    .padding({ bottom: 3 })
     .alignItems(VerticalAlign.Center)
   }
 

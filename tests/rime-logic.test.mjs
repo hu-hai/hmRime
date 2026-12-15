@@ -824,3 +824,76 @@ test('面板渲染：chip/箭头/首选态/圆角/阴影都从皮肤取色', () 
     '首选描边没接 hilitedBorder');
   assert.ok(repoText('entry/src/main/ets/common/Skin.ets').includes('shadow_color'), '内阴影近似必须认 shadow_color');
 });
+
+// ------------------------------------------------ 皮肤切换确定性 + 内置配色并入（2026-12-15 第 3 批）
+test('面板颜色每次从最新源重算：颜色指纹参与 changed，切换/同 id 内容变化都会重绘', () => {
+  const panel = repoText('entry/src/main/ets/inputmethod/pages/Panel.ets');
+  assert.ok(panel.includes('colorsSignature(this.colorsFor(this.skinId, wantDark))'),
+    'pull 必须用「即将生效的 dark」算指纹，否则深浅切换与重绘判定不同步');
+  assert.ok(panel.includes('|| colorsChanged'), '颜色变化必须算状态变化，否则组件不重绘、chip 停在旧色');
+  assert.ok(panel.includes('this.colorsEpoch++'), '只改颜色时必须有状态变更触发 build');
+  assert.ok(panel.includes('panel colors skin=%{public}s back=%{public}s div=%{public}s acc=%{public}s hilite=%{public}s backChanged=%{public}s'),
+    '缺 panel colors 取证行：复现时无法判定是没取到新色还是没重绘');
+  assert.ok(panel.includes('private colorsFor('), 'colors() 必须单点走 colorsFor(id, dark)');
+  assert.ok(!panel.includes('colors cache') && !panel.includes('private cachedColors'),
+    '颜色不能被缓存：每次都必须从最新源重算');
+});
+
+test('同 id 但皮肤文件内容变了：按 mtime/size 重扫注册表（不依赖 id 变化）', () => {
+  const skin = repoText('entry/src/main/ets/common/Skin.ets');
+  const panel = repoText('entry/src/main/ets/inputmethod/pages/Panel.ets');
+  assert.ok(skin.includes('function skinFilesStamp('), '缺自定义皮肤来源快照');
+  assert.ok(skin.includes('`${st.size}@${st.mtime}`'), '快照必须含 mtime+size：只比 mtime 会漏「同秒覆盖」');
+  assert.ok(skin.includes('export function refreshSkinsIfChanged('), '缺 refreshSkinsIfChanged');
+  assert.ok(skin.includes('skinRevision++'), '重扫必须推进皮肤版本号');
+  assert.ok(panel.includes('refreshSkinsIfChanged(getContext(this) as common.Context)'),
+    '面板必须定时检查皮肤文件变化，否则同 id 改内容永远不生效');
+});
+
+test('缺字段回退不等于硬编码常量：chip/描边/翻页都回退到本皮肤其它颜色', () => {
+  const panel = repoText('entry/src/main/ets/inputmethod/pages/Panel.ets');
+  for (const line of ['return c.length > 0 ? c : this.hintColor();',
+    'return c.length > 0 ? c : this.accentColor();',
+    'return c.length > 0 ? c : this.highlightColor();']) {
+    assert.ok(panel.includes(line), `回退链必须指向皮肤自身颜色：${line}`);
+  }
+  assert.ok(!panel.includes("return '#F1F3F4'"), 'chip 底不能回退到硬编码常量');
+  assert.ok(!panel.includes("return '#3C4043'"), 'chip 底不能回退到硬编码常量');
+});
+
+test('内置皮肤并入两组用户配色：id/名称/高亮值/顺序/配对都对', () => {
+  const json = JSON.parse(repoText('entry/src/main/resources/rawfile/skin/weasel.json'));
+  const s = json.patch.preset_color_schemes;
+  assert.deepEqual(Object.keys(s), ['harmony_ink_light', 'harmony_ink_dark', 'harmony_orange_light',
+    'harmony_orange_dark', 'harmony_apricot_light', 'harmony_apricot_dark',
+    'weasel_apathy', 'weasel_aqua', 'weasel_lost_temple'],
+  '内置皮肤顺序必须是 墨韵 → 焦橙 → 杏橙 → 小狼毫三套（allSkins 按此顺序）');
+  assert.equal(s.harmony_orange_light.label, '鸿蒙墨韵·焦橙');
+  assert.equal(s.harmony_apricot_light.label, '鸿蒙墨韵·杏橙');
+  // 01 焦橙白字：深橙底 + 暖白字（值原样取自 weasel.custom.01）
+  assert.equal(s.harmony_orange_light.hilited_candidate_back_color, '0xFF1234C8');
+  assert.equal(s.harmony_orange_light.hilited_candidate_text_color, '0xFFEEF7FF');
+  assert.equal(s.harmony_orange_dark.hilited_candidate_text_color, '0xFFEEF7FF');
+  // 03 杏橙墨字：杏橙底 + 墨字（值原样取自 weasel.custom.03）
+  assert.equal(s.harmony_apricot_light.hilited_candidate_back_color, '0xFF88A4FF');
+  assert.equal(s.harmony_apricot_light.hilited_candidate_text_color, '0xFF261812');
+  assert.equal(s.harmony_apricot_dark.hilited_candidate_text_color, '0xFF261812');
+  // 只改高亮相关键：底色沿用墨韵
+  assert.equal(s.harmony_orange_light.back_color, s.harmony_ink_light.back_color);
+  assert.equal(s.harmony_orange_dark.back_color, s.harmony_ink_dark.back_color);
+  assert.equal(s.harmony_apricot_light.back_color, s.harmony_ink_light.back_color);
+  // 8 位阴影 alpha 原样保留
+  assert.equal(s.harmony_orange_light.shadow_color, '0x33261812');
+  assert.equal(s.harmony_apricot_dark.shadow_color, '0x66000000');
+  // 明暗配对：Skin.ets 的 <base>_light → <base>_dark 命名兜底必须还在
+  assert.ok(repoText('entry/src/main/ets/common/Skin.ets').includes('`${id.substring(0, id.length - 6)}_dark`'),
+    '缺 <base>_light → <base>_dark 命名配对：新皮肤深色模式不会跟随');
+});
+
+test('候选行底边空间 +3vp：两个排布都留出底边，上报高度同步 +3', () => {
+  const panel = repoText('entry/src/main/ets/inputmethod/pages/Panel.ets');
+  const pads = (panel.match(/\.padding\(\{ bottom: 3 \}\)/g) || []).length;
+  assert.ok(pads >= 2, `候选行容器必须都补底边 3vp（当前 ${pads} 处）`);
+  assert.ok(panel.includes('ROW2_H + ROW1_H + 3 + 1 + 5 + 7'), '横排上报高度必须同步 +3');
+  assert.ok(panel.includes('n * itemH + 7'), '竖排上报高度必须同步 +3');
+});

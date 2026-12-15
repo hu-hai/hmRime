@@ -154,6 +154,29 @@ interface StyleDefaults {
   horizontal: boolean;
 }
 
+/**
+ * 皮肤注册表版本：每次重扫（内置/自定义/随包）都 +1。
+ * 面板用它判断「同一个 skin id、但颜色内容变了」——id 不变时组件不会重绘，颜色会停在旧值。
+ */
+let skinRevision: number = 0;
+/** 自定义皮肤来源（文件 + rime-user/skin 目录）的 mtime/size 快照：变了才重扫 */
+let skinsStamp: string = '';
+
+export function skinRevisionValue(): number {
+  return skinRevision;
+}
+
+/**
+ * 颜色指纹（面板判定「要不要重绘」用）：覆盖 chip/序号/描边/翻页/阴影/圆角/字号/排布。
+ * 只要这些里任何一项变了，指纹就变——同 id 但内容改了也能被发现。
+ */
+export function colorsSignature(c: SkinColors): string {
+  const s = (v: string | undefined): string => (v === undefined || v === null ? '-' : v);
+  return [c.back, c.text, c.accent, c.divider, c.hilite, c.label, c.comment,
+    s(c.hilitedLabel), s(c.hilitedBorder), s(c.candidateBack), s(c.prevpage), s(c.nextpage), s(c.shadow),
+    String(c.radius), String(c.fontPoint), String(c.horizontal)].join('|');
+}
+
 /** rawfile 读不到时的兜底（与 rawfile/skin/weasel.json 保持一致，键名同 Weasel） */
 const WEASEL_FALLBACK: string = `{"patch":{"style/color_scheme":"harmony_ink_light","style/color_scheme_dark":"harmony_ink_dark","preset_color_schemes":{
 "harmony_ink_light":{"name":"鸿蒙墨韵·浅 / Harmony Ink Light","label":"鸿蒙墨韵·浅","author":"鸿蒙 PC 输入法 · Color System","back_color":0xFFE4EEF2,"border_color":0xFFC2CFD5,"text_color":0xFF261812,"hilited_text_color":0xFF261812,"hilited_back_color":0xFF365AFF,"candidate_back_color":0xFFE4EEF2,"candidate_text_color":0xFF261812,"comment_text_color":0xFF616A6D,"label_color":0xFF616A6D,"hilited_candidate_back_color":0xFF365AFF,"hilited_candidate_text_color":0xFF261812,"hilited_mark_color":0xFF261812,"prevpage_color":0xFF1234C8,"nextpage_color":0xFF1234C8,"corner_radius":10,"font_point":15,"horizontal":true,"dark":false},
@@ -355,6 +378,52 @@ export function rememberSkinColors(context: common.Context, id: string): void {
   sharedSkinId = id;
   sharedLight = l;
   sharedDark = d;
+}
+
+// ------------------------------------------------------------ 皮肤文件变化检测
+//
+// 「改皮肤有时生效有时不生效」的根因之一：skin id 没变（同一个自定义皮肤被重新导入 /
+// 编辑后覆盖），面板拿到的 id 一样，就不会重绘。这里按 mtime/size 做一份快照，
+// 变了才重扫；重扫会推进 skinRevision，颜色指纹随后自然变化。
+
+function stampOf(path: string): string {
+  try {
+    const st: fs.Stat = fs.statSync(path);
+    return `${st.size}@${st.mtime}`;
+  } catch (e) {
+    return '-';
+  }
+}
+
+/** 自定义皮肤来源的快照：候选文件 + rime-user/skin 目录里的每个文件 */
+function skinFilesStamp(context: common.Context): string {
+  const parts: string[] = [];
+  for (const p of customCandidates(context)) {
+    parts.push(stampOf(p));
+  }
+  const dir: string = `${rimeUserDir(context)}/skin`;
+  try {
+    for (const n of fs.listFileSync(dir).sort()) {
+      parts.push(stampOf(`${dir}/${n}`));
+    }
+  } catch (e) {
+    parts.push('nodir');
+  }
+  return parts.join(',');
+}
+
+/**
+ * 自定义皮肤文件变了就重扫一次（面板每秒调一次，开销只有几次 stat）。
+ * 返回 true 表示注册表已更新——此时即使 skin id 没变，颜色也可能变了。
+ */
+export function refreshSkinsIfChanged(context: common.Context): boolean {
+  const stamp: string = skinFilesStamp(context);
+  if (stamp === skinsStamp) {
+    return false;
+  }
+  skinsStamp = stamp;
+  loadCustomSkins(context);
+  return true;
 }
 
 export function loadSkinId(context: common.Context): string {
@@ -1604,6 +1673,8 @@ export function loadCustomSkins(context: common.Context): number {
     saveSkinId(context, declaredDefault);
     hilog.info(DOMAIN, TAG, 'adopt style/color_scheme=%{public}s from default.custom.yaml', declaredDefault);
   }
+  skinsStamp = skinFilesStamp(context);
+  skinRevision++;
   hilog.info(DOMAIN, TAG, 'custom skins loaded=%{public}d', customSkins.length);
   return customSkins.length;
 }
