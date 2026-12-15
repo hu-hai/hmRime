@@ -15,7 +15,7 @@ import {
 } from './EngineData';
 import { syncFuzzyPatches, BUILTIN_SCHEMAS, BUILTIN_SCHEMA_IDS, SchemaEntry, ensureSchemaListed } from './SchemeImport';
 import { currentSettings, loadSettings, pendingLazySchema, persistWantedSchema, saveSettings, schemaIdsInUserPatch, RimeSettings } from './Settings';
-import { PatchBlock, patchKeysAt, rimeFilesRoot, MAX_PAGE_SIZE } from './RimeConfigWriter';
+import { PatchBlock, patchKeysAt, rimeFilesRoot, rimeRootDiagnostics, MAX_PAGE_SIZE } from './RimeConfigWriter';
 import {
   initEngine, deployEngine, deployLastError, processKey, getContext, getCommit,
   selectCandidateOnCurrentPage, clearComposition, lastError, getOption, setOption, rimeVersion, selectSchema, schemaId,
@@ -569,6 +569,8 @@ class RimeEngineImpl {
     this.sessionStart = started;
     this.firstCandidateAt = 0;
     this.firstKeyAt = 0;
+    // 先定位根：导入失败（2026-12-15）时全靠这一行区分「选错根」还是「根对了但不可见」
+    hilog.info(DOMAIN, TAG, '%{public}s', rimeRootDiagnostics(context));
     try {
       const sharedDir = prepareRimeData(context);
       this.sharedDir = sharedDir;

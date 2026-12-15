@@ -252,6 +252,60 @@ function mergeTree(src: string, dst: string): void {
   }
 }
 
+/**
+ * 沙箱根诊断（只打日志，不改行为）：把「本进程实际选的根」与两个候选根
+ * （应用级 filesDir / 模块级 filesDir）各自有没有用户目录、几个方案源、有没有 build
+ * 一次打全。
+ *
+ * 为什么需要它：2026-12-15 真机现场出现「导入的 double_pinyin_fuzhu 落在应用级
+ * filesDir，引擎却报 userSchemaFiles=0、方案被标 builtin」。只能靠这行区分两种成因：
+ * ① 两个进程选了不同的根（本进程 app-level=false）；② 同一个根但文件不可见
+ * （app-level=true 而 app[...schemas=N>0]）。
+ */
+function dirProfile(dir: string): string {
+  if (dir.length === 0) {
+    return '-';
+  }
+  let schemas: number = -1;
+  let build: string = 'n';
+  let shared: string = 'n';
+  try {
+    const names: string[] = fs.listFileSync(`${dir}/rime-user`);
+    schemas = names.filter((n: string) => n.endsWith('.schema.yaml')).length;
+    build = names.indexOf('build') >= 0 ? 'y' : 'n';
+  } catch (e) {
+    schemas = -1; // -1 = 目录不存在或列不了
+  }
+  try {
+    shared = fs.accessSync(`${dir}/rime-shared`) ? 'y' : 'n';
+  } catch (e) {
+    shared = 'n';
+  }
+  return `${dir}[schemas=${schemas} build=${build} shared=${shared}]`;
+}
+
+/** 一行说清「本进程的 rime 根 + 两个候选根的实际内容」，供 init 与导入时打日志 */
+export function rimeRootDiagnostics(context: common.Context): string {
+  const chosen: string = rimeFilesRoot(context);
+  let appDir: string = '';
+  let moduleDir: string = '';
+  try {
+    moduleDir = context.filesDir;
+  } catch (e) {
+    moduleDir = '';
+  }
+  try {
+    const app: common.ApplicationContext = context.getApplicationContext();
+    if (app !== undefined && app !== null && app.filesDir !== undefined) {
+      appDir = app.filesDir;
+    }
+  } catch (e) {
+    appDir = '';
+  }
+  const appLevel: string = chosen.length > 0 && chosen === appDir ? 'true' : 'false';
+  return `rime root: ${chosen} app-level=${appLevel} | app=${dirProfile(appDir)} | module=${dirProfile(moduleDir)}`;
+}
+
 /** 用户目录（librime user_data_dir）：设置文件与用户补丁的落点 */
 export function rimeUserDir(context: common.Context): string {
   return `${rimeFilesRoot(context)}/rime-user`;

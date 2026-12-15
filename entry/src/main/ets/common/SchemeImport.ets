@@ -1,12 +1,12 @@
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
-import { zlib } from '@kit.BasicServicesKit';
+import { zlib, BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { util } from '@kit.ArkTS';
 import { loadSettings, saveSettings, RimeSettings } from './Settings';
 import { BUILTIN_SCHEMA_IDS as REGISTERED_SCHEMA_IDS, DEFAULT_CUSTOM, PatchBlock, atomicWriteText, ensureDir,
-  patchKeysAt, readPatchBlocks, readTextOrEmpty, rimeFilesRoot, rimeSharedDir, rimeUserDir, stripComment, unquote,
-  userDefaultCustomPath } from './RimeConfigWriter';
+  patchKeysAt, readPatchBlocks, readTextOrEmpty, rimeFilesRoot, rimeRootDiagnostics, rimeSharedDir, rimeUserDir,
+  stripComment, unquote, userDefaultCustomPath } from './RimeConfigWriter';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/Scheme';
@@ -1021,6 +1021,46 @@ function existsInRime(context: common.Context, rel: string): boolean {
   return exists(`${userDir(context)}/${rel}`) || exists(`${sharedDir(context)}/${rel}`);
 }
 
+/** 随包数据清单（rawfile/rime/MANIFEST.json 的 files）：导入期判依赖时也算「在」 */
+let bundledCache: string[] | null = null;
+
+function bundledFiles(context: common.Context): string[] {
+  if (bundledCache !== null) {
+    return bundledCache;
+  }
+  const out: string[] = [];
+  try {
+    const raw = context.resourceManager.getRawFileContentSync('rime/MANIFEST.json');
+    const text: string = util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(raw.buffer));
+    const re = /"([A-Za-z0-9_.\-\/]+\.(?:yaml|txt|json|bin|ocd2))"/g;
+    let m: RegExpExecArray | null = re.exec(text);
+    while (m !== null) {
+      if (out.indexOf(m[1]) < 0) {
+        out.push(m[1]);
+      }
+      m = re.exec(text);
+    }
+  } catch (e) {
+    hilog.warn(DOMAIN, TAG, 'read bundled manifest failed: %{public}s', (e as BusinessError).message);
+  }
+  bundledCache = out;
+  return out;
+}
+
+/**
+ * 依赖是否「随包/引擎启动时铺开」。
+ *
+ * 为什么导入期要认这个：方案里的 `dictionary: stroke`（reverse_lookup 借笔画词典）与
+ * opencc 配置都由引擎启动时从 rawfile 铺到 rime-shared，导入那一刻 user/shared 里还没有，
+ * 于是用户每导一次就看到「1 处依赖缺失」。凡在随包清单里的一律算在。
+ */
+function bundledHas(context: common.Context, rel: string): boolean {
+  if (rel.startsWith('opencc/')) {
+    return true; // opencc 整目录随包固定铺开（EngineData.OPENCC_FILES）
+  }
+  return bundledFiles(context).indexOf(rel) >= 0;
+}
+
 /** 读用户目录优先、随包目录兜底；都读不到返回空串 */
 function readRimeText(context: common.Context, rel: string): string {
   for (const dir of [userDir(context), sharedDir(context)]) {
@@ -1053,12 +1093,12 @@ function validateSchemas(context: common.Context, ids: string[]): string[] {
     }
     for (const d of dicts) {
       const file: string = d.endsWith('.yaml') || d.endsWith('.txt') ? d : `${d}.dict.yaml`;
-      if (!existsInRime(context, file) && !existsInRime(context, `opencc/${d}`)) {
+      if (!existsInRime(context, file) && !bundledHas(context, file)) {
         missing.push(`${id}.schema.yaml 缺 ${file}`);
       }
     }
     const occ: string = scalar(text, 'opencc_config');
-    if (occ.length > 0 && !existsInRime(context, `opencc/${occ}`) && !existsInRime(context, occ)) {
+    if (occ.length > 0 && !existsInRime(context, `opencc/${occ}`) && !bundledHas(context, `opencc/${occ}`)) {
       missing.push(`${id}.schema.yaml 缺 opencc/${occ}`);
     }
   }
@@ -1593,6 +1633,8 @@ export async function importSchemeFiles(context: common.Context, uris: string[])
   report.missing = report.missing.concat(validateSchemas(context, ids));
 
   if (ids.length > 0) {
+    // 落盘后立刻确认「导入写到的根」= 「引擎会读的根」（2026-12-15 现场出现两边分叉）
+    hilog.info(DOMAIN, TAG, 'import root: %{public}s', rimeRootDiagnostics(context));
     registerSchemas(context, ids);
   }
   // 放在 registerSchemas 之后：新方案刚登记进 schema_list，这里才扫得到（scanSchemas 只列已启用的）
