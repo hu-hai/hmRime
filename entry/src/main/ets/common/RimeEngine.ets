@@ -2609,6 +2609,11 @@ class RimeEngineImpl {
   applyLiveSettings(s: RimeSettings): boolean {
     hilog.info(DOMAIN, TAG, 'applyLive dark=%{public}s skin=%{public}s limit=%{public}d ready=%{public}s',
       s.darkMode, s.skin, s.candidateLimit, String(this.ready));
+    // 2026-12-15（lead 要求）：扩展进程不一定走 initEngine，但设置广播一定到这里。
+    // 显式解析一次根，保证「rime root: …」取证行在这个进程也一定打出来（已缓存时无副作用）。
+    if (this.ctx !== undefined) {
+      rimeFilesRoot(this.ctx);
+    }
     // 候选数缓存：引擎页 = 显示页（menu/page_size 跟随这个数部署），这里存的是
 // 显示条数上限。刚改完设置、重部署还没跟上时，引擎本页可能还是旧值，
 // 所以显示与数字选词都要按这个上限收紧（见 buildView / selectFromDigit）。

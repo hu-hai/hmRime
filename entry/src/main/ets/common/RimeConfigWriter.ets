@@ -113,8 +113,12 @@ export function rimeFilesRoot(context: common.Context): string {
   }
   rootCache = root;
   rootLevel = level;
-  hilog.info(DOMAIN, TAG, 'rime root: %{public}s level=%{public}s app=%{public}s module=%{public}s',
-    root, level, appDir, moduleDir);
+  // 2026-12-15（lead 要求）：这一行是「不需要引擎 init 也能看到」的取证行——两个进程首次解析根时必打，
+  // 且必须是一行 W 级：落在哪一级、三个候选根的绝对路径、这个进程能不能写、目录前 5 项、是否落到模块级。
+  hilog.warn(DOMAIN, TAG,
+    'rime root: %{public}s level=%{public}s module=%{public}s ctx=%{public}s app=%{public}s rw=%{public}s entries=%{public}s same=%{public}s',
+    root, level, moduleDir, ctxDir, appDir, probeWrite(root), firstEntries(root),
+    root.length > 0 && moduleDir.length > 0 && root === moduleDir ? 'true' : 'false');
   // 迁移必须在任何 rimeUserDir/rimeSharedDir 被使用之前跑：先把本进程历史上的根并进来
   unifySandbox(root, legacyRoots(context, root));
   return root;
@@ -197,6 +201,50 @@ function writable(root: string): boolean {
       // 删不掉也无所谓，下次启动还会覆盖
     }
     return false;
+  }
+}
+
+/** 目录前若干项（用于取证行；列不了就明确写 unreadable） */
+function firstEntries(dir: string): string {
+  try {
+    const names: string[] = fs.listFileSync(dir).sort().slice(0, 5);
+    return names.length > 0 ? names.join(',') : '-';
+  } catch (e) {
+    return 'unreadable';
+  }
+}
+
+/**
+ * 写探针：在 root 里真写一个文件再读回，返回 `ok` 或 `fail:<code>`。
+ * 真机取证要求「同一行里能看出这个进程能不能写这个根」，所以这里不返回 boolean，
+ * 文件名带时间戳且写完即删，避免残留和并发互踩。
+ */
+function probeWrite(root: string): string {
+  if (root.length === 0) {
+    return 'fail:nopath';
+  }
+  const probePath: string = `${root}/.write-probe-${Date.now()}`;
+  try {
+    const f: fs.File = fs.openSync(probePath, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+    fs.writeSync(f.fd, 'ok');
+    fs.closeSync(f);
+    const back: string = fs.readTextSync(probePath);
+    let out: string = back === 'ok' ? 'ok' : `bad:${back}`;
+    try {
+      fs.unlinkSync(probePath);
+    } catch (e) {
+      out = out + ',unlink-fail';
+    }
+    return out;
+  } catch (e) {
+    const err = e as BusinessError;
+    const code: string = err !== undefined && err !== null ? String(err.code) : String(e);
+    try {
+      fs.unlinkSync(probePath);
+    } catch (e2) {
+      // 清不掉不影响判定
+    }
+    return `fail:${code}`;
   }
 }
 
@@ -347,31 +395,9 @@ export function rimeRootDiagnostics(context: common.Context): string {
   const appDir: string = appFilesDir(context);
   const ctxDir: string = ctxFilesDir(context);
   const same: string = chosen.length > 0 && moduleDir.length > 0 && chosen === moduleDir ? 'true' : 'false';
-  // 写探针：在 chosen 里真写一个文件再读回，成功/失败（含错误码）直接判定「这个进程能不能写这个根」
-  const probeName: string = `.write-probe-${Date.now()}`;
-  const probePath: string = `${chosen}/${probeName}`;
-  let rw: string = 'n/a';
-  try {
-    const f = fs.openSync(probePath, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
-    fs.writeSync(f.fd, 'ok');
-    fs.closeSync(f);
-    const back: string = fs.readTextSync(probePath);
-    rw = back === 'ok' ? 'ok' : `bad:${back}`;
-    try {
-      fs.unlinkSync(probePath);
-    } catch (e) {
-      rw = rw + ',unlink-fail';
-    }
-  } catch (e) {
-    const err = e as BusinessError;
-    rw = `fail:${err !== undefined && err !== null ? String(err.code) : String(e)}`;
-  }
-  let entries: string = 'unreadable';
-  try {
-    entries = fs.listFileSync(chosen).sort().slice(0, 5).join(',');
-  } catch (e) {
-    entries = 'unreadable';
-  }
+  // 写探针 + 目录项：与 rime root 首次解析行共用同一套实现，两处口径不会漂
+  const rw: string = probeWrite(chosen);
+  const entries: string = firstEntries(chosen);
   return `rime diag root=${chosen} level=${rootLevel} module-same=${same} rw=${rw} entries=${entries} | module=${moduleDir} | ctx=${ctxDir} | app=${appDir}`;
 }
 

@@ -725,13 +725,17 @@ test('rime 根统一到模块级沙箱：两个进程落到同一物理目录（
   assert.match(writer, /const levels: string\[\] = \['module', 'context', 'app'\];/);
 
   // 2) 真机验收靠日志：必须能看出实际落到哪一级
-  assert.ok(writer.includes('rime root: %{public}s level=%{public}s app=%{public}s module=%{public}s'),
-    '缺 rime root 日志：真机无法确认两进程是否同一根');
+  assert.ok(writer.includes('rime root: %{public}s level=%{public}s module=%{public}s ctx=%{public}s app=%{public}s rw=%{public}s entries=%{public}s same=%{public}s'),
+    'rime root 首解析行必须一行带全：级别/三绝对路径/rw/目录项/是否落模块级');
+  assert.ok(writer.includes('probeWrite(root), firstEntries(root)'), 'rime root 行必须复用写探针与目录项实现');
+  const engineSrc = readFileSync(new URL('../entry/src/main/ets/common/RimeEngine.ets', import.meta.url), 'utf8');
+  assert.ok(engineSrc.includes('rimeFilesRoot(this.ctx);'), '扩展进程必须在 applyLiveSettings 里也解析一次根，保证首解析行必打');
   // 2b) 取证版：W 级一行读出「绝对路径 + 写探针结果 + 目录前 5 项」（2026-12-15 取证单）
   assert.ok(writer.includes('rime diag root=${chosen} level=${rootLevel} module-same=${same} rw=${rw} entries=${entries}'),
     '缺 rime diag 取证行：绝对路径/写探针/目录项必须在同一行');
   assert.ok(writer.includes(".write-probe-"), '缺写探针文件：无法判定该进程能否写这个根');
-  assert.ok(writer.includes("`fail:${err !== undefined && err !== null ? String(err.code) : String(e)}`"),
+  assert.ok(writer.includes('return `fail:${code}`;'), '写探针失败必须带错误码（probeWrite 单点）');
+  assert.ok(writer.includes('const code: string = err !== undefined && err !== null ? String(err.code) : String(e);'),
     '写探针失败必须带错误码');
 
   // 3) 一次性迁移：只复制、不删除、保留 mtime 较新、写标记
