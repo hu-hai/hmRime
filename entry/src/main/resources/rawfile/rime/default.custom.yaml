@@ -3,3 +3,7 @@ patch:
     - {schema: luna_pinyin}
     - {schema: double_pinyin}
     # double_pinyin_fuzhu 不默认启用：它的 98MB 表要现场编译，用户首次选中时懒登记
+  # 默认皮肤：鸿蒙墨韵（浅色 harmony_ink_light / 深色 harmony_ink_dark），
+  # color_scheme_dark 只在浅色方案配了深色方案时由设置页写入。
+  style/color_scheme: harmony_ink_light
+  style/color_scheme_dark: harmony_ink_dark

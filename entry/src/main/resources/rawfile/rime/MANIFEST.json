@@ -1,7 +1,7 @@
 {
-  "generated": "2026-12-15T06:05:00",
-  "dataVersion": "d875ccb1eb5b8",
-  "dataHash": "875ccb1eb5b859978818bbcfdd77f525571e2ad5030df49b23a3610b789bbbe8",
+  "generated": "2026-12-15T06:11:14",
+  "dataVersion": "d3b78b6c5d0cd",
+  "dataHash": "3b78b6c5d0cd396fba0c2a680b2226e8a28b567f865f8c25760b5b159b3ab31d",
   "rimeVersion": "1.18.0",
   "files": [
     "default.custom.yaml",

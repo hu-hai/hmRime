@@ -3,6 +3,12 @@
 
 config_version: '0.50'
 
+# 默认皮肤（鸿蒙墨韵成对方案）：浅色 harmony_ink_light，深色 harmony_ink_dark。
+# 面板实际取色走 Skin.ets + skin.txt；这里同步只为与 Weasel 的 style/color_scheme(_dark) 口径一致。
+style:
+  color_scheme: harmony_ink_light
+  color_scheme_dark: harmony_ink_dark
+
 # 只登记随包真实存在的方案：bopomofo / cangjie5 / quick5 / terra_pinyin 从来不是
 # 本项目的数据资产，写在这里会让 schema_list 指向不存在的 yaml（新用户首启就报
 # missing input schema，只能靠 rime-user/default.custom.yaml 兜底，很脆弱）。

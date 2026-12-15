@@ -131,7 +131,9 @@ interface StyleDefaults {
 }
 
 /** rawfile 读不到时的兜底（与 rawfile/skin/weasel.json 保持一致，键名同 Weasel） */
-const WEASEL_FALLBACK: string = `{"patch":{"preset_color_schemes":{
+const WEASEL_FALLBACK: string = `{"patch":{"style/color_scheme":"harmony_ink_light","style/color_scheme_dark":"harmony_ink_dark","preset_color_schemes":{
+"harmony_ink_light":{"name":"鸿蒙墨韵·浅 / Harmony Ink Light","label":"鸿蒙墨韵·浅","author":"鸿蒙 PC 输入法 · Color System","back_color":0xFFE4EEF2,"border_color":0xFFC2CFD5,"text_color":0xFF261812,"hilited_text_color":0xFF261812,"hilited_back_color":0xFF365AFF,"candidate_back_color":0xFFE4EEF2,"candidate_text_color":0xFF261812,"comment_text_color":0xFF616A6D,"label_color":0xFF616A6D,"hilited_candidate_back_color":0xFF365AFF,"hilited_candidate_text_color":0xFF261812,"hilited_mark_color":0xFF261812,"prevpage_color":0xFF1234C8,"nextpage_color":0xFF1234C8,"corner_radius":10,"font_point":15,"horizontal":true,"dark":false},
+"harmony_ink_dark":{"name":"鸿蒙墨韵·深 / Harmony Ink Dark","label":"鸿蒙墨韵·深","author":"鸿蒙 PC 输入法 · Color System","back_color":0xFF20130E,"border_color":0xFF48342A,"text_color":0xFFE4EFF4,"hilited_text_color":0xFF20130E,"hilited_back_color":0xFF426BFF,"candidate_back_color":0xFF20130E,"candidate_text_color":0xFFE4EFF4,"comment_text_color":0xFFB5A39A,"label_color":0xFFB5A39A,"hilited_candidate_back_color":0xFF426BFF,"hilited_candidate_text_color":0xFF20130E,"hilited_mark_color":0xFF20130E,"prevpage_color":0xFF426BFF,"nextpage_color":0xFF426BFF,"corner_radius":10,"font_point":15,"horizontal":true,"dark":true},
 "weasel_apathy":{"name":"Apathy","label":"冷漠（来自小狼毫）","back_color":"#FFFFFF","text_color":"#424242","hilited_candidate_text_color":"#EE6E00","hilited_candidate_back_color":"#FFF0E4","border_color":"#E8E8E8","label_color":"#888888","comment_text_color":"#999999","corner_radius":5,"font_point":16,"horizontal":true,"dark":false},
 "weasel_aqua":{"name":"Aqua","label":"碧水（来自小狼毫）","back_color":"#ECEEEE","text_color":"#606060","hilited_candidate_text_color":"#FA3A0A","hilited_candidate_back_color":"#FA3A0A","border_color":"#D8DCDC","label_color":"#909090","comment_text_color":"#5A5A5A","corner_radius":5,"font_point":16,"horizontal":true,"dark":false},
 "weasel_lost_temple":{"name":"Lost Temple","label":"孤寺（来自小狼毫）","back_color":"#303030","text_color":"#E8F3F6","hilited_candidate_text_color":"#82E6CA","hilited_candidate_back_color":"#82E6CA","border_color":"#4A4A4A","label_color":"#9AB0B4","comment_text_color":"#82E6CA","corner_radius":5,"font_point":16,"horizontal":true,"dark":true}}}}`;
@@ -169,13 +171,32 @@ export function allSkins(): Skin[] {
   return out;
 }
 
+/** 兜底皮肤：优先全新安装的默认皮肤（鸿蒙墨韵·浅），读不到再退第一个内置 */
+function fallbackSkin(): Skin {
+  for (const s of allSkins()) {
+    if (s.id === DEFAULT_SKIN_ID) {
+      return s;
+    }
+  }
+  return BUILTIN[0];
+}
+
 export function skinById(id: string): Skin {
   for (const s of allSkins()) {
     if (s.id === id) {
       return s;
     }
   }
-  return BUILTIN[0];
+  // 配对方案里的深色 id 被合并进浅色条目后，仍要能按 id 解析（否则面板会退回默认皮肤）
+  const alias: string | undefined = skinAliases.get(id);
+  if (alias !== undefined) {
+    for (const s of allSkins()) {
+      if (s.id === alias) {
+        return s;
+      }
+    }
+  }
+  return fallbackSkin();
 }
 
 export function nextSkinId(id: string, dir: number): string {
@@ -285,15 +306,16 @@ export function loadSkinId(context: common.Context): string {
   const path: string = skinPath(context);
   try {
     if (!fs.accessSync(path)) {
-      return BUILTIN[0].id;
+      // 全新安装（用户没在本应用里选过皮肤）：默认就是鸿蒙墨韵·浅
+      return fallbackSkin().id;
     }
     const text: string = fs.readTextSync(path).trim();
     // 原样返回 id：若在这里用 skinById() 归一化，自定义 id 会被抹成内置 light，
     // 面板再也没机会用共享颜色兜底（复制的素白2 不生效）。
-    return text.length > 0 ? text : BUILTIN[0].id;
+    return text.length > 0 ? text : fallbackSkin().id;
   } catch (e) {
     hilog.warn(DOMAIN, TAG, 'load skin failed: %{public}s', (e as BusinessError).message);
-    return BUILTIN[0].id;
+    return fallbackSkin().id;
   }
 }
 
@@ -437,6 +459,252 @@ function toBool(v: string | undefined, fallback: boolean): boolean {
   return fallback;
 }
 
+// ============================================================ 明暗配色推导
+//
+// 导入方案常只有一侧颜色（Weasel 的 dark: false/true）。缺的一侧按优先级补：
+//   显式配对（style/color_scheme + style/color_scheme_dark）> 作者自带另一侧 >
+//   本文件推导 > 统一兜底。
+// 推导目标：保持色相、反转明度；accent（首选文字）与底色/首选底对比度 ≥ 4.5:1。
+
+/** 全新安装的默认皮肤（鸿蒙墨韵·浅，深色由配对方案 harmony_ink_dark 提供） */
+export const DEFAULT_SKIN_ID: string = 'harmony_ink_light';
+
+/** 解析期填：浅色方案 id → 配对深色方案 id */
+let skinDarkIds: Map<string, string> = new Map<string, string>();
+// 内置配对先占位：设置页在皮肤文件解析之前写回设置时（persistSettings/序列化 YAML），
+// 也能正确写出 style/color_scheme_dark；解析到同一配对时结果一致。
+skinDarkIds.set(DEFAULT_SKIN_ID, 'harmony_ink_dark');
+/** 解析期填：被吸收入配对条目的深色方案 id → 浅色方案 id（panel 按 id 取色仍可解析） */
+let skinAliases: Map<string, string> = new Map<string, string>();
+
+export interface Palette {
+  back: string;
+  text: string;
+  accent: string;
+  divider: string;
+  hilite: string;
+  label: string;
+  comment: string;
+}
+
+interface Rgb {
+  r: number;
+  g: number;
+  b: number;
+}
+
+interface Hsl {
+  h: number;
+  s: number;
+  l: number;
+}
+
+function rgbOfColor(hex: string): Rgb {
+  const n: string = normalizeColor(hex);
+  const v: string = n.length === 7 ? n.substring(1) : '000000';
+  return { r: parseInt(v.substring(0, 2), 16), g: parseInt(v.substring(2, 4), 16),
+    b: parseInt(v.substring(4, 6), 16) } as Rgb;
+}
+
+function hexOfRgb(c: Rgb): string {
+  const part = (x: number): string => {
+    const v: number = Math.max(0, Math.min(255, Math.round(x)));
+    return v < 16 ? `0${v.toString(16)}` : v.toString(16);
+  };
+  return `#${part(c.r)}${part(c.g)}${part(c.b)}`.toUpperCase();
+}
+
+/** WCAG 相对亮度（0~1）。qa 断言「推导出的深底 < 20%」直接用这个 */
+export function relativeLuminance(hex: string): number {
+  const c: Rgb = rgbOfColor(hex);
+  const ch = (x: number): number => {
+    const s: number = x / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * ch(c.r) + 0.7152 * ch(c.g) + 0.0722 * ch(c.b);
+}
+
+/** WCAG 对比度（1~21）。qa 断言「accent 对比度 ≥ 4.5」直接用这个 */
+export function contrastRatio(a: string, b: string): number {
+  const l1: number = relativeLuminance(a);
+  const l2: number = relativeLuminance(b);
+  const hi: number = Math.max(l1, l2);
+  const lo: number = Math.min(l1, l2);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+function hslOfRgb(c: Rgb): Hsl {
+  const r: number = c.r / 255;
+  const g: number = c.g / 255;
+  const b: number = c.b / 255;
+  const max: number = Math.max(r, Math.max(g, b));
+  const min: number = Math.min(r, Math.min(g, b));
+  const l: number = (max + min) / 2;
+  const d: number = max - min;
+  if (d === 0) {
+    return { h: 0, s: 0, l } as Hsl;
+  }
+  const s: number = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h: number = 0;
+  if (max === r) {
+    h = (g - b) / d + (g < b ? 6 : 0);
+  } else if (max === g) {
+    h = (b - r) / d + 2;
+  } else {
+    h = (r - g) / d + 4;
+  }
+  return { h: h / 6, s, l } as Hsl;
+}
+
+function channelOf(p: number, q: number, t0: number): number {
+  let t: number = t0;
+  if (t < 0) {
+    t += 1;
+  }
+  if (t > 1) {
+    t -= 1;
+  }
+  if (t < 1 / 6) {
+    return p + (q - p) * 6 * t;
+  }
+  if (t < 1 / 2) {
+    return q;
+  }
+  if (t < 2 / 3) {
+    return p + (q - p) * (2 / 3 - t) * 6;
+  }
+  return p;
+}
+
+function rgbOfHsl(c: Hsl): Rgb {
+  if (c.s === 0) {
+    const v: number = Math.round(c.l * 255);
+    return { r: v, g: v, b: v } as Rgb;
+  }
+  const q: number = c.l < 0.5 ? c.l * (1 + c.s) : c.l + c.s - c.l * c.s;
+  const p: number = 2 * c.l - q;
+  return { r: Math.round(channelOf(p, q, c.h + 1 / 3) * 255),
+    g: Math.round(channelOf(p, q, c.h) * 255), b: Math.round(channelOf(p, q, c.h - 1 / 3) * 255) } as Rgb;
+}
+
+function tune(h: number, s: number, l: number): string {
+  return hexOfRgb(rgbOfHsl({ h, s, l } as Hsl));
+}
+
+/** 让 fg 在 back 上达到 minRatio：不够就沿 up 方向逐步调明度 */
+function readableOn(hexFg: string, back: string, up: boolean, minRatio: number): string {
+  const c: Hsl = hslOfRgb(rgbOfColor(hexFg));
+  let l: number = c.l;
+  let best: string = hexOfRgb(rgbOfColor(hexFg));
+  for (let i = 0; i < 30; i++) {
+    best = tune(c.h, c.s, l);
+    if (contrastRatio(best, back) >= minRatio) {
+      return best;
+    }
+    l = up ? Math.min(0.95, l + 0.02) : Math.max(0.05, l - 0.02);
+  }
+  return best;
+}
+
+/** 首选底（hilite）：要能和底色区分，又要让首选文字（accent）读得清 */
+function backdropFor(accent: string, hueHex: string, darkMode: boolean): string {
+  const c: Hsl = hslOfRgb(rgbOfColor(hueHex));
+  let l: number = darkMode ? 0.32 : 0.84;
+  let best: string = tune(c.h, Math.min(c.s, 0.55), l);
+  for (let i = 0; i < 30; i++) {
+    best = tune(c.h, Math.min(c.s, 0.55), l);
+    if (contrastRatio(accent, best) >= 4.5) {
+      return best;
+    }
+    l = darkMode ? Math.max(0.10, l - 0.02) : Math.min(0.94, l + 0.02);
+  }
+  return best;
+}
+
+/** 浅色 → 深色：纯白底（#FFFFFF）推导结果相对亮度 ≈1%，accent 对比度 ≥ 4.5 */
+export function deriveDarkPalette(light: Palette): Palette {
+  const b: Hsl = hslOfRgb(rgbOfColor(light.back));
+  const back: string = tune(b.h, Math.min(b.s, 0.30), 0.10);
+  const t: Hsl = hslOfRgb(rgbOfColor(light.text));
+  const accentSrc: Hsl = hslOfRgb(rgbOfColor(light.accent));
+  const accent: string = readableOn(tune(accentSrc.h, Math.max(accentSrc.s, 0.55), 0.64), back, true, 4.5);
+  return {
+    back,
+    text: readableOn(tune(t.h, Math.min(t.s, 0.32), 0.88), back, true, 7),
+    accent,
+    divider: tune(b.h, Math.min(b.s, 0.25), 0.26),
+    hilite: backdropFor(accent, light.hilite, true),
+    label: readableOn(tune(t.h, Math.min(t.s, 0.30), 0.62), back, true, 4.5),
+    comment: readableOn(tune(t.h, Math.min(t.s, 0.30), 0.55), back, true, 4.5)
+  } as Palette;
+}
+
+/** 深色 → 浅色：同一条推导反向（作者只给 dark: true 那套时用） */
+export function deriveLightPalette(dark: Palette): Palette {
+  const b: Hsl = hslOfRgb(rgbOfColor(dark.back));
+  const back: string = tune(b.h, Math.min(b.s, 0.12), 0.97);
+  const t: Hsl = hslOfRgb(rgbOfColor(dark.text));
+  const accentSrc: Hsl = hslOfRgb(rgbOfColor(dark.accent));
+  const accent: string = readableOn(tune(accentSrc.h, Math.max(accentSrc.s, 0.55), 0.45), back, false, 4.5);
+  return {
+    back,
+    text: readableOn(tune(t.h, Math.min(t.s, 0.18), 0.14), back, false, 7),
+    accent,
+    divider: tune(b.h, Math.min(b.s, 0.15), 0.86),
+    hilite: backdropFor(accent, dark.hilite, false),
+    label: readableOn(tune(t.h, Math.min(t.s, 0.20), 0.42), back, false, 4.5),
+    comment: readableOn(tune(t.h, Math.min(t.s, 0.20), 0.48), back, false, 4.5)
+  } as Palette;
+}
+
+/** style/ 段取值（兼容 patch 前缀） */
+function styleValue(flat: Map<string, string>, key: string): string {
+  const direct: string | undefined = flat.get(key);
+  if (direct !== undefined) {
+    return rawString(direct);
+  }
+  const patched: string | undefined = flat.get(`patch/${key}`);
+  return patched !== undefined ? rawString(patched) : '';
+}
+
+function paletteOf(bag: Map<string, string>, bgr: boolean): Palette {
+  const pick = (a: string, b: string, c: string): string => {
+    const v1: string = normalizeColor(rawString(bag.get(a)), bgr);
+    if (v1.length > 0) {
+      return v1;
+    }
+    const v2: string = normalizeColor(rawString(bag.get(b)), bgr);
+    if (v2.length > 0) {
+      return v2;
+    }
+    return normalizeColor(rawString(bag.get(c)), bgr);
+  };
+  const back: string = pick('back_color', 'background_color', '');
+  const text: string = pick('text_color', 'candidate_text_color', '');
+  const accent: string = pick('hilited_candidate_text_color', 'hilited_text_color', 'text_color');
+  const hilite: string = pick('hilited_candidate_back_color', 'hilited_back_color', 'back_color');
+  const divider: string = pick('border_color', 'hilited_candidate_back_color', 'text_color');
+  const labelColor: string = pick('label_color', 'text_color', '');
+  const commentColor: string = pick('comment_text_color', 'text_color', '');
+  const bg: string = back.length > 0 ? back : '#FFFFFF';
+  const fg: string = text.length > 0 ? text : '#202124';
+  return {
+    back: bg,
+    text: fg,
+    accent: accent.length > 0 ? accent : fg,
+    divider: divider.length > 0 ? divider : fg,
+    hilite: hilite.length > 0 ? hilite : bg,
+    label: labelColor.length > 0 ? labelColor : fg,
+    comment: commentColor.length > 0 ? commentColor : fg
+  } as Palette;
+}
+
+/** 浅色方案 id → 配对深色方案 id；没有配对时返回空串（Settings 写 style/color_scheme_dark 用） */
+export function pairedDarkIdOf(id: string): string {
+  const v: string | undefined = skinDarkIds.get(id);
+  return v === undefined ? '' : v;
+}
+
 /**
  * 把扁平表聚合成方案。
  *
@@ -478,43 +746,71 @@ function schemesFromFlat(flat: Map<string, string>, custom: boolean, bgr: boolea
     }
   }
   const out: Skin[] = [];
+  // 显式配对：Weasel 0.16+ 用 style/color_scheme + style/color_scheme_dark 指定明暗两套；
+  // 没有显式配对时按 <base>_light / <base>_dark 命名约定兜底。
+  const darkOf: Map<string, string> = new Map<string, string>();
+  const lightOf: Map<string, string> = new Map<string, string>();
+  const link = (lightId: string, darkId: string): void => {
+    if (lightId.length === 0 || darkId.length === 0 || lightId === darkId) {
+      return;
+    }
+    if (!bags.has(lightId) || !bags.has(darkId) || darkOf.has(lightId)) {
+      return;
+    }
+    darkOf.set(lightId, darkId);
+    lightOf.set(darkId, lightId);
+  };
+  link(styleValue(flat, 'style/color_scheme'), styleValue(flat, 'style/color_scheme_dark'));
+  bags.forEach((v: Map<string, string>, id: string) => {
+    if (id.endsWith('_light')) {
+      link(id, `${id.substring(0, id.length - 6)}_dark`);
+    }
+  });
+  bags.forEach((v: Map<string, string>, id: string) => {
+    if (id.endsWith('_dark')) {
+      link(`${id.substring(0, id.length - 5)}_light`, id);
+    }
+  });
   for (const id of ids) {
     const bag: Map<string, string> = bags.get(id) as Map<string, string>;
-    const pick = (a: string, b: string, c: string): string => {
-      const v1: string = normalizeColor(rawString(bag.get(a)), bgr);
-      if (v1.length > 0) {
-        return v1;
-      }
-      const v2: string = normalizeColor(rawString(bag.get(b)), bgr);
-      if (v2.length > 0) {
-        return v2;
-      }
-      return normalizeColor(rawString(bag.get(c)), bgr);
-    };
-    const back: string = pick('back_color', 'background_color', '');
-    const text: string = pick('text_color', 'candidate_text_color', '');
-    const accent: string = pick('hilited_candidate_text_color', 'hilited_text_color', 'text_color');
-    const hilite: string = pick('hilited_candidate_back_color', 'hilited_back_color', 'back_color');
-    const divider: string = pick('border_color', 'hilited_candidate_back_color', 'text_color');
-    const labelColor: string = pick('label_color', 'text_color', '');
-    const commentColor: string = pick('comment_text_color', 'text_color', '');
+    const light: Palette = paletteOf(bag, bgr);
+    const darkAuthored: boolean = toBool(bag.get('dark'), false);
     const radius: number = toNumber(bag.get('corner_radius'));
     const fontPoint: number = toNumber(bag.get('font_point'));
     const horizontal: boolean = toBool(bag.get('horizontal'), styleDefaults.horizontal);
-    const dark: boolean = toBool(bag.get('dark'), false);
-    const bg: string = back.length > 0 ? back : '#FFFFFF';
-    const fg: string = text.length > 0 ? text : '#202124';
-    hilog.info(DOMAIN, TAG, 'custom scheme %{public}s back=%{public}s text=%{public}s',
-      id, bg, fg);
-    out.push(mk(id, rawString(bag.get('label')) || rawString(bag.get('name')) || id,
-      radius > 0 ? radius : styleDefaults.radius,
-      bg, fg, accent, divider, hilite,
-      dark ? bg : '#1B1B1B', dark ? fg : '#E8EAED', dark ? accent : '#8AB4F8',
-      dark ? divider : '#3C4043', dark ? hilite : '#2D3A56',
+    const label: string = rawString(bag.get('label')) || rawString(bag.get('name')) || id;
+    hilog.info(DOMAIN, TAG, 'custom scheme %{public}s back=%{public}s text=%{public}s dark=%{public}s',
+      id, light.back, light.text, String(darkAuthored));
+    let lightPal: Palette = light;
+    let darkPal: Palette;
+    if (darkAuthored) {
+      const absorbed: string | undefined = lightOf.get(id);
+      if (absorbed !== undefined) {
+        // 这套深色已配给某个浅色方案：合并成一条，设置页只显示浅色那套
+        skinAliases.set(id, absorbed);
+        hilog.info(DOMAIN, TAG, 'skin %{public}s merged as dark side of %{public}s', id, absorbed);
+        continue;
+      }
+      lightPal = deriveLightPalette(light);
+      darkPal = light;
+      hilog.info(DOMAIN, TAG, 'skin %{public}s light derived from dark back=%{public}s', id, lightPal.back);
+    } else {
+      const paired: string | undefined = darkOf.get(id);
+      if (paired !== undefined) {
+        darkPal = paletteOf(bags.get(paired) as Map<string, string>, bgr);
+        skinDarkIds.set(id, paired);
+        skinAliases.set(paired, id);
+        hilog.info(DOMAIN, TAG, 'skin %{public}s pairs with %{public}s', id, paired);
+      } else {
+        darkPal = deriveDarkPalette(light);
+        hilog.info(DOMAIN, TAG, 'skin %{public}s dark derived from light back=%{public}s', id, darkPal.back);
+      }
+    }
+    out.push(mk(id, label, radius > 0 ? radius : styleDefaults.radius,
+      lightPal.back, lightPal.text, lightPal.accent, lightPal.divider, lightPal.hilite,
+      darkPal.back, darkPal.text, darkPal.accent, darkPal.divider, darkPal.hilite,
       fontPoint, horizontal,
-      labelColor.length > 0 ? labelColor : fg, commentColor.length > 0 ? commentColor : fg,
-      labelColor.length > 0 ? labelColor : '#9AA0A6',
-      commentColor.length > 0 ? commentColor : '#9AA0A6', custom));
+      lightPal.label, lightPal.comment, darkPal.label, darkPal.comment, custom));
   }
   return out;
 }

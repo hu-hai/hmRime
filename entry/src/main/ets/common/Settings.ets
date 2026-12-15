@@ -28,7 +28,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { DEFAULT_CUSTOM, PatchBlock, atomicWriteText, ensureDir, fileExists, mergeBlocks,
   patchUserDefault, readPatchBlocks, rimeFilesRoot, stripComment, unquote, userDefaultCustomPath,
   rimeUserDir, rimeSharedDir, readTextOrEmpty } from './RimeConfigWriter';
-import { skinPayload } from './Skin';
+import { DEFAULT_SKIN_ID, pairedDarkIdOf, skinPayload } from './Skin';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/Settings';
@@ -42,7 +42,8 @@ const HEADER_LINES: string[] = [
   '# 鸿蒙 Rime 用户设置（官方 default.custom.yaml：可直接编辑，也可从 Rime 其它平台整份拷过来）',
   '# 改完在设置页点「重新部署」或重开设置窗口生效',
   '# hmrime/candidate_limit 每页候选数（1-9；部署期 menu/page_size 跟随它，翻页走引擎）',
-  '# style/color_scheme  配色方案 id（内置 light/dark/sepia/ink，或自定义方案 id）',
+  '# style/color_scheme  配色方案 id（默认 harmony_ink_light，或自定义方案 id）',
+  '# style/color_scheme_dark  配对方案的深色 id（有配对时自动写入）',
   '# hmrime/*            本输入法专用项（含 hmrime/ 前缀），librime 不读，只给面板用'
 ];
 
@@ -130,7 +131,7 @@ export const DEFAULT_SETTINGS: RimeSettings = {
   learn: true,
   fuzzy: false,
   schema: 'luna_pinyin',
-  skin: 'light',
+  skin: DEFAULT_SKIN_ID,
   skinLight: '',
   skinDark: '',
   layout: LAYOUT_HORIZONTAL,
@@ -643,7 +644,7 @@ export function persistSettings(context: common.Context, next: RimeSettings): bo
 
 /** 把设置拆成 patch 块（每块 = 一行键 + 它的值，缩进两格） */
 function settingsBlocks(s: RimeSettings): PatchBlock[] {
-  return [
+  const out: PatchBlock[] = [
     // 引擎页 = 显示页（翻页走引擎 page_next/page_prev）：两个键写同一个值，后者是用户设置
     { key: 'menu/page_size', lines: ['  menu/page_size: ' + s.candidateLimit] } as PatchBlock,
     { key: 'hmrime/candidate_limit', lines: ['  hmrime/candidate_limit: ' + s.candidateLimit] } as PatchBlock,
@@ -664,6 +665,13 @@ function settingsBlocks(s: RimeSettings): PatchBlock[] {
     { key: 'hmrime/reset_seq', lines: ['  hmrime/reset_seq: ' + (s.resetSeq ?? 0)] } as PatchBlock,
     { key: 'hmrime/clear_seq', lines: ['  hmrime/clear_seq: ' + (s.clearSeq ?? 0)] } as PatchBlock
   ];
+  // 成对配色（T3）：浅色方案配了深色方案时同时写 style/color_scheme_dark，
+  // 让 librime/Weasel 口径也一致（面板颜色仍走 skin.txt + 设置事件）。
+  const darkId: string = pairedDarkIdOf(s.skin);
+  if (darkId.length > 0) {
+    out.push({ key: 'style/color_scheme_dark', lines: ['  style/color_scheme_dark: ' + darkId] } as PatchBlock);
+  }
+  return out;
 }
 
 /**
@@ -705,6 +713,10 @@ function sameSetting(key: string, a: RimeSettings, b: RimeSettings): boolean {
   }
   if (key === 'style/color_scheme') {
     return a.skin === b.skin;
+  }
+  if (key === 'style/color_scheme_dark') {
+    // 配对方案 id 由选择的皮肤推导，不是独立设置项
+    return pairedDarkIdOf(a.skin) === pairedDarkIdOf(b.skin);
   }
   if (key === 'style/hmrime_font_point') {
     return a.fontSize === b.fontSize;
@@ -890,12 +902,19 @@ function serializeYaml(s: RimeSettings): string {
   const lines: string[] = [
     '# 鸿蒙 Rime 用户设置（可直接编辑，改完在设置页点「重新部署」或重开设置窗口生效）',
     '# hmrime/candidate_limit 每页候选数（1-9；部署期 menu/page_size 跟随它，翻页走引擎）',
-    '# style/color_scheme  配色方案 id（内置 light/dark/sepia/ink，或 style.custom.yaml 里的自定义方案）',
+    '# style/color_scheme  配色方案 id（默认 harmony_ink_light；也可用自定义/导入方案 id）',
     '# style/hmrime_*      本输入法专用项，librime 不读，只给面板用',
     'patch:',
     '  menu/page_size: ' + s.candidateLimit,
     '  hmrime/candidate_limit: ' + s.candidateLimit,
-    '  style/color_scheme: ' + s.skin,
+    '  style/color_scheme: ' + s.skin
+  ];
+  // 成对配色（T3）：浅色方案配了深色方案时把 style/color_scheme_dark 一起写进去
+  const pairedDark: string = pairedDarkIdOf(s.skin);
+  if (pairedDark.length > 0) {
+    lines.push('  style/color_scheme_dark: ' + pairedDark);
+  }
+  lines.push(
     '  style/hmrime_font_point: ' + s.fontSize,
     '  style/hmrime_dark_mode: ' + s.darkMode,
     '  style/hmrime_layout: ' + s.layout,
@@ -912,7 +931,7 @@ function serializeYaml(s: RimeSettings): string {
     '  hmrime/reset_seq: ' + (s.resetSeq ?? 0),
     '  hmrime/clear_seq: ' + (s.clearSeq ?? 0),
     ''
-  ];
+  );
   return lines.join('\n');
 }
 
