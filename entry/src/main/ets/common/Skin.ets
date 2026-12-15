@@ -621,7 +621,31 @@ function backdropFor(accent: string, hueHex: string, darkMode: boolean): string 
   return best;
 }
 
-/** 浅色 → 深色：纯白底（#FFFFFF）推导结果相对亮度 ≈1%，accent 对比度 ≥ 4.5 */
+/**
+ * 对比度收口：作者/推导的配色都要保证「字看得清」。
+ * 只调明度（色相不动），不过线才动——过线就原样返回，避免无谓改色。
+ */
+function ensureReadable(p: Palette): Palette {
+  const darkText: boolean = relativeLuminance(p.back) <= 0.5;
+  const text: string = contrastRatio(p.text, p.back) >= 4.5 ? p.text : readableOn(p.text, p.back, darkText, 4.5);
+  const darkHilite: boolean = relativeLuminance(p.hilite) <= 0.5;
+  const accent: string = contrastRatio(p.accent, p.hilite) >= 4.5 ? p.accent
+    : readableOn(p.accent, p.hilite, darkHilite, 4.5);
+  if (text === p.text && accent === p.accent) {
+    return p;
+  }
+  return {
+    back: p.back,
+    text: text,
+    accent: accent,
+    divider: p.divider,
+    hilite: p.hilite,
+    label: p.label,
+    comment: p.comment
+  } as Palette;
+}
+
+/** 浅色 → 深色：只动明度/饱和度、保持色相；推导结果再走一遍 ensureReadable 兜对比度 */
 export function deriveDarkPalette(light: Palette): Palette {
   const b: Hsl = hslOfRgb(rgbOfColor(light.back));
   const back: string = tune(b.h, Math.min(b.s, 0.30), 0.10);
@@ -686,9 +710,27 @@ function paletteOf(bag: Map<string, string>, bgr: boolean): Palette {
   const divider: string = pick('border_color', 'hilited_candidate_back_color', 'text_color');
   const labelColor: string = pick('label_color', 'text_color', '');
   const commentColor: string = pick('comment_text_color', 'text_color', '');
-  const bg: string = back.length > 0 ? back : '#FFFFFF';
-  const fg: string = text.length > 0 ? text : '#202124';
-  return {
+  // 兜底不再写死白底/深灰字：缺哪一侧就按已有颜色的色相推出来，
+  // 保证「导入的浅色皮肤深色模式不会变成白底黑字」这类情况有确定的落点。
+  let bg: string = back;
+  if (bg.length === 0) {
+    if (text.length > 0) {
+      const t: Hsl = hslOfRgb(rgbOfColor(text));
+      bg = tune(t.h, Math.min(t.s, 0.15), relativeLuminance(text) > 0.5 ? 0.10 : 0.97);
+    } else if (accent.length > 0) {
+      const a: Hsl = hslOfRgb(rgbOfColor(accent));
+      bg = tune(a.h, Math.min(a.s, 0.12), 0.97);
+    } else {
+      bg = tune(0, 0, 0.97);
+    }
+  }
+  let fg: string = text;
+  if (fg.length === 0) {
+    const b: Hsl = hslOfRgb(rgbOfColor(bg));
+    const darkBack: boolean = relativeLuminance(bg) <= 0.5;
+    fg = readableOn(tune(b.h, Math.min(b.s, 0.20), darkBack ? 0.92 : 0.14), bg, darkBack, 4.5);
+  }
+  return ensureReadable({
     back: bg,
     text: fg,
     accent: accent.length > 0 ? accent : fg,
@@ -696,7 +738,7 @@ function paletteOf(bag: Map<string, string>, bgr: boolean): Palette {
     hilite: hilite.length > 0 ? hilite : bg,
     label: labelColor.length > 0 ? labelColor : fg,
     comment: commentColor.length > 0 ? commentColor : fg
-  } as Palette;
+  } as Palette);
 }
 
 /** 浅色方案 id → 配对深色方案 id；没有配对时返回空串（Settings 写 style/color_scheme_dark 用） */
@@ -806,6 +848,14 @@ function schemesFromFlat(flat: Map<string, string>, custom: boolean, bgr: boolea
         hilog.info(DOMAIN, TAG, 'skin %{public}s dark derived from light back=%{public}s', id, darkPal.back);
       }
     }
+    // T1 兜底：作者标记的深色那侧也可能其实很亮（导入文件常见），这时按浅色推导一份，
+    // 保证深色模式下不是白底黑字；浅色那侧若本身偏暗则尊重作者原样，不改用户文件观感。
+    if (relativeLuminance(darkPal.back) >= 0.35) {
+      darkPal = deriveDarkPalette(lightPal);
+      hilog.info(DOMAIN, TAG, 'skin %{public}s dark side too bright, derived instead', id);
+    }
+    lightPal = ensureReadable(lightPal);
+    darkPal = ensureReadable(darkPal);
     out.push(mk(id, label, radius > 0 ? radius : styleDefaults.radius,
       lightPal.back, lightPal.text, lightPal.accent, lightPal.divider, lightPal.hilite,
       darkPal.back, darkPal.text, darkPal.accent, darkPal.divider, darkPal.hilite,
