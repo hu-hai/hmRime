@@ -115,7 +115,10 @@ struct Settings {
    * 例如「笔画」：设置页在扩展进程之外，看不到扩展进程的部署目录，只能靠 engine-data
    * 的 bundledSchemas() 提供清单。选中它走和已部署方案完全相同的切换路径。
    */
-  @State bundledNotDeployed: SchemaEntry[] = [];
+  @State bundled: BundledSchema[] = [];
+  /** 「随包方案」卡片行的 hover / 焦点 id（复用皮肤行的电脑端交互样式） */
+  @State hoverBundledId: string = '';
+  @State focusedBundledId: string = '';
   /** 外部方案导入结果 */
   @State importHint: string = '';
   /** Rime 配置文件导入结果（default.custom.yaml / weasel.custom.yaml 等） */
@@ -365,25 +368,34 @@ struct Settings {
   /**
    * 合并「随包但未部署」的方案：
    * - 已部署的照旧来自 scanSchemas（this.schemas，顺序不变）；
-   * - 未部署的按 id 去重后追加，只放进 bundledNotDeployed 给「随包方案」卡片用，
-   *   **不并进 this.schemas**——否则会混进「管理方案」的删除列表、也会让下拉多一条假的已部署项。
+   * - 未部署的保留 bundledSchemas() 的整个对象（id/name/listed/built/pendingCompile），
+   *   给「随包方案」卡片用；**不并进 this.schemas**——否则会混进「管理方案」的删除列表、
+   *   也会让下拉多一条假的已部署项。
    */
   private refreshBundledSchemas(): void {
     bundledSchemas(this.ctx).then((list: BundledSchema[]) => {
-      const deployed: string[] = [];
-      for (const sc of this.schemas) {
-        deployed.push(sc.id);
-      }
-      const rows: SchemaEntry[] = [];
-      for (const b of list) {
-        if (deployed.indexOf(b.id) < 0) {
-          rows.push({ id: b.id, label: this.bundledLabel(b) } as SchemaEntry);
-        }
-      }
-      this.bundledNotDeployed = rows;
+      this.bundled = list;
     }).catch((e: Error) => {
       hilog.warn(DOMAIN, TAG, 'bundled schemas failed: %{public}s', e.message);
     });
+  }
+
+  /** 卡片要显示的随包方案：去掉 scanSchemas 已经列出的（已部署），其余都列都允许点 */
+  private bundledUndeployed(): BundledSchema[] {
+    const out: BundledSchema[] = [];
+    for (const b of this.bundled) {
+      let deployed: boolean = false;
+      for (const sc of this.schemas) {
+        if (sc.id === b.id) {
+          deployed = true;
+          break;
+        }
+      }
+      if (!deployed) {
+        out.push(b);
+      }
+    }
+    return out;
   }
 
   /**
@@ -397,6 +409,11 @@ struct Settings {
     return b.name;
   }
 
+  /** 副标题：还没编出产物时提示首次选择要等编译（约 15 秒） */
+  private bundledSubtitle(b: BundledSchema): string {
+    return b.pendingCompile ? '首次选择需编译，约 15 秒' : '';
+  }
+
   /**
    * 选一个随包但还没部署的方案：走和「当前方案」下拉完全相同的切换路径
    * （apply → saveSettings → 引擎侧收到设置后自己部署），不新造部署逻辑。
@@ -404,10 +421,16 @@ struct Settings {
    * 不置 loading、不禁点：引擎侧对同一方案的重复切换已有 in-flight 去重，
    * 编译期间再点一次只是再发一次同样的设置，不会排队也不会卡 UI。
    */
-  private pickBundledSchema(row: SchemaEntry): void {
-    this.schemaId = row.id;
-    this.apply(this.next(2, 0, row.id), '方案 ' + row.label);
-    promptAction.showToast({ message: '首次使用该方案需编译，约 10 秒' });
+  private pickBundledSchema(b: BundledSchema): void {
+    const label: string = this.bundledLabel(b);
+    this.schemaId = b.id;
+    // 与「当前方案」下拉同一条链路：saveSettings → 引擎 applyLiveSettings
+    // （其中已包含 ensureSchemaListed + scheduleLazySchemaDeploy，见 RimeEngine.ets:2561-2591），
+    // 面板那侧会推「部署中…」，设置页不重复造状态。
+    this.apply(this.next(2, 0, b.id), '方案 ' + label);
+    if (b.pendingCompile) {
+      promptAction.showToast({ message: '首次使用该方案需编译，约 15 秒' });
+    }
   }
 
   /** 选择并导入外部方案（官方 .zip 包、单个 yaml、码表文件均可） */
@@ -948,9 +971,9 @@ struct Settings {
       }
     }
     // 刚选了随包未部署的方案：它还没进已部署列表，用随包清单兜一下，别显示成裸 id
-    for (const sc of this.bundledNotDeployed) {
-      if (sc.id === this.schemaId) {
-        return sc.label + '（随包）';
+    for (const b of this.bundled) {
+      if (b.id === this.schemaId) {
+        return this.bundledLabel(b) + '（随包）';
       }
     }
     return this.schemaId;
@@ -1261,22 +1284,73 @@ build() {
         .width('100%')
         .cardShell()
       }
-      if (this.bundledNotDeployed.length > 0) {
+      if (this.bundledUndeployed().length > 0) {
         ListItem() {
           this.sectionTitle('随包方案')
         }
         ListItem() {
           Column() {
-            ForEach(this.bundledNotDeployed, (row: SchemaEntry, index: number) => {
+            // 主文案=方案名；pendingCompile（还没编出产物）时第二行给次级色副标题提示耗时。
+            // 行高保持 46vp 不变；hover/focus 复用皮肤行那套（interactive_hover + 2vp 描边）。
+            ForEach(this.bundledUndeployed(), (b: BundledSchema, index: number) => {
               if (index > 0) {
                 this.rowSep()
               }
-              PcLinkRow({
-                label: row.label,
-                value: '随包 · 首次选择需编译',
-                onTap: () => { this.pickBundledSchema(row); }
+              Row({ space: 8 }) {
+                Column({ space: 2 }) {
+                  Text(this.bundledLabel(b))
+                    .fontSize($r('sys.float.ohos_id_text_size_body1'))
+                    .fontColor($r('sys.color.font_primary'))
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  if (b.pendingCompile) {
+                    Text(this.bundledSubtitle(b))
+                      .fontSize($r('sys.float.ohos_id_text_size_caption'))
+                      .fontColor($r('sys.color.font_secondary'))
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  }
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+                SymbolGlyph($r('sys.symbol.chevron_right'))
+                  .fontSize($r('sys.float.ohos_id_text_size_body2'))
+                  .fontColor([$r('sys.color.font_tertiary')])
+              }
+              .width('100%')
+              .height(46)
+              .padding({ left: 8, right: 8 })
+              .borderRadius($r('sys.float.corner_radius_level8'))
+              .backgroundColor(this.hoverBundledId === b.id ? $r('sys.color.interactive_hover') : Color.Transparent)
+              .border({
+                width: this.focusedBundledId === b.id ? 2 : 0,
+                color: $r('sys.color.comp_background_emphasize'),
+                radius: $r('sys.float.corner_radius_level8')
               })
-            }, (row: SchemaEntry) => row.id)
+              .onHover((isHover: boolean) => {
+                if (isHover) {
+                  this.hoverBundledId = b.id;
+                } else if (this.hoverBundledId === b.id) {
+                  this.hoverBundledId = '';
+                }
+              })
+              .focusable(true)
+              .onFocus(() => { this.focusedBundledId = b.id; })
+              .onBlur(() => {
+                if (this.focusedBundledId === b.id) {
+                  this.focusedBundledId = '';
+                }
+              })
+              .onKeyEvent((event: KeyEvent) => {
+                if (event.type === KeyType.Down &&
+                  (event.keyCode === KeyCode.KEYCODE_ENTER || event.keyCode === KeyCode.KEYCODE_NUMPAD_ENTER ||
+                    event.keyCode === KeyCode.KEYCODE_SPACE)) {
+                  this.pickBundledSchema(b);
+                  event.stopPropagation();
+                }
+              })
+              .onClick(() => { this.pickBundledSchema(b); })
+            }, (b: BundledSchema) => b.id)
           }
           .width('100%')
           .cardShell()
