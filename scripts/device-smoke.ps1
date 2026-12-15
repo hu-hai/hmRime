@@ -122,6 +122,32 @@ function Get-LayoutNodes {
     return $script:layoutNodes
 }
 
+# ---- layout text assertions（dumpLayout 文本断言，用于「选中态画在谁身上」这类问题）------
+# 用例写法：
+#   "layoutExpect": [{ "text": "皮肤列表" }, { "text": "鸿蒙墨韵·浅", "mark": "✓" }]
+#   "layoutReject": [{ "text": "素白", "mark": "✓" }]
+# text：dumpLayout 里必须出现（先精确匹配，再子串）；带 mark 时该标记必须与 text **同一行**
+# 且在其右侧——「默认皮肤是否被选中」只有看 ✓ 落在哪一行才判得出来，光看文本出现过会假 PASS。
+function Resolve-LayoutNode {
+    param($Nodes, [string]$Text)
+    $hit = @($Nodes | Where-Object { $_.text -eq $Text -and $_.x2 -gt $_.x1 })
+    if ($hit.Count -eq 0) { $hit = @($Nodes | Where-Object { $_.text.Contains($Text) -and $_.x2 -gt $_.x1 }) }
+    return $hit
+}
+function Get-NodesByText {
+    param($Nodes, [string]$Text)
+    return @($Nodes | Where-Object { $_.text -eq $Text -and $_.x2 -gt $_.x1 })
+}
+# 同一行判定：纵向中心距 <= max(8, 较矮节点高度的一半)。字号/行高不同也能判，但不会跨行误判。
+function Test-SameRow {
+    param($A, $B)
+    $ay = ($A.y1 + $A.y2) / 2
+    $by = ($B.y1 + $B.y2) / 2
+    $h = [Math]::Min($A.y2 - $A.y1, $B.y2 - $B.y1)
+    $tol = [Math]::Max(8, $h / 2)
+    return ([Math]::Abs($ay - $by) -le $tol)
+}
+
 function Tap-Node {
     param([string]$Query, [switch]$Own)
     $typeQ = ''
@@ -376,6 +402,52 @@ foreach ($budget in @($one.maxMs)) {
         $fails += "maxMs: '$pat' 用了 ${ms}ms，超出预算 ${limit}ms"
     } else {
         Write-Host ('[smoke] maxMs OK: {0} {1}ms <= {2}ms' -f $pat, $ms, $limit)
+    }
+}
+
+# ---- 布局文本断言：dumpLayout + 同标记判定（选中态在谁身上） ----------------------
+if (@($one.layoutExpect).Count -gt 0 -or @($one.layoutReject).Count -gt 0) {
+    $nodes = Get-LayoutNodes -Force
+    Write-Host ('[smoke] layout nodes={0} (dump: .tmp\smoke-layout-live.json)' -f $nodes.Count)
+    foreach ($exp in @($one.layoutExpect)) {
+        if (-not $exp) { continue }
+        $t = [string]$exp.text
+        $hits = @(Resolve-LayoutNode -Nodes $nodes -Text $t)
+        if ($hits.Count -eq 0) { $fails += "layout: 找不到文本「$t」"; continue }
+        if ([string]$exp.mark -ne '') {
+            $mark = [string]$exp.mark
+            $okMark = $false
+            $marks = @(Get-NodesByText -Nodes $nodes -Text $mark)
+            foreach ($mn in $marks) {
+                foreach ($tn in $hits) {
+                    if ((Test-SameRow -A $tn -B $mn) -and ($mn.x1 -ge $tn.x1)) { $okMark = $true }
+                }
+            }
+            if ($okMark) { Write-Host ('[smoke] layout OK: 「{0}」行内有「{1}」' -f $t, $mark) }
+            else { $fails += "layout: 「$t」同一行没有选中标记「$mark」（marks=$($marks.Count)）" }
+        } else {
+            Write-Host ('[smoke] layout OK: 找到「{0}」' -f $t)
+        }
+    }
+    foreach ($rej in @($one.layoutReject)) {
+        if (-not $rej) { continue }
+        $t = [string]$rej.text
+        $hits = @(Resolve-LayoutNode -Nodes $nodes -Text $t)
+        if ($hits.Count -eq 0) { continue }
+        if ([string]$rej.mark -ne '') {
+            $mark = [string]$rej.mark
+            $bad = $false
+            $marks = @(Get-NodesByText -Nodes $nodes -Text $mark)
+            foreach ($mn in $marks) {
+                foreach ($tn in $hits) {
+                    if ((Test-SameRow -A $tn -B $mn) -and ($mn.x1 -ge $tn.x1)) { $bad = $true }
+                }
+            }
+            if ($bad) { $fails += "layout: 「$t」不该带选中标记「$mark」" }
+            else { Write-Host ('[smoke] layout OK: 「{0}」没有「{1}」' -f $t, $mark) }
+        } else {
+            $fails += "layout: 不该出现的文本「$t」出现了"
+        }
     }
 }
 

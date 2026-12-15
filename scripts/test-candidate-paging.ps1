@@ -537,3 +537,41 @@ if ($engineSrc2.IndexOf('fallback to luna_pinyin') -lt 0) {
   throw 'RimeEngine.ets: 缺 schema missing fallback to luna_pinyin 日志'
 }
 Write-Host 'ALL LAZY FUZHU REGISTRATION TESTS PASSED'
+# ---------------------------------------------------------------------------
+# 30) 默认成对皮肤口径（2026-12-15 882ff9d）：鸿蒙墨韵·浅是默认方案，深色方案只作配对
+# 锁三处：weasel.json 的两个方案 + 配对行；Skin.ets 的 DEFAULT_SKIN_ID / pairedDarkIdOf
+# 入口（各恰好 1 处，措辞锁定）；随包 default.custom.yaml 两行方案与 Settings 默认值一致。
+# 不锁皮肤列表顺序与 UI 文案——那是真机 smoke 的活（default-skin 用例看 dumpLayout 文本）。
+# ---------------------------------------------------------------------------
+$skinSrcP = Get-Content -Raw -Encoding UTF8 'entry/src/main/ets/common/Skin.ets'
+
+$defaultSkinId = 'harmony_ink_light'
+$n = ([regex]::Matches($skinSrcP, [regex]::Escape("export const DEFAULT_SKIN_ID: string = '$defaultSkinId';"))).Count
+if ($n -ne 1) { throw "Skin.ets: 「export const DEFAULT_SKIN_ID: string = '$defaultSkinId';」应恰好 1 次，实际 $n" }
+$n = ([regex]::Matches($skinSrcP, [regex]::Escape('export function pairedDarkIdOf(id: string): string'))).Count
+if ($n -ne 1) { throw "Skin.ets: pairedDarkIdOf 导出签名应恰好 1 次，实际 $n（措辞/签名被改）" }
+# 配对表里必须注册「默认皮肤 -> 深色方案」，否则设置页写盘会把 harmony_ink_light 单独存成无配对
+$pairReg = "skinDarkIds.set(DEFAULT_SKIN_ID, 'harmony_ink_dark');"
+if ($skinSrcP.IndexOf($pairReg) -lt 0) { throw "Skin.ets: 缺默认皮肤深色配对注册「$pairReg」" }
+
+# weasel.json：两个方案都在；配对写在 patch 级两行，条目内部只有 dark 布尔
+$weaselP = Get-Content -Raw -Encoding UTF8 'entry/src/main/resources/rawfile/skin/weasel.json' | ConvertFrom-Json
+if ($weaselP.patch.'style/color_scheme' -ne $defaultSkinId) { throw "weasel.json: style/color_scheme 应为 $defaultSkinId" }
+if ($weaselP.patch.'style/color_scheme_dark' -ne 'harmony_ink_dark') { throw 'weasel.json: style/color_scheme_dark 应为 harmony_ink_dark' }
+$skinLight = $weaselP.patch.preset_color_schemes.harmony_ink_light
+$skinDark = $weaselP.patch.preset_color_schemes.harmony_ink_dark
+if ($null -eq $skinLight -or $null -eq $skinDark) { throw 'weasel.json: 缺 harmony_ink_light / harmony_ink_dark 方案条目' }
+if ($skinLight.dark -ne $false) { throw 'weasel.json: harmony_ink_light 不能标 dark（浅色方案被标成暗色会导致对比度翻转）' }
+if ($skinDark.dark -ne $true) { throw 'weasel.json: harmony_ink_dark 必须 dark:true（否则系统切暗色时不会自动换）' }
+if ($skinLight.name -notmatch '鸿蒙墨韵·浅') { throw "weasel.json: 浅色方案名被改：$($skinLight.name)" }
+if ($skinDark.name -notmatch '鸿蒙墨韵·深') { throw "weasel.json: 深色方案名被改：$($skinDark.name)" }
+
+# Settings.ets 默认值必须引用常量而不是再写一遍字面量（否则两处漂移没有编译器拦）
+$settingsCommon3 = Get-Content -Raw -Encoding UTF8 'entry/src/main/ets/common/Settings.ets'
+if ($settingsCommon3.IndexOf('skin: DEFAULT_SKIN_ID,') -lt 0) { throw 'Settings.ets: DEFAULT_SETTINGS.skin 应引用 DEFAULT_SKIN_ID' }
+
+# 随包 default.custom.yaml 两行方案与默认值一致
+$customP = Get-Content -Raw -Encoding UTF8 'entry/src/main/resources/rawfile/rime/default.custom.yaml'
+if ($customP.IndexOf("  style/color_scheme: $defaultSkinId") -lt 0) { throw "default.custom.yaml: 缺「style/color_scheme: $defaultSkinId」" }
+if ($customP.IndexOf('  style/color_scheme_dark: harmony_ink_dark') -lt 0) { throw 'default.custom.yaml: 缺「style/color_scheme_dark: harmony_ink_dark」' }
+Write-Host 'ALL DEFAULT SKIN TESTS PASSED'
