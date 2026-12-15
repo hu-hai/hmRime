@@ -99,4 +99,38 @@
     "note": "shell 步骤把系统设置切到前台制造失焦（必须带 -a，否则 10103101 implicit launch 失败）；2026-12-15 实测：切走时系统不回调 inputStop，只有 keyboardHide；扩展改为在 keyboardHide 兜底结束会话（`endSession('keyboardHide')`），本用例断言兜底日志。",
     "status": "calibrated"
   }
+,
+  {
+    "name": "lazy-fuzhu-first-select",
+    "desc": "设置页首次选「自然码双拼·辅码」→ 应懒登记进 schema_list 并在现场编译一次（耗时 <16s）；已编译过/未清数据的设备自动 SKIP 并说明原因",
+    "bundle": "org.hmrime.ime",
+    "ability": "EntryAbility",
+    "steps": [
+      "wait:1200",
+      "tapNode:Select=", "wait:1000",
+      "tapNode:Option=自然码双拼·辅码", "wait:1000",
+      "wait:22000"
+    ],
+    "expect": [
+      "lazy schema double_pinyin_fuzhu: registered into schema_list, compiling once",
+      "lazy schema double_pinyin_fuzhu ready ms="
+    ],
+    "reject": [
+      "lazy schema double_pinyin_fuzhu deploy incomplete",
+      "schema switch failed: want=double_pinyin_fuzhu",
+      "lazy schema double_pinyin_fuzhu: register into schema_list FAILED"
+    ],
+    "maxMs": [{ "pattern": "lazy schema double_pinyin_fuzhu ready ms=", "limit": 16000 }],
+    "skipIfDeviceFiles": [
+      "/data/app/el2/100/base/org.hmrime.ime/haps/entry/files/rime-user/build/double_pinyin_fuzhu.schema.yaml",
+      "/data/app/el2/100/base/org.hmrime.ime/files/rime-user/build/double_pinyin_fuzhu.schema.yaml"
+    ],
+    "skipUnless": {
+      "pattern": "lazy schema double_pinyin_fuzhu",
+      "whenPresent": "switch schema to double_pinyin_fuzhu => true",
+      "reason": "设备上已有 fuzhu 编译产物（非首装，未清数据）：没有走懒编译路径，本用例只验证首装懒登记，清 App 数据后重跑。"
+    },
+    "note": "懒登记口径（dd5a06c）：自然码双拼·辅码首装不进 schema_list，首次选中才登记并现场编译；日志只有 registered-into-schema_list(1条) + ready ms=N(1条)，断言 ready 且 <16000ms，用来兜住「编译成功但慢成 30s」的回归。reject 三条对应失败路径（部署不完整/切换返回 false/登记失败）。跑完会把设置里的方案留在 fuzhu，建议放在最后跑。",
+    "status": "unverified"
+  }
 ]

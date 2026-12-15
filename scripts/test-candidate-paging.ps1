@@ -470,3 +470,70 @@ if ($commonSettings.Substring($skipIdx, $persistIdx - $skipIdx).IndexOf('} else 
   throw 'Settings.ets: heal skipped 与 persistSettings 之间缺少 `} else {`（pending 与自愈可能被并进同一分支）'
 }
 Write-Host 'ALL PENDING LAZY SCHEMA TESTS PASSED'
+# ---------------------------------------------------------------------------
+# 29) 懒登记口径（2026-12-15 dd5a06c）：自然码双拼·辅码首装不进 schema_list，首次选中才登记
+# 成功路径的日志只有两句（各恰好 1 次），改措辞/加第三种写法都会在这里先炸；另外把
+# 「随包 default.yaml / 随包 default.custom.yaml / Settings.ets 兜底 / RimeEngine.ets 兜底」
+# 四处清单都锁成 luna+double、不含 fuzhu（防漏改一处）。
+# ---------------------------------------------------------------------------
+$engineSrc2 = Get-Content -Raw -Encoding UTF8 'entry/src/main/ets/common/RimeEngine.ets'
+$engineDataSrc = Get-Content -Raw -Encoding UTF8 'entry/src/main/ets/common/EngineData.ets'
+$commonSettings2 = Get-Content -Raw -Encoding UTF8 'entry/src/main/ets/common/Settings.ets'
+
+$lazyLogs = @(
+  'lazy schema %{public}s: registered into schema_list, compiling once (build artifact missing)',
+  'lazy schema %{public}s ready ms=%{public}d engine=%{public}s'
+)
+foreach ($log in $lazyLogs) {
+  $n = ([regex]::Matches($engineSrc2, [regex]::Escape($log))).Count
+  if ($n -ne 1) { throw "RimeEngine.ets: 懒登记成功日志「$log」应恰好 1 次，实际 $n（措辞被改/多次打印都会在这里炸）" }
+}
+# 成功路径不允许第三种措辞：这两个片段只能各出现在上面那一句里
+foreach ($word in @('compiling once', 'ready ms=')) {
+  $n = ([regex]::Matches($engineSrc2, [regex]::Escape($word))).Count
+  if ($n -ne 1) { throw "RimeEngine.ets: 懒登记成功路径关键词「$word」应只出现 1 次，实际 $n" }
+}
+# 备份跳过索引产物的计数日志（77508c2 同批）：没有这行说明 guard backup 又回头拷 100MB
+if ($engineDataSrc.IndexOf('guard backup skipped artifacts count=%{public}d') -lt 0) {
+  throw 'EngineData.ets: 缺 guard backup skipped artifacts count= 日志（备份不再跳过索引产物？）'
+}
+
+# 四处兜底都不含 fuzhu。注意**不能**整文件 grep：这几个文件在注释里合法提到 fuzhu，
+# 所以按「非注释行的 schema 列表项」与「兜底字面量」分别断言。
+function Get-SchemaListIds {
+  param([string]$Text)
+  $ids = @()
+  foreach ($raw in ($Text -split "`n")) {
+    $line = $raw
+    $hash = $line.IndexOf('#')
+    if ($hash -ge 0) { $line = $line.Substring(0, $hash) }
+    $mm = [regex]::Match($line, '^\s*-\s*\{?\s*schema\s*:\s*([A-Za-z0-9_./-]+)')
+    if ($mm.Success) { $ids += $mm.Groups[1].Value }
+  }
+  return $ids
+}
+$yamlFiles = @(
+  @{ Name = 'default.yaml'; Text = (Get-Content -Raw -Encoding UTF8 'entry/src/main/resources/rawfile/rime/default.yaml') },
+  @{ Name = 'default.custom.yaml'; Text = (Get-Content -Raw -Encoding UTF8 'entry/src/main/resources/rawfile/rime/default.custom.yaml') }
+)
+foreach ($pair in $yamlFiles) {
+  $ids = Get-SchemaListIds -Text $pair.Text
+  if ($ids -contains 'double_pinyin_fuzhu') { throw "$($pair.Name): schema_list 含 fuzhu（首次选中才该懒登记）" }
+  foreach ($need in @('luna_pinyin', 'double_pinyin')) {
+    if ($ids -notcontains $need) { throw "$($pair.Name): schema_list 缺 $need" }
+  }
+}
+# Settings.ets：默认 patch 的兜底清单
+$patchFallback = "lines: ['  schema_list:', '    - schema: luna_pinyin', '    - schema: double_pinyin']"
+if ($commonSettings2.IndexOf($patchFallback) -lt 0) { throw 'Settings.ets: patch 兜底清单被改（应仍为 luna+double）' }
+# RimeEngine.ets：listText 兜底清单同样只含 luna+double
+$engineFallback = "listText = '  schema_list:\n    - schema: luna_pinyin\n    - schema: double_pinyin';"
+if ($engineSrc2.IndexOf($engineFallback) -lt 0) { throw 'RimeEngine.ets: 兜底 schema_list 被改（应仍为 luna+double）' }
+# RimeEngine.ets：方案缺失时降级目标是 luna_pinyin（绝不能是 fuzhu），且日志口径还在
+if (([regex]::Matches($engineSrc2, "schema: 'luna_pinyin',")).Count -ne 1) {
+  throw "RimeEngine.ets: 降级兜底应恰好一处 schema: 'luna_pinyin',"
+}
+if ($engineSrc2.IndexOf('fallback to luna_pinyin') -lt 0) {
+  throw 'RimeEngine.ets: 缺 schema missing fallback to luna_pinyin 日志'
+}
+Write-Host 'ALL LAZY FUZHU REGISTRATION TESTS PASSED'

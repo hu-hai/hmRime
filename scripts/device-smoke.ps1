@@ -234,6 +234,26 @@ if ($List -or -not $Case) { Show-Cases $cases; if (-not $Case) { Write-Host 'pas
 $one = $cases | Where-Object { $_.name -eq $Case }
 if (-not $one) { throw "case not found: $Case (use -List)" }
 
+# ---- 可选：设备状态不满足时 SKIP 而不是 FAIL --------------------------------------
+# 只对声明了 skipIfDeviceFiles 的用例生效：文件存在说明该方案早就编译过，
+# 「首装懒登记」这条路径根本不会被走到，此时 FAIL 只会误导。
+$skipReason = ''
+foreach ($f in @($one.skipIfDeviceFiles)) {
+    if (-not $f) { continue }
+    $hit = @(Invoke-Hdc "ls $f")
+    $joined = $hit -join ' '
+    if ($joined -and $joined -notmatch 'No such file|not found|Permission denied') {
+        $skipReason = "设备上已有 $f（该方案早编译过，懒编译路径不会触发）"
+        break
+    }
+}
+if ($skipReason -ne '') {
+    Write-Host ('=== {0} : SKIP ===' -f $one.name)
+    Write-Host " - $skipReason"
+    Write-Host '[smoke] 需清 App 数据（不要 bm uninstall，会连用户词/设置一起删）后重跑才能验证首装懒登记'
+    exit 0
+}
+
 if (-not $SkipInstall) {
     if (-not (Test-Path $Hap)) { throw "hap not found: $Hap (build first)" }
     Write-Host "[smoke] installing $Hap"
@@ -334,6 +354,44 @@ if ($one.expectCandidateAfter) {
     }
 }
 
+# ---- 耗时预算断言：命中行必须能在 limit 毫秒内完成 -------------------------------
+# 用例写法：maxMs: [{ "pattern": "lazy schema double_pinyin_fuzhu ready ms=", "limit": 16000 }]
+foreach ($budget in @($one.maxMs)) {
+    if (-not $budget) { continue }
+    $pat = [string]$budget.pattern
+    $limit = [int]$budget.limit
+    $hits = @($lines | Where-Object { $_.Contains($pat) })
+    if ($hits.Count -eq 0) {
+        $fails += "maxMs: 日志里没有包含 '$pat' 的行"
+        continue
+    }
+    $ms = -1
+    foreach ($h in $hits) {
+        $mm = [regex]::Match($h, 'ms=(\d+)')
+        if ($mm.Success) { $ms = [int]$mm.Groups[1].Value }
+    }
+    if ($ms -lt 0) {
+        $fails += "maxMs: '$pat' 命中行里没有 ms= 数字"
+    } elseif ($ms -gt $limit) {
+        $fails += "maxMs: '$pat' 用了 ${ms}ms，超出预算 ${limit}ms"
+    } else {
+        Write-Host ('[smoke] maxMs OK: {0} {1}ms <= {2}ms' -f $pat, $ms, $limit)
+    }
+}
+
+# ---- 未走懒编译 → SKIP（未清数据的设备上这个用例本来就验证不到） -------------------
+if ($one.skipUnless -and $fails.Count -gt 0) {
+    $su = $one.skipUnless
+    $need = [string]$su.pattern
+    $when = [string]$su.whenPresent
+    if ($need -ne '' -and $text.IndexOf($need) -lt 0 -and $when -ne '' -and $text.IndexOf($when) -ge 0) {
+        Write-Host ('=== {0} : SKIP ===' -f $one.name)
+        Write-Host (' - {0}' -f [string]$su.reason)
+        Write-Host '--- evidence (max 8 lines) ---'
+        $lines | Select-Object -Last 8 | ForEach-Object { Write-Host "  $_" }
+        exit 0
+    }
+}
 Write-Host ('=== {0} : {1} ===' -f $one.name, $(if ($fails.Count -eq 0) { 'PASS' } else { 'FAIL' }))
 if ($fails.Count -gt 0) { $fails | ForEach-Object { Write-Host " - $_" } }
 Write-Host '--- evidence (max 8 lines) ---'

@@ -307,3 +307,134 @@ test('stripComment：引号里的 # 不算注释', () => {
   assert.equal(stripComment('page_size: 9  # 候选数'), 'page_size: 9  ');
   assert.equal(stripComment('hmrime/schema: stroke'), 'hmrime/schema: stroke');
 });
+
+// ===================== 懒登记口径（2026-12-15 dd5a06c） =====================
+// `double_pinyin_fuzhu`（自然码双拼·辅码）的策略：源表随包、设置页展示保留，但**默认不进
+// schema_list**——它的 98MB 表要现场编译约 15s，不该让所有首装用户付这笔钱；用户第一次选中
+// 时由 RimeEngine.scheduleLazySchemaDeploy 懒登记 + 现场部署一次。下面分别钉住
+// 「展示保留 / 登记移除 / 随包清单不含 / 兜底不含」四件事，任何一处漏改都会 FAIL。
+
+const RIME = 'entry/src/main/resources/rawfile/rime/';
+const ETS_COMMON = 'entry/src/main/ets/common/';
+
+function repoText(rel) {
+  return readFileSync(new URL('../' + rel, import.meta.url), 'utf8');
+}
+
+test('SchemeImport：fuzhu 展示保留（BUILTIN_SCHEMAS）、登记移除（BUILTIN_SCHEMA_IDS）', () => {
+  const src = repoText(ETS_COMMON + 'SchemeImport.ets');
+  const listBlock = src.match(/export const BUILTIN_SCHEMAS[^=]*=\s*\[[\s\S]*?\n\];/);
+  const idsBlock = src.match(/export const BUILTIN_SCHEMA_IDS[^=]*=\s*\[[\s\S]*?\];/);
+  assert.ok(listBlock, '没解析到 BUILTIN_SCHEMAS 块（设置页/状态栏的展示清单）');
+  assert.ok(idsBlock, '没解析到 BUILTIN_SCHEMA_IDS 块（默认登记进 schema_list 的清单）');
+  assert.ok(
+    listBlock[0].includes("'double_pinyin_fuzhu'"),
+    'BUILTIN_SCHEMAS 必须保留 fuzhu：展示清单里丢了，设置页就选不到它',
+  );
+  assert.ok(listBlock[0].includes("'luna_pinyin'") && listBlock[0].includes("'double_pinyin'"));
+  assert.equal(
+    idsBlock[0].includes("'double_pinyin_fuzhu'"),
+    false,
+    'BUILTIN_SCHEMA_IDS 不能含 fuzhu：首装不该替所有人编 98MB 表',
+  );
+  assert.ok(idsBlock[0].includes("'luna_pinyin'") && idsBlock[0].includes("'double_pinyin'"));
+});
+
+// 解析 rime yaml 里的 schema_list（支持 `- schema: x` 与 `- {schema: x}`，跳过注释行）
+export function parseSchemaListYaml(text) {
+  const lines = text.split('\n');
+  let start = -1;
+  let indent = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].replace(/\r$/, '').match(/^(\s*)schema_list:\s*$/);
+    if (m) {
+      start = i;
+      indent = m[1].length;
+      break;
+    }
+  }
+  if (start < 0) {
+    return [];
+  }
+  const out = [];
+  for (let i = start + 1; i < lines.length; i++) {
+    const raw = stripComment(lines[i].replace(/\r$/, ''));
+    const t = raw.trim();
+    if (t.length === 0) {
+      continue;
+    }
+    const lead = raw.length - raw.replace(/^\s+/, '').length;
+    if (!t.startsWith('-')) {
+      if (lead <= indent) {
+        break;
+      }
+      continue;
+    }
+    if (lead <= indent) {
+      break;
+    }
+    const m = t.match(/^-\s*\{?\s*schema\s*:\s*([A-Za-z0-9_./-]+)/);
+    if (m) {
+      out.push(m[1]);
+    }
+  }
+  return out;
+}
+
+test('parseSchemaListYaml 本身可证伪（解析器坏掉时下面两条就失去意义）', () => {
+  assert.deepEqual(parseSchemaListYaml('schema_list:\n  - schema: a\n  - schema: b\n'), ['a', 'b']);
+  assert.deepEqual(
+    parseSchemaListYaml('patch:\n  schema_list:\n    - {schema: a}\n    - {schema: b}\n  other: 1\n'),
+    ['a', 'b'],
+    '嵌套块里遇到同级其它键要停',
+  );
+  assert.deepEqual(parseSchemaListYaml('schema_list:\n  - schema: a  # 注释\n'), ['a']);
+  assert.deepEqual(parseSchemaListYaml('patch:\n  page_size: 9\n'), []);
+});
+
+test('随包 default.yaml / default.custom.yaml 的 schema_list 不含 fuzhu', () => {
+  for (const f of ['default.yaml', 'default.custom.yaml']) {
+    const ids = parseSchemaListYaml(repoText(RIME + f));
+    assert.ok(ids.length >= 2, `${f}: schema_list 只解析到 ${ids.length} 项`);
+    assert.ok(ids.includes('luna_pinyin'), `${f}: schema_list 缺 luna_pinyin`);
+    assert.ok(ids.includes('double_pinyin'), `${f}: schema_list 缺 double_pinyin`);
+    assert.equal(
+      ids.includes('double_pinyin_fuzhu'),
+      false,
+      `${f}: schema_list 不能含 fuzhu（首次选中才懒登记）`,
+    );
+  }
+});
+
+test('EngineData DATA_VERSION=41、与 MANIFEST dataVersion 同源，prebuild 仍 7 项', () => {
+  const eng = repoText(ETS_COMMON + 'EngineData.ets');
+  assert.ok(/const DATA_VERSION = '41';/.test(eng), "EngineData.ets 的 DATA_VERSION 应为 '41'");
+  const man = JSON.parse(repoText(RIME + 'MANIFEST.json'));
+  assert.equal(man.dataVersion, 'd875ccb1eb5b8', 'MANIFEST.dataVersion 变了就要同步确认 EngineData 的兜底');
+  // gen-manifest --bump 的派生关系：dataVersion = 'd' + dataHash 前 12 位。
+  // 关系断掉说明清单不是由 tools/update-rime-data.ps1 生成的（手改过），预编译校验会失准。
+  assert.equal(
+    man.dataHash.slice(0, 12),
+    man.dataVersion.replace(/^d/, ''),
+    'MANIFEST.dataVersion 应等于 dataHash 前 12 位（清单派生关系被破坏）',
+  );
+  assert.equal(man.prebuild.length, 7, `MANIFEST.prebuild 应为 7 项，实际 ${man.prebuild.length}`);
+  assert.ok(man.prebuild.every((e) => typeof e.name === 'string' && e.name.length > 0));
+});
+
+test('EngineData 备份跳过索引产物：skipArtifacts + 三后缀 + 调用点传 true', () => {
+  const eng = repoText(ETS_COMMON + 'EngineData.ets');
+  for (const needle of [
+    'function isIndexArtifact(name: string): boolean',
+    "name.endsWith('.table.bin') || name.endsWith('.prism.bin') || name.endsWith('.reverse.bin')",
+    'function copyTree(src: string, dst: string, skipArtifacts: boolean = false, skipped: number[] = []): boolean',
+    'if (skipArtifacts && isIndexArtifact(name)) {',
+    'copyTree(build, buildBackupDir(userDir), true, skipped)',
+    'guard backup skipped artifacts count=%{public}d',
+  ]) {
+    assert.ok(eng.includes(needle), `EngineData.ets 里找不到「${needle}」`);
+  }
+  // 反向：guard backup 处必须真的跳过，写 false 就等于又拷 100MB
+  assert.equal(eng.includes('copyTree(build, buildBackupDir(userDir), false'), false,
+    'guard backup 的 copyTree 第三参必须是 true（跳过索引产物）');
+});
