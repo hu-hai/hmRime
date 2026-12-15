@@ -46,6 +46,24 @@ const CUSTOM_CHAR_W = 13;
 const CUSTOM_PAD = 16;
 
 /**
+ * 状态栏 chip 配色：只跟系统深浅，与皮肤解耦（取值与候选面板 Panel.ets 的 chip 一致，
+ * 避免两处观感打架）。2026-12-15 用户反馈「chip 仍是白底皮肤蓝」，根因是这里用了
+ * colors().accent（皮肤色）；现改为固定两套。
+ */
+const CHIP_BACK_LIGHT = '#FFFFFF';
+const CHIP_BACK_DARK = '#2E2E2E';
+const CHIP_GLYPH_LIGHT = '#007DFF';
+const CHIP_GLYPH_DARK = '#5EA0FF';
+const CHIP_STROKE_LIGHT = '#1A000000';
+const CHIP_STROKE_DARK = '#1AFFFFFF';
+/** 按下：底色再加深 8%（白 #FFFFFF→#EBEBEB，深 #2E2E2E→#2A2A2A） */
+const CHIP_BACK_PRESSED_LIGHT = '#EBEBEB';
+const CHIP_BACK_PRESSED_DARK = '#2A2A2A';
+/** 激活：chip 蓝 12% 叠加（8 位 alpha：0x1F ≈ 12%） */
+const CHIP_ACTIVE_LIGHT = '#1F007DFF';
+const CHIP_ACTIVE_DARK = '#1F5EA0FF';
+
+/**
  * 状态窗槽位：以后要往状态窗加「快捷设置 / 功能入口」，只需要
  *   push 一个 StatusItem（kind='custom'）到 setExtraItems 的数组里，
  * 宽度会自动重算，不需要改布局代码。
@@ -158,6 +176,8 @@ struct StatusBarPanel {
   /** 已请求的宽度，避免同一宽度反复 resize */
   private reqW: number = 0;
   private timer: number = -1;
+  /** pull() 轮询计数：每 4 拍（约 480ms）重算一次深浅，系统切主题不必重进面板 */
+  private darkTick: number = 0;
 
   aboutToAppear(): void {
     this.loadStyle();
@@ -214,6 +234,56 @@ struct StatusBarPanel {
 
   private colors(): SkinColors {
     return colorsOf(this.skinId, this.dark);
+  }
+
+  // ---- chip（⌨ / Ω / ⚙ 三个小按钮）----
+  // 只跟系统深浅，不读皮肤 accent；取值见文件头 CHIP_* 常量（与 Panel.ets 同一套）。
+  private chipBack(): string {
+    return this.dark ? CHIP_BACK_DARK : CHIP_BACK_LIGHT;
+  }
+
+  private chipGlyph(): string {
+    return this.dark ? CHIP_GLYPH_DARK : CHIP_GLYPH_LIGHT;
+  }
+
+  private chipStroke(): string {
+    return this.dark ? CHIP_STROKE_DARK : CHIP_STROKE_LIGHT;
+  }
+
+  private chipBackPressed(): string {
+    return this.dark ? CHIP_BACK_PRESSED_DARK : CHIP_BACK_PRESSED_LIGHT;
+  }
+
+  /** 激活态（当前用于未选中的占位说明，保留给后续「开关型」chip） */
+  private chipActive(): string {
+    return this.dark ? CHIP_ACTIVE_DARK : CHIP_ACTIVE_LIGHT;
+  }
+
+  /**
+   * 深浅跟随：设置里显式 light/dark 以设置为准，只有 auto 才读系统 colorMode。
+   * 由 pull() 每 4 拍调用一次（约 480ms），系统切主题后无需重进面板。
+   */
+  private syncDark(): void {
+    let want: boolean = this.dark;
+    try {
+      const ctx: common.Context = getContext(this) as common.Context;
+      const s: RimeSettings = loadSettings(ctx);
+      if (s.darkMode === 'dark') {
+        want = true;
+      } else if (s.darkMode === 'light') {
+        want = false;
+      } else {
+        want = ctx.resourceManager.getConfigurationSync().colorMode === 0;
+      }
+    } catch (e) {
+      return;
+    }
+    if (want === this.dark) {
+      return;
+    }
+    this.dark = want;
+    hilog.info(DOMAIN, TAG, 'status chips dark=%{public}s back=%{public}s glyph=%{public}s',
+      String(want), this.chipBack(), this.chipGlyph());
   }
 
   /** 内置槽位：中/英、符号、设置（扩展侧入口通过 setExtraItems 追加在后面） */
@@ -283,6 +353,11 @@ struct StatusBarPanel {
   }
 
   private pull(): void {
+    // 深浅单独走一条慢通道：每 4 拍（≈480ms）核对一次，跟随系统 colorMode
+    this.darkTick++;
+    if (this.darkTick % 4 === 0) {
+      this.syncDark();
+    }
     const a: boolean = panelStorage.get<boolean>(KEY_ASCII) ?? false;
     let changed: boolean = false;
     if (a !== this.ascii) {
@@ -419,13 +494,19 @@ struct StatusBarPanel {
       Row() {
         SymbolGlyph($r('sys.symbol.keyboard'))
           .fontSize(16)
-          .fontColor([this.colors().accent])
+          .fontColor([this.chipGlyph()])
       }
       .width(W_ICON)
       .height(20)
       .justifyContent(FlexAlign.Center)
-      .backgroundColor(this.dark ? '#3C4043' : '#FFFFFF')
+      .backgroundColor(this.chipBack())
       .borderRadius(4)
+      .border({ width: 0.5, color: this.chipStroke() })
+      .stateStyles({
+        pressed: {
+          .backgroundColor(this.chipBackPressed())
+        }
+      })
       .accessibilityText('唤起键盘')
       .onClick(() => {
         hilog.info(DOMAIN, TAG, 'status bar keyboard clicked');
@@ -436,13 +517,19 @@ struct StatusBarPanel {
       Row() {
         SymbolGlyph($r('sys.symbol.face_smiling'))
           .fontSize(16)
-          .fontColor([this.colors().accent])
+          .fontColor([this.chipGlyph()])
       }
       .width(W_ICON)
       .height(20)
       .justifyContent(FlexAlign.Center)
-      .backgroundColor(this.dark ? '#3C4043' : '#FFFFFF')
+      .backgroundColor(this.chipBack())
       .borderRadius(4)
+      .border({ width: 0.5, color: this.chipStroke() })
+      .stateStyles({
+        pressed: {
+          .backgroundColor(this.chipBackPressed())
+        }
+      })
       .accessibilityText('符号面板')
       .onClick(() => this.openSymbols())
     } else if (slot.item.kind === 'settings') {
@@ -450,13 +537,19 @@ struct StatusBarPanel {
       Row() {
         SymbolGlyph($r('sys.symbol.gearshape'))
           .fontSize(16)
-          .fontColor([this.colors().accent])
+          .fontColor([this.chipGlyph()])
       }
       .width(W_ICON)
       .height(20)
       .justifyContent(FlexAlign.Center)
-      .backgroundColor(this.dark ? '#3C4043' : '#FFFFFF')
+      .backgroundColor(this.chipBack())
       .borderRadius(4)
+      .border({ width: 0.5, color: this.chipStroke() })
+      .stateStyles({
+        pressed: {
+          .backgroundColor(this.chipBackPressed())
+        }
+      })
       .accessibilityText('设置')
       .onClick(() => this.openSettings())
     } else {
