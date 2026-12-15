@@ -885,6 +885,37 @@ export function prepareUserData(context: common.Context): string {
  *
  * 返回拷贝的文件数（0 = 两边同一个根，或应用级根不可读）。
  */
+/**
+ * 把 srcUserDir 里某个方案的两个源文件（schema + dict）拷进 dstUserDir。
+ * 用于「导入落在另一个候选根、引擎当前根看不到」的现场补救（2026-12-15）。
+ * 返回实际拷贝的文件数；源文件不存在返回 0。
+ */
+export function mirrorSchemaFrom(srcUserDir: string, dstUserDir: string, id: string): number {
+  if (srcUserDir.length === 0 || dstUserDir.length === 0 || id.length === 0) {
+    return 0;
+  }
+  const files: string[] = [`${id}.schema.yaml`, `${id}.dict.yaml`];
+  let copied: number = 0;
+  for (let i = 0; i < files.length; i++) {
+    const src: string = `${srcUserDir}/${files[i]}`;
+    try {
+      if (!fileExists(src)) {
+        continue;
+      }
+      const dst: string = `${dstUserDir}/${files[i]}`;
+      fs.copyFileSync(src, dst);
+      copied += 1;
+    } catch (e) {
+      const err = e as BusinessError;
+      hilog.warn(DOMAIN, TAG, 'mirrorSchemaFrom %{public}s failed: %{public}s', files[i],
+        err !== undefined && err !== null ? String(err.code) : String(e));
+    }
+  }
+  if (copied > 0) {
+    hilog.info(DOMAIN, TAG, 'mirrorSchemaFrom: %{public}s copied %{public}d file(s) -> %{public}s', id, copied, dstUserDir);
+  }
+  return copied;
+}
 export function mirrorImportedSchemas(context: common.Context, userDir: string): number {
   let appDir: string = '';
   try {

@@ -20,6 +20,7 @@ import { fileIo as fs } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { BusinessError } from '@kit.BasicServicesKit';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/ConfigWriter';
@@ -304,6 +305,62 @@ export function rimeRootDiagnostics(context: common.Context): string {
   }
   const appLevel: string = chosen.length > 0 && chosen === appDir ? 'true' : 'false';
   return `rime root: ${chosen} app-level=${appLevel} | app=${dirProfile(appDir)} | module=${dirProfile(moduleDir)}`;
+}
+
+/**
+ * 本进程可见的所有候选 rime 根（应用级在前、模块级在后、去重）。
+ *
+ * 为什么需要：真机 2026-12-15 发现同一 bundle 的两个进程对 `/data/storage/el2/base/files`
+ * 的实际可见内容不一致 —— 设置页导入的 yaml 在扩展进程里 `accessSync` 就是 false，
+ * 而 `ls` 物理目录又确实存在。要么是沙箱视图不同，要么是某个进程写到了模块级。
+ * 所以「找导入文件」不能只认一个根，要按候选根依次找。
+ */
+export function rimeCandidateRoots(context: common.Context): string[] {
+  const out: string[] = [];
+  const push = (d: string): void => {
+    if (d.length > 0 && out.indexOf(d) < 0) {
+      out.push(d);
+    }
+  };
+  try {
+    const app: common.ApplicationContext = context.getApplicationContext();
+    if (app !== undefined && app !== null && app.filesDir !== undefined) {
+      push(app.filesDir);
+    }
+  } catch (e) {
+    // ignore
+  }
+  try {
+    push(context.filesDir);
+  } catch (e) {
+    // ignore
+  }
+  push(rimeFilesRoot(context));
+  return out;
+}
+
+/**
+ * 决定性探针：userDir 全路径 + 目标方案 yaml 的 stat.size + userDir 前若干项。
+ * 一句话回答「文件在不在这个目录里」，不用再猜。
+ */
+export function userSchemaProbe(userDir: string, schemaId: string): string {
+  let size: string = 'n/a';
+  try {
+    const st: fs.Stat = fs.statSync(`${userDir}/${schemaId}.schema.yaml`);
+    size = String(st.size);
+  } catch (e) {
+    const err = e as BusinessError;
+    size = `err:${err !== undefined && err !== null ? String(err.code) : 'unknown'}`;
+  }
+  let list: string = '-';
+  try {
+    const names: string[] = fs.listFileSync(userDir);
+    list = names.slice(0, 10).join('|');
+  } catch (e) {
+    const err = e as BusinessError;
+    list = `err:${err !== undefined && err !== null ? String(err.code) : 'unknown'}`;
+  }
+  return `probe userDir=${userDir} ${schemaId}.schema.yaml size=${size} entries=${list}`;
 }
 
 /** 用户目录（librime user_data_dir）：设置文件与用户补丁的落点 */

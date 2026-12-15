@@ -682,6 +682,9 @@ export function schemaIdsInUserPatch(text: string): string[] {
     if (!line.startsWith('    ')) {
       break;
     }
+    // 注意：re 带 g 标志，exec 会跨行保留 lastIndex —— 不重置会把下一行整行跳过，
+    // 表现为 schema_list 解析「丢中间项」（真机 2026-12-15：3 项只解析出 2 项）。
+    re.lastIndex = 0;
     const m: RegExpExecArray | null = re.exec(line);
     if (m !== null && ids.indexOf(m[1]) < 0) {
       ids.push(m[1]);
