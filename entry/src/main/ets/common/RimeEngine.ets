@@ -1050,6 +1050,9 @@ class RimeEngineImpl {
         this.fileSize(`${userDir}/build/default.yaml`), String(this.compiledSchemasPresent(userDir)),
         String(this.buildReady(userDir)));
       this.logArtifactSummary(userDir);
+      // 部署结束后的最终生效列表（只 ids，单行）：迁移/懒登记是否按预期改写 schema_list，
+      // 以及 fuzhu 这类懒待编译方案是否已从列表里消失，都用这一行确认，不用再读用户 yaml。
+      hilog.info(DOMAIN, TAG, 'deploy schema list effective=[%{public}s]', this.listedSchemas().join(','));
     }
     if (!started) {
       // 失败原因从 librime 自己的日志里取最后一条 ERROR —— 比"部署失败"四个字有用得多
@@ -1225,7 +1228,7 @@ class RimeEngineImpl {
       }
     }
     if (pending.length > 0) {
-      hilog.info(DOMAIN, TAG, '未编译方案(待懒编译) %{public}s [log only, not a failure]', pending.join(','));
+      hilog.info(DOMAIN, TAG, '未编译方案(待懒编译) lazyPending=[%{public}s] [log only, not a failure]', pending.join(','));
     }
     if (missingBuilt.length > 0) {
       gaps.push('未编译方案(缺失) ' + missingBuilt.join(','));
