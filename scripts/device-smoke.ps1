@@ -318,7 +318,7 @@ foreach ($step in $one.steps) {
 }
 
 Start-Sleep -Milliseconds 800
-$patterns = @($one.expect) + @($one.reject)
+$patterns = @($one.expect) + @($one.reject) + @($one.fetchPatterns)
 $lines = Get-FilteredLog -Patterns $patterns
 $text = ($lines -join "`n")
 # 只信本 App 的日志：hilog -x 里混着 foundation 等系统进程的行（如 `C01340/foundation/Ext: [ABCM584]empty`），
@@ -343,6 +343,37 @@ foreach ($p in @($one.reject)) {
         $detail = $hitLines -join ' || '
         if ($detail.Length -gt 300) { $detail = $detail.Substring(0, 300) + '...' }
         $fails += "unexpected: $p <= $detail"
+    }
+}
+
+# ---- 时序断言（通用）：then 行必须出现在 afterAny 任一行**之后** ---------------------
+# 用例写法：expectOrder: [{ "afterAny": ["switch schema to double_pinyin => true (engine now double_pinyin)"],
+#                          "then": "state preedit=\"bf\" cands=5" }]
+# 为什么用 state 行：候选明细 publish 行的级别会随日志开关漂移；state 行是 Panel 的 info 级固定输出
+# （`state preedit="bf" cands=5 hl=0 page=0 last=0`），既能判「有候选」也能判「是 bf 这一手」。
+# 可证伪性来自顺序：只断言「出现过」的话，前面热身打字那批 state 行会把切换/恢复失败兜住。
+foreach ($rule in @($one.expectOrder)) {
+    if ($null -eq $rule) { continue }
+    $thenLit = [string]$rule.then
+    if ($thenLit.Trim() -eq '') { continue }
+    $afterList = @(@(@($rule.afterAny) + @($rule.after)) | Where-Object { $_ -and ([string]$_).Trim() -ne '' } | ForEach-Object { [string]$_ })
+    if ($afterList.Count -eq 0) { continue }
+    $afterIdx = -1
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        if (@($afterList | Where-Object { $lines[$i].Contains($_) }).Count -gt 0) { $afterIdx = $i }
+    }
+    if ($afterIdx -lt 0) {
+        $fails += "order: 未出现前置行（$($afterList -join ' | ')）"
+        continue
+    }
+    $thenIdx = -1
+    for ($i = $afterIdx + 1; $i -lt $lines.Count; $i++) {
+        if ($lines[$i].Contains($thenLit)) { $thenIdx = $i; break }
+    }
+    if ($thenIdx -lt 0) {
+        $fails += "order: 前置行之后没有「$thenLit」"
+    } else {
+        Write-Host ('[smoke] order OK: 前置行(index {0}) 之后出现「{1}」(index {2})' -f $afterIdx, $thenLit, $thenIdx)
     }
 }
 
@@ -483,9 +514,19 @@ if ($one.skipUnless -and $fails.Count -gt 0) {
 $unexpectedCount = @($fails | Where-Object { $_ -like 'unexpected:*' }).Count
 Write-Host ('[smoke] log lines: all={0}, HmRime={1}; fails={2} (unexpected={3})' -f $lines.Count, $hmLines.Count, $fails.Count, $unexpectedCount)
 Write-Host ('=== {0} : {1} ===' -f $one.name, $(if ($fails.Count -eq 0) { 'PASS' } else { 'FAIL' }))
-if ($fails.Count -gt 0) { $fails | ForEach-Object { Write-Host " - $_" } }
-Write-Host '--- evidence (max 8 lines) ---'
-$lines | Select-Object -Last 8 | ForEach-Object { Write-Host "  $_" }
+# FAIL 的判定证据硬上限 10 行（硬规则 2「取证瘦身」）：失败项最多 4 条 + 原始日志补齐到 10 行。
+if ($fails.Count -gt 0) {
+    $shown = @($fails | Select-Object -First 4)
+    $shown | ForEach-Object { Write-Host " - $_" }
+    $hidden = $fails.Count - $shown.Count
+    if ($hidden -gt 0) { Write-Host (" - ...另 {0} 条失败未显示" -f $hidden) }
+    $budget = 10 - $shown.Count - $(if ($hidden -gt 0) { 1 } else { 0 })
+    if ($budget -gt 0) {
+        $ev = @($lines | Select-Object -Last $budget)
+        Write-Host ('--- evidence (last {0} raw lines; 判定证据合计 ≤10 行) ---' -f $ev.Count)
+        $ev | ForEach-Object { Write-Host "  $_" }
+    }
+}
 
 if (-not $KeepLog) {
     $logFile = Join-Path $Root ('.tmp\smoke-' + $one.name + '.txt')

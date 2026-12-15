@@ -416,6 +416,17 @@ $previewSrc = Get-Content -Raw -Encoding UTF8 'entry/src/main/ets/pages/settings
 foreach ($needle in @('hoveredIndex', '.onHover(')) {
   if ($previewSrc.IndexOf($needle) -lt 0) { throw "SkinPreview.ets: missing $needle" }
 }
+# 26b) 皮肤列表行内删除入口（2026-12-15，ui 交付）
+# 列表行与右栏「删除」共用 removeSkinById，二次确认只保留同一个 AlertDialog，避免两份确认逻辑
+if ($settingsSrc.IndexOf('private removeSkinById(') -lt 0) { throw 'Settings.ets: removeSkinById missing' }
+if ($settingsSrc.IndexOf('this.removeSkinById(sk.id)') -lt 0) { throw 'Settings.ets: list row delete must call removeSkinById(sk.id)' }
+if ($settingsSrc.IndexOf('this.removeSkinById(this.skinId)') -lt 0) { throw 'Settings.ets: right pane delete must reuse removeSkinById' }
+if ($settingsSrc.IndexOf("Text('删')") -lt 0) { throw 'Settings.ets: list row delete entry missing' }
+# 内置不可删：列表入口必须在 sk.custom 分支里，方法本身也有 custom 守卫
+if (-not ($settingsSrc -match '(?s)if \(sk\.custom\) \{\s*Text\(''删''\)')) { throw 'Settings.ets: delete entry must be guarded by sk.custom' }
+if (-not ($settingsSrc -match '(?s)private removeSkinById\(.*?if \(!skin\.custom\)')) { throw 'Settings.ets: removeSkinById must refuse builtin skins' }
+if (-not ($settingsSrc -match '(?s)private removeSkinById\(.*?AlertDialog\.show\(')) { throw 'Settings.ets: delete confirm must live in removeSkinById' }
+if ($settingsSrc.IndexOf('已切回素白') -lt 0) { throw 'Settings.ets: deleting current skin must fall back to 素白' }
 Write-Host 'ALL SKIN PANEL TESTS PASSED'
 
 # 27) 方案恢复/切换的逻辑口径（2026-12-15，engine-data 修复）
