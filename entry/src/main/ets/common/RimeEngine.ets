@@ -570,7 +570,7 @@ class RimeEngineImpl {
     this.firstCandidateAt = 0;
     this.firstKeyAt = 0;
     // 先定位根：导入失败（2026-12-15）时全靠这一行区分「选错根」还是「根对了但不可见」
-    hilog.info(DOMAIN, TAG, '%{public}s', rimeRootDiagnostics(context));
+    hilog.warn(DOMAIN, TAG, '%{public}s', rimeRootDiagnostics(context));
     // 真机 2026-12-15：物理目录有 fuzhu yaml，扩展进程里却 accessSync=false、source=none。
     // 这一行给出「引擎实际看的 userDir 全路径 + 该文件 stat.size + 目录前 10 项」，一次定死原因。
     try {
@@ -2646,10 +2646,10 @@ class RimeEngineImpl {
         }
       }
       if (source.length === 0 && this.ctx !== undefined) {
-        // 真机 2026-12-15：物理目录里有文件、引擎这里 accessSync=false 时，这条探针一次说清
-        // 「引擎看到的 userDir 路径 + 目标文件 stat.size + 目录前 10 项」。根已统一到模块级后
-        // 它应该恒为正常尺寸；仍打 err:13900002 就说明两个进程的模块根还不是同一物理目录。
-        hilog.info(DOMAIN, TAG, '%{public}s', userSchemaProbe(this.userRimeDir(), s.schema));
+        // 真机 2026-12-15：物理目录里有文件、引擎这里 accessSync=false 时，这几行一次说清
+        // 「引擎看到的根/路径 + 能不能写 + 目标文件 stat.size + 目录前 10 项」。W 级保证不被 info 过滤丢掉。
+        hilog.warn(DOMAIN, TAG, '%{public}s', rimeRootDiagnostics(this.ctx));
+        hilog.warn(DOMAIN, TAG, '%{public}s', userSchemaProbe(this.userRimeDir(), s.schema));
       }
       if (source.length === 0 && this.schemaArtifactPresent(this.userRimeDir(), s.schema)) {
         source = 'artifact';

@@ -347,7 +347,32 @@ export function rimeRootDiagnostics(context: common.Context): string {
   const appDir: string = appFilesDir(context);
   const ctxDir: string = ctxFilesDir(context);
   const same: string = chosen.length > 0 && moduleDir.length > 0 && chosen === moduleDir ? 'true' : 'false';
-  return `rime diag root=${chosen} level=${rootLevel} module-same=${same} | module=${dirProfile(moduleDir)} | ctx=${dirProfile(ctxDir)} | app=${dirProfile(appDir)}`;
+  // 写探针：在 chosen 里真写一个文件再读回，成功/失败（含错误码）直接判定「这个进程能不能写这个根」
+  const probeName: string = `.write-probe-${Date.now()}`;
+  const probePath: string = `${chosen}/${probeName}`;
+  let rw: string = 'n/a';
+  try {
+    const f = fs.openSync(probePath, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+    fs.writeSync(f.fd, 'ok');
+    fs.closeSync(f);
+    const back: string = fs.readTextSync(probePath);
+    rw = back === 'ok' ? 'ok' : `bad:${back}`;
+    try {
+      fs.unlinkSync(probePath);
+    } catch (e) {
+      rw = rw + ',unlink-fail';
+    }
+  } catch (e) {
+    const err = e as BusinessError;
+    rw = `fail:${err !== undefined && err !== null ? String(err.code) : String(e)}`;
+  }
+  let entries: string = 'unreadable';
+  try {
+    entries = fs.listFileSync(chosen).sort().slice(0, 5).join(',');
+  } catch (e) {
+    entries = 'unreadable';
+  }
+  return `rime diag root=${chosen} level=${rootLevel} module-same=${same} rw=${rw} entries=${entries} | module=${moduleDir} | ctx=${ctxDir} | app=${appDir}`;
 }
 
 

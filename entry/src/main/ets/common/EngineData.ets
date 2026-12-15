@@ -709,6 +709,14 @@ export function prepareRimeData(context: common.Context): string {
   // 版本取自 MANIFEST.json 的数据指纹：数据一变就重建沙箱数据目录，不用手改常量
   const version: string = packagedDataVersion(context);
   ensureDir(sharedDir);
+  // 取证（W 级，保证不被 info 过滤）：这个进程认为的 shared 根到底在哪、里面有没有随包数据
+  let readmeState: string = 'no';
+  try {
+    readmeState = fs.accessSync(`${sharedDir}/README.txt`) ? 'yes' : 'no';
+  } catch (e) {
+    readmeState = 'err';
+  }
+  hilog.warn(DOMAIN, TAG, 'shared dir=%{public}s readme=%{public}s', sharedDir, readmeState);
 
   let current = '';
   try {

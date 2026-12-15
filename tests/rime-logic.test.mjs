@@ -727,6 +727,12 @@ test('rime 根统一到模块级沙箱：两个进程落到同一物理目录（
   // 2) 真机验收靠日志：必须能看出实际落到哪一级
   assert.ok(writer.includes('rime root: %{public}s level=%{public}s app=%{public}s module=%{public}s'),
     '缺 rime root 日志：真机无法确认两进程是否同一根');
+  // 2b) 取证版：W 级一行读出「绝对路径 + 写探针结果 + 目录前 5 项」（2026-12-15 取证单）
+  assert.ok(writer.includes('rime diag root=${chosen} level=${rootLevel} module-same=${same} rw=${rw} entries=${entries}'),
+    '缺 rime diag 取证行：绝对路径/写探针/目录项必须在同一行');
+  assert.ok(writer.includes(".write-probe-"), '缺写探针文件：无法判定该进程能否写这个根');
+  assert.ok(writer.includes("`fail:${err !== undefined && err !== null ? String(err.code) : String(e)}`"),
+    '写探针失败必须带错误码');
 
   // 3) 一次性迁移：只复制、不删除、保留 mtime 较新、写标记
   const from = writer.indexOf('function unifySandbox(');
