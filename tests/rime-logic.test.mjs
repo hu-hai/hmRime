@@ -940,6 +940,20 @@ test('内置 9 套 weasel 方案显式 border_width: 0；解析支持数字', ()
 });
 
 test('系统深浅色即时重绘：Environment.envProp → AppStorage → @StorageProp/@Watch', () => {
+test('状态条拖动收尾：拖动中不 resize/moveTo，end 补尺寸、锚点日志带来源', () => {
+  const s = repoText('entry/src/main/ets/inputmethod/InputMethodExtAbility.ets');
+  assert.ok(s.includes('status anchor src=%{public}s x=%{public}d y=%{public}d w=%{public}d h=%{public}d'),
+    'applyStatusSize 必须打锚点来源与值（一眼看出松手后是否被拉回默认位）');
+  assert.ok(s.includes('if (this.statusDragging)'), '拖动中必须先判 statusDragging');
+  assert.ok(s.includes('status size deferred (dragging)'), '拖动中只记录尺寸，不 resize');
+  assert.ok(s.includes('private applyPendingStatusSize()'), 'end 必须补一次积压的 resize');
+  assert.ok(s.includes('this.applyPendingStatusSize();'), 'end 分支要调用补尺寸');
+  const at = s.indexOf('private moveStatusPanel(');
+  assert.ok(at > 0, '缺 moveStatusPanel');
+  const body = s.slice(at, at + 900);
+  assert.ok(!body.includes('setTimeout'), '串行化里不得再加额外等待（16ms 节流已够）');
+});
+
 test('状态条拖动：起点锁存 + 最近帧收尾 + moveTo 串行化（不逐帧排队）', () => {
   const s = repoText('entry/src/main/ets/inputmethod/InputMethodExtAbility.ets');
   assert.ok(s.includes('this.statusDragLastDx = dx'), '必须记住最近一帧位移，节流丢帧后 end 才能收尾');

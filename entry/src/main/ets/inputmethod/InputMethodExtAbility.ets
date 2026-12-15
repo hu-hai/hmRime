@@ -180,6 +180,12 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   private statusAppliedY: number = -1;
   /** 当前状态窗尺寸（vp），拖动钳制边界用 */
   private statusSizeVp: SizeVp = { w: 84, h: 30 };
+  /** 拖动进行中（start..end）：期间的 resize 一律推迟到 end，避免 resize+moveTo 把窗口拉回锚点 */
+  private statusDragging: boolean = false;
+  /** 拖动期间页面报的最新尺寸（vp），end 时补一次 resize */
+  private statusSizePendingVp: SizeVp | undefined = undefined;
+  /** statusAnchorPx 最近一次来源：mem（记忆位置）/ default（右上角默认位） */
+  private statusAnchorSrc: string = "default";
   private statusReady: boolean = false;
   private panelReady: boolean = false;
   /** 空面板看门狗：面板可见但引擎上下文为空时强制收起 */
@@ -1598,11 +1604,13 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     const maxY: number = Math.max(0, d.height - h);
     const pos: PointVp | undefined = this.statusPosVp;
     if (pos === undefined) {
+      this.statusAnchorSrc = "default";
       return {
         x: Math.max(0, d.width - w - Math.round(16 * density)),
         y: Math.round(16 * density)
       };
     }
+    this.statusAnchorSrc = "mem";
     return {
       x: Math.min(maxX, Math.max(0, Math.round(pos.x * density))),
       y: Math.min(maxY, Math.max(0, Math.round(pos.y * density)))
@@ -1642,6 +1650,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     }
 
     if (phase === 'start') {
+      this.statusDragging = true;
       // 起点锁存：只用这一次算窗口真实位置。拖动期间 move 会改写 statusPosVp，
       // 后续位移必须基于锁存值，否则局部/状态坐标会随窗口移动自我抵消。
       this.statusDragBase = this.statusAnchorPx(w, h, density);
@@ -1670,7 +1679,9 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     this.statusDragLastDx = dx;
     this.statusDragLastDy = dy;
     this.statusDragAt = 0;
+    this.statusDragging = false;
     this.applyStatusDragTarget();
+    this.applyPendingStatusSize();
     this.saveStatusPos();
     const pos: PointVp | undefined = this.statusPosVp;
     if (pos !== undefined) {
@@ -1726,6 +1737,30 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       if (t !== undefined) {
         this.moveStatusPanel(t.x, t.y);
       }
+    });
+  }
+
+  /** 拖动结束后补一次拖动期间积压的 resize；尺寸变了要按新边界重算位置并落盘 */
+  private applyPendingStatusSize(): void {
+    const pend: SizeVp | undefined = this.statusSizePendingVp;
+    if (pend === undefined) {
+      return;
+    }
+    this.statusSizePendingVp = undefined;
+    const panel = this.statusPanel;
+    if (panel === undefined) {
+      return;
+    }
+    const d = display.getDefaultDisplaySync();
+    const density: number = d.densityPixels > 0 ? d.densityPixels : 1;
+    const w: number = Math.max(1, Math.round(pend.w * density));
+    const h: number = Math.max(1, Math.round(pend.h * density));
+    panel.resize(w, h).then(() => {
+      this.applyStatusDragTarget();
+      this.saveStatusPos();
+      hilog.info(DOMAIN, TAG, 'status size applied at end %{public}dx%{public}d', w, h);
+    }).catch((e: BusinessError) => {
+      hilog.warn(DOMAIN, TAG, 'status resize failed code=%{public}d msg=%{public}s', e.code, e.message);
     });
   }
 
@@ -1824,6 +1859,15 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       const anchor: PointVp = this.statusAnchorPx(w, h, density);
       const x: number = anchor.x;
       const y: number = anchor.y;
+      hilog.info(DOMAIN, TAG, 'status anchor src=%{public}s x=%{public}d y=%{public}d w=%{public}d h=%{public}d',
+        this.statusAnchorSrc, x, y, w, h);
+      if (this.statusDragging) {
+        // 拖动中不 resize 也不 moveTo：锚点移动会把正在拖的窗口拉回右上角（真机 19:16 松手回跳）
+        this.statusSizePendingVp = { w: vpWidth, h: vpHeight };
+        hilog.info(DOMAIN, TAG, 'status size deferred (dragging) vp=%{public}sx%{public}s',
+          String(vpWidth), String(vpHeight));
+        return;
+      }
       panel.resize(w, h).then(() => {
         panel.moveTo(x, y).catch((e: BusinessError) => {
           hilog.warn(DOMAIN, TAG, 'status moveTo failed code=%{public}d', e.code);
