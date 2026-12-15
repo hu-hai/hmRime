@@ -380,18 +380,16 @@ struct Settings {
     });
   }
 
-  /** 卡片要显示的随包方案：去掉 scanSchemas 已经列出的（已部署），其余都列都允许点 */
+  /**
+   * 卡片要显示的随包方案：只隐藏「已登记且已编译」（`listed && built`，已能正常切换）的；
+   * `listed && !built`（登记了但还没产物）必须留在这里点选并触发懒编译。
+   * 判断口径统一用 bundledSchemas 返回的字段，不再交叉 scanSchemas 的字符串列表
+   * （两边口径不同：scanSchemas 的 listed 是引擎 schema_list，与产物存在与否会不一致）。
+   */
   private bundledUndeployed(): BundledSchema[] {
     const out: BundledSchema[] = [];
     for (const b of this.bundled) {
-      let deployed: boolean = false;
-      for (const sc of this.schemas) {
-        if (sc.id === b.id) {
-          deployed = true;
-          break;
-        }
-      }
-      if (!deployed) {
+      if (!(b.listed && b.built)) {
         out.push(b);
       }
     }
