@@ -41,6 +41,13 @@ import { KeyCode } from '@kit.InputKit';
 // 设置页的行组件（hover + focusable + 焦点描边；危险操作红字）在 pages/settings/ 下
 import { PcRow, PcLinkRow, SegChips, SettingsNavItem } from './settings/SettingRow';
 import { SkinPreview } from './settings/SkinPreview';
+// 定制目录的界面 API（engine-data，22eedf2）：路径只能是扩展进程视角，设置页不自己拼
+import {
+  customDirView as customDirViewApi,
+  listCustomFiles as listCustomFilesApi,
+  ensureCustomSamples as ensureCustomSamplesApi,
+  exportCustomZip as exportCustomZipApi
+} from '../common/CustomDir';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/SettingsPage';
@@ -210,81 +217,15 @@ struct Settings {
   }
 
   /**
-   * 自定义配置目录：<filesDir>/custom。部署前 EngineData.prepareCustomData() 会把这里的
-   * *.custom.yaml 覆盖到 rime-user/（用户目录优先，改完重新部署即可生效）。
-   * 注意：这里给出的是设置页（普通 UIAbility）看到的路径，输入法扩展进程的 filesDir 不同，
-   * 所以只做展示，不能拿这个路径去操作扩展进程的文件。
+   * 定制目录（扩展进程视角）绝对路径：统一由 common/CustomDir.customDirView() 给出，
+   * 设置页不自己拼 /data/storage/... 绝对路径。接口异常时返回空串，卡片显示提示文案。
    */
-  private customDirPath(): string {
-    return `${this.ctx.filesDir}/custom`;
-  }
-
-  /**
-   * 进到这一行时顺手把目录建出来，用户拿路径去 hdc 推文件时不用先自己建目录。
-   * 失败只提示，不影响页面（例如 filesDir 只读或系统策略拒绝）。
-   */
-  private ensureCustomDir(): void {
-    const dir: string = this.customDirPath();
+  private customDirView(): string {
     try {
-      if (!fs.accessSync(dir)) {
-        fs.mkdirSync(dir);
-        hilog.info(DOMAIN, TAG, 'created custom dir');
-      }
+      return customDirViewApi();
     } catch (e) {
-      hilog.warn(DOMAIN, TAG, 'mkdir custom failed: %{public}s', (e as Error).message);
-      this.hint = '无法创建自定义配置目录：' + (e as Error).message;
-    }
-  }
-
-  /** 复制路径到系统粘贴板；成功 toast「已复制路径」，失败写进页面提示 */
-  private copyCustomDirPath(): void {
-    const dir: string = this.customDirPath();
-    try {
-      const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, dir);
-      pasteboard.getSystemPasteboard().setData(data).then(() => {
-        promptAction.showToast({ message: '已复制路径' });
-      }).catch((e: Error) => {
-        this.hint = '复制失败：' + e.message;
-      });
-    } catch (e) {
-      this.hint = '复制失败：' + (e as Error).message;
-    }
-  }
-
-  /**
-   * 写一份示例 .custom.yaml 到自定义配置目录（只有注释、不带 patch，避免误改方案）。
-   * 已存在就不覆盖：用户可能已经改过，覆盖会丢内容。
-   */
-  private writeCustomSample(): void {
-    const dir: string = this.customDirPath();
-    const path: string = `${dir}/示例.custom.yaml`;
-    try {
-      if (!fs.accessSync(dir)) {
-        fs.mkdirSync(dir);
-      }
-      if (fs.accessSync(path)) {
-        this.hint = `示例已存在：${path}`;
-        return;
-      }
-      const body: string = [
-        '# 自定义配置示例：<filesDir>/custom/示例.custom.yaml',
-        '#',
-        '# 这个目录下的 *.custom.yaml 会在每次部署时覆盖到 rime-user/，',
-        '# 用来给随包方案打补丁（patch: 叠加在原方案上），例如：',
-        '#',
-        '# patch:',
-        '#   style/horizontal: true',
-        '#   style/font_point: 18',
-        '#',
-        '# lua 脚本放在同级 lua/ 子目录，例如 lua/date.lua。',
-        ''
-      ].join('\n');
-      const file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
-      fs.writeSync(file.fd, body);
-      fs.closeSync(file);
-      this.hint = `已写入 ${path}，改完点「重新部署」`;
-    } catch (e) {
-      this.hint = '写入示例失败：' + (e as Error).message;
+      hilog.warn(DOMAIN, TAG, 'customDirView failed: %{public}s', (e as Error).message);
+      return '';
     }
   }
 
@@ -722,6 +663,141 @@ struct Settings {
     });
   }
 
+  /** 复制扩展视角路径；空路径时只提示，不往剪贴板写半截路径 */
+  private copyCustomDirView(): void {
+    const dir: string = this.customDirView();
+    if (dir.length === 0) {
+      this.hint = '自定义目录未统一，请联系开发者';
+      return;
+    }
+    try {
+      const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, dir);
+      pasteboard.getSystemPasteboard().setData(data).then(() => {
+        promptAction.showToast({ message: '已复制路径' });
+      }).catch((e: Error) => {
+        this.hint = '复制失败：' + e.message;
+      });
+    } catch (e) {
+      this.hint = '复制失败：' + (e as Error).message;
+    }
+  }
+
+  /** 生成示例文件（已存在不覆盖）：提示「新建 N 个、跳过 M 个（已存在不覆盖）」 */
+  private ensureCustomSamples(): void {
+    try {
+      const res = ensureCustomSamplesApi();
+      const skipped: string = res.skipped.length > 0 ? `、跳过 ${res.skipped.length} 个（已存在不覆盖）` : '';
+      this.hint = `新建 ${res.created.length} 个${skipped}`;
+    } catch (e) {
+      this.hint = '生成示例失败：' + (e as Error).message;
+    }
+  }
+
+  /** 查看定制目录下的文件（扩展视角清单；.yaml/.txt，名称升序） */
+  private viewCustomFiles(): void {
+    let names: string[] = [];
+    try {
+      names = listCustomFilesApi();
+    } catch (e) {
+      this.hint = '读取目录失败：' + (e as Error).message;
+      return;
+    }
+    if (names.length === 0) {
+      this.hint = '目录里还没有文件，可先点「生成示例」';
+      return;
+    }
+    const shown: string = names.slice(0, 10).join('\n');
+    AlertDialog.show({
+      title: `定制目录（${names.length} 个文件）`,
+      message: shown + (names.length > 10 ? '\n……' : '') + '\n\n改完点「重新部署」生效；覆盖错误会直接生效，请谨慎。',
+      primaryButton: { value: '关闭', action: () => {} }
+    });
+  }
+
+  /** 导入：复用文档选择器，把 .yaml/.yml/.json 复制进定制目录（同名直接覆盖） */
+  private importCustomYaml(): Promise<void> {
+    const dir: string = this.customDirView();
+    if (dir.length === 0) {
+      this.hint = '自定义目录未统一，请联系开发者';
+      return Promise.resolve();
+    }
+    const view = new picker.DocumentViewPicker(this.ctx);
+    const options = new picker.DocumentSelectOptions();
+    options.maxSelectNumber = 5;
+    options.fileSuffixFilters = ['yaml', 'yml', 'json'];
+    return view.select(options).then((uris: string[]) => {
+      if (uris.length === 0) {
+        return;
+      }
+      let copied: number = 0;
+      for (const uri of uris) {
+        try {
+          const name: string = uri.substring(uri.lastIndexOf('/') + 1);
+          const size: number = fs.statSync(uri).size;
+          const buf: ArrayBuffer = new ArrayBuffer(size);
+          const src = fs.openSync(uri, fs.OpenMode.READ_ONLY);
+          fs.readSync(src.fd, buf);
+          fs.closeSync(src);
+          const dst = fs.openSync(`${dir}/${name}`, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+          fs.writeSync(dst.fd, buf);
+          fs.closeSync(dst);
+          copied++;
+        } catch (e) {
+          hilog.warn(DOMAIN, TAG, 'import custom file failed: %{public}s', (e as Error).message);
+        }
+      }
+      this.hint = copied > 0 ? `已导入 ${copied} 个文件到定制目录，点「重新部署」生效` : '导入失败：文件没读进来';
+    }).catch((e: Error) => {
+      this.hint = '导入失败：' + e.message;
+    });
+  }
+
+  /**
+   * 导出：先由扩展进程把定制目录打成 zip（沙箱内），再用保存选择器让用户选位置并拷贝。
+   * 不加 READ_WRITE_DOWNLOAD_DIRECTORY 权限（保持 0 权限），取消选择静默不报错。
+   */
+  private exportCustomZip(): void {
+    this.runExportCustomZip();
+  }
+
+  private async runExportCustomZip(): Promise<void> {
+    let zipPath: string = '';
+    try {
+      zipPath = await exportCustomZipApi();
+    } catch (e) {
+      const msg: string = (e as Error).message;
+      this.hint = msg.indexOf('empty') >= 0 ? '定制目录为空，没有可导出的内容' : '导出失败：' + msg;
+      return;
+    }
+    const view = new picker.DocumentViewPicker(this.ctx);
+    const options = new picker.DocumentSaveOptions();
+    options.newFileNames = ['hmRime-custom.zip'];
+    let uris: string[] = [];
+    try {
+      uris = await view.save(options);
+    } catch (e) {
+      this.hint = '导出失败：' + (e as Error).message;
+      return;
+    }
+    if (uris.length === 0) {
+      return; // 用户取消：静默
+    }
+    try {
+      const size: number = fs.statSync(zipPath).size;
+      const buf: ArrayBuffer = new ArrayBuffer(size);
+      const src = fs.openSync(zipPath, fs.OpenMode.READ_ONLY);
+      fs.readSync(src.fd, buf);
+      fs.closeSync(src);
+      const dst = fs.openSync(uris[0], fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
+      fs.writeSync(dst.fd, buf);
+      fs.closeSync(dst);
+      const uri: string = uris[0];
+      this.hint = `已导出到 ${uri.substring(0, uri.lastIndexOf('/'))}`;
+    } catch (e) {
+      this.hint = '导出失败：' + (e as Error).message;
+    }
+  }
+
   /** 右栏「删除」：删当前选中的自定义皮肤 */
   private removeSkin(): void {
     this.removeSkinById(this.skinId);
@@ -729,6 +805,7 @@ struct Settings {
 
   private startRename(): void {
     if (!this.isCustomSkin()) {
+      this.skinHint = '内置皮肤不能重命名，先点「复制」生成自定义皮肤';
       return;
     }
     this.renameDraft = skinById(this.skinId).label;
@@ -1576,40 +1653,62 @@ build() {
         .cardShell()
       }
       ListItem() {
-        this.sectionTitle('自定义配置目录')
+        this.sectionTitle('定制目录')
       }
       ListItem() {
         Column() {
-          // 只显示设置页自己的 filesDir：扩展进程看到的路径与这里不同，不能拿来展示
-          PcRow({ label: '路径' }) {
-            Text(this.customDirPath())
+          // 路径只读显示 + 复制：路径必须来自 extension 视角（engine-data 的 customDirView()），
+          // 未统一时显示提示，不自己拼 /data/storage/... 的绝对路径
+          Row({ space: 8 }) {
+            Text(this.customDirView().length > 0 ? this.customDirView() : '自定义目录未统一，请联系开发者')
+              .fontFamily('monospace')
               .fontSize($r('sys.float.ohos_id_text_size_caption'))
               .fontColor($r('sys.color.font_secondary'))
-              .wordBreak(WordBreak.BREAK_ALL)
+              .layoutWeight(1)
               .maxLines(2)
+              .wordBreak(WordBreak.BREAK_ALL)
+            Button('复制')
+              .fontSize($r('sys.float.ohos_id_text_size_caption'))
+              .height(28)
+              .onClick(() => { this.copyCustomDirView(); })
           }
-          this.rowSep()
-          PcLinkRow({
-            label: '复制路径',
-            onTap: () => { this.copyCustomDirPath(); }
-          })
-          this.rowSep()
-          PcLinkRow({
-            label: '复制示例',
-            value: 'custom/示例.custom.yaml',
-            onTap: () => { this.writeCustomSample(); }
-          })
-          this.rowSep()
-          Text('放 rime 自定义配置，例如 *.custom.yaml；放 default.custom.yaml 可改默认方案与快捷键。改完点「重新部署」或下次输入时生效。')
+          .width('100%')
+          .padding({ left: $r('sys.float.padding_level6'), right: $r('sys.float.padding_level6'), top: 10, bottom: 4 })
+          Text('这里的 yaml 会直接覆盖默认配置，改错会导致候选异常；不确定就先「生成示例」再改。')
             .fontSize($r('sys.float.ohos_id_text_size_caption'))
             .fontColor($r('sys.color.font_secondary'))
             .width('100%')
             .maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .padding({ left: $r('sys.float.padding_level6'), right: $r('sys.float.padding_level6'), top: 10, bottom: 12 })
+            .padding({ left: $r('sys.float.padding_level6'), right: $r('sys.float.padding_level6'), bottom: 10 })
+          this.rowSep()
+          // 四个动作同一行、同尺寸、默认按钮样式
+          Row({ space: 8 }) {
+            Button('生成示例')
+              .fontSize($r('sys.float.ohos_id_text_size_caption'))
+              .height(32)
+              .layoutWeight(1)
+              .onClick(() => { this.ensureCustomSamples(); })
+            Button('查看文件')
+              .fontSize($r('sys.float.ohos_id_text_size_caption'))
+              .height(32)
+              .layoutWeight(1)
+              .onClick(() => { this.viewCustomFiles(); })
+            Button('导入')
+              .fontSize($r('sys.float.ohos_id_text_size_caption'))
+              .height(32)
+              .layoutWeight(1)
+              .onClick(() => { this.importCustomYaml(); })
+            Button('导出')
+              .fontSize($r('sys.float.ohos_id_text_size_caption'))
+              .height(32)
+              .layoutWeight(1)
+              .onClick(() => { this.exportCustomZip(); })
+          }
+          .width('100%')
+          .padding({ left: $r('sys.float.padding_level6'), right: $r('sys.float.padding_level6'), top: 10, bottom: 10 })
         }
         .width('100%')
-        .onAppear(() => { this.ensureCustomDir(); })
         .cardShell()
       }
       ListItem() {
@@ -1806,17 +1905,7 @@ build() {
             this.selectSkin(sk.id);
             this.hint = '皮肤 ' + sk.label;
           })
-          // 行内删除入口：只给自定义皮肤（内置只读）；点它只删这一项，不选中该行
-          if (sk.custom) {
-            Text('删')
-              .fontSize($r('sys.float.ohos_id_text_size_caption'))
-              .fontColor($r('sys.color.warning'))
-              .width(20)
-              .height(20)
-              .textAlign(TextAlign.Center)
-              .borderRadius(4)
-              .onClick(() => { this.removeSkinById(sk.id); })
-          }
+          // 行内只保留选中区；改名/删除入口统一放在右侧编辑区按钮行（与导入/复制同排）
         }
         .width('100%')
         .height(46)
@@ -1892,54 +1981,52 @@ build() {
       }
       .width('100%')
 
+      // 四个动作同一行、同尺寸、默认按钮样式：导入 / 复制 / 重命名 / 删除
       Row({ space: $r('sys.float.padding_level2') }) {
-        Button('导入皮肤')
+        Button('导入')
           .fontSize($r('sys.float.ohos_id_text_size_body2'))
+          .layoutWeight(1)
           .height(32)
           .onClick(() => { this.importSkin(); })
-        Button('复制为自定义')
+        Button('复制')
           .fontSize($r('sys.float.ohos_id_text_size_body2'))
+          .layoutWeight(1)
           .height(32)
-          .backgroundColor($r('sys.color.comp_background_tertiary'))
-          .fontColor($r('sys.color.font_primary'))
           .onClick(() => { this.copyCurrentSkin(); })
-        Blank()
-        Text(this.isCustomSkin() ? '可直接编辑' : '内置只读，复制后可改')
-          .fontSize($r('sys.float.ohos_id_text_size_caption'))
-          .fontColor($r('sys.color.font_secondary'))
+        Button('重命名')
+          .fontSize($r('sys.float.ohos_id_text_size_body2'))
+          .layoutWeight(1)
+          .height(32)
+          .onClick(() => { this.startRename(); })
+        Button('删除')
+          .fontSize($r('sys.float.ohos_id_text_size_body2'))
+          .layoutWeight(1)
+          .height(32)
+          .onClick(() => { this.removeSkin(); })
       }
       .width('100%')
 
-      if (this.isCustomSkin()) {
+      // 重命名输入行：点「重命名」后展开；「确定」即二次确认，取消退出不改名
+      if (this.renameOpen) {
         Row({ space: 6 }) {
-          Button('重命名')
+          TextInput({ text: this.renameDraft, placeholder: '新名称' })
+            .layoutWeight(1)
+            .height(30)
+            .fontSize($r('sys.float.ohos_id_text_size_caption'))
+            .onChange((v: string) => { this.renameDraft = v; })
+            .onSubmit(() => { this.finishRename(); })
+          Button('确定')
             .fontSize($r('sys.float.ohos_id_text_size_caption'))
             .height(30)
-            .backgroundColor($r('sys.color.comp_background_tertiary'))
-            .fontColor($r('sys.color.font_primary'))
-            .onClick(() => { this.startRename(); })
-          Button('删除')
+            .onClick(() => { this.finishRename(); })
+          Button('取消')
             .fontSize($r('sys.float.ohos_id_text_size_caption'))
             .height(30)
-            .backgroundColor($r('sys.color.comp_background_tertiary'))
-            .fontColor($r('sys.color.warning'))
-            .onClick(() => { this.removeSkin(); })
-          if (this.renameOpen) {
-            TextInput({ text: this.renameDraft, placeholder: '新名称' })
-              .layoutWeight(1)
-              .height(30)
-              .fontSize($r('sys.float.ohos_id_text_size_caption'))
-              .onChange((v: string) => { this.renameDraft = v; })
-            Button('确定')
-              .fontSize($r('sys.float.ohos_id_text_size_caption'))
-              .height(30)
-              .onClick(() => { this.finishRename(); })
-          } else {
-            Blank()
-          }
+            .onClick(() => { this.renameOpen = false; })
         }
         .width('100%')
-
+      }
+      if (this.isCustomSkin()) {
         Row({ space: 6 }) {
           Text('套用：')
             .fontSize($r('sys.float.ohos_id_text_size_caption'))
