@@ -60,6 +60,8 @@ struct Settings {
   @State simplified: boolean = true;
   @State punct: boolean = true;
   @State skinId: string = 'light';
+  /** 左栏皮肤行鼠标悬停的 id；空串表示没有悬停（选中行不受它影响） */
+  @State hoverSkinId: string = '';
   @State skins: Skin[] = allSkins();
   /** 皮肤导入/复制/编辑的提示与编辑框 */
   @State skinHint: string = '';
@@ -190,6 +192,51 @@ struct Settings {
       hilog.info(DOMAIN, TAG, 'lua probe: %{public}s', this.luaProbe);
     } catch (e) {
       hilog.warn(DOMAIN, TAG, 'lua probe write failed');
+    }
+  }
+
+  /**
+   * 定制目录：<filesDir>/custom。部署前 EngineData.prepareCustomData() 会把这里的
+   * *.custom.yaml 覆盖到 rime-user/（用户目录优先，改完重新部署即可生效）。
+   */
+  private customDirPath(): string {
+    return `${this.ctx.filesDir}/custom`;
+  }
+
+  /**
+   * 往定制目录写一份示例 .custom.yaml（只有注释，不写 patch，避免误改方案）。
+   * 已存在就不覆盖：用户可能已经改过，覆盖会丢内容。
+   */
+  private writeCustomSample(): void {
+    const dir: string = this.customDirPath();
+    const path: string = `${dir}/示例.custom.yaml`;
+    try {
+      if (!fs.accessSync(dir)) {
+        fs.mkdirSync(dir);
+      }
+      if (fs.accessSync(path)) {
+        this.hint = `示例已存在：${path}`;
+        return;
+      }
+      const body: string = [
+        '# 定制示例：<filesDir>/custom/示例.custom.yaml',
+        '#',
+        '# 这个目录下的 *.custom.yaml 会在每次部署时覆盖到 rime-user/，',
+        '# 用来给随包方案打补丁（patch: 叠加在原方案上），例如：',
+        '#',
+        '# patch:',
+        '#   style/horizontal: true',
+        '#   style/font_point: 18',
+        '#',
+        '# lua 脚本放在同级 lua/ 子目录，例如 lua/date.lua。',
+        ''
+      ].join('\n');
+      const file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+      fs.writeSync(file.fd, body);
+      fs.closeSync(file);
+      this.hint = `已写入 ${path}，改完点「重新部署」`;
+    } catch (e) {
+      this.hint = '写入示例失败：' + (e as Error).message;
     }
   }
 
@@ -1322,6 +1369,34 @@ build() {
         .cardShell()
       }
       ListItem() {
+        this.sectionTitle('定制目录')
+      }
+      ListItem() {
+        Column() {
+          PcRow({ label: '路径' }) {
+            Text(this.customDirPath())
+              .fontSize($r('sys.float.ohos_id_text_size_caption'))
+              .fontColor($r('sys.color.font_secondary'))
+              .maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+          this.rowSep()
+          PcLinkRow({
+            label: '复制示例',
+            value: 'custom/示例.custom.yaml',
+            onTap: () => { this.writeCustomSample(); }
+          })
+          this.rowSep()
+          Text('custom/ 下的 *.custom.yaml 会在每次部署时覆盖到 rime-user/（同名优先于随包方案），lua 脚本放 lua/ 子目录；改完点上面的「重新部署」生效。')
+            .fontSize($r('sys.float.ohos_id_text_size_caption'))
+            .fontColor($r('sys.color.font_secondary'))
+            .width('100%')
+            .padding({ left: $r('sys.float.padding_level6'), right: $r('sys.float.padding_level6'), top: 10, bottom: 12 })
+        }
+        .width('100%')
+        .cardShell()
+      }
+      ListItem() {
         this.sectionTitle('危险操作')
       }
       ListItem() {
@@ -1511,7 +1586,16 @@ build() {
         .height(46)
         .padding({ left: 8, right: 8 })
         .borderRadius($r('sys.float.corner_radius_level8'))
-        .backgroundColor(this.skinId === sk.id ? $r('sys.color.comp_background_secondary') : Color.Transparent)
+        // 选中行恒用 comp_background_secondary，不被 hover 覆盖；未选中行 hover 用 interactive_hover
+        .backgroundColor(this.skinId === sk.id ? $r('sys.color.comp_background_secondary') :
+          (this.hoverSkinId === sk.id ? $r('sys.color.interactive_hover') : Color.Transparent))
+        .onHover((isHover: boolean) => {
+          if (isHover) {
+            this.hoverSkinId = sk.id;
+          } else if (this.hoverSkinId === sk.id) {
+            this.hoverSkinId = '';
+          }
+        })
         .focusable(true)
         .onClick(() => {
           this.selectSkin(sk.id);

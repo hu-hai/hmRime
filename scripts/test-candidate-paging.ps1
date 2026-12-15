@@ -408,4 +408,12 @@ foreach ($needle in @('this.saveSkinForm()', 'this.removeSkin()', 'this.finishRe
 if ($settingsSrc.IndexOf('this.apply(this.curSkin(id)') -lt 0) {
   throw 'Settings.ets: saveSkinForm must apply the saved skin'
 }
+# 26) 皮肤页 hover 态与定制目录入口（2026-12-15，ui 交付）
+foreach ($needle in @('hoverSkinId', 'sys.color.interactive_hover', 'customDirPath', 'writeCustomSample')) {
+  if ($settingsSrc.IndexOf($needle) -lt 0) { throw "Settings.ets: missing $needle" }
+}
+$previewSrc = Get-Content -Raw -Encoding UTF8 'entry/src/main/ets/pages/settings/SkinPreview.ets'
+foreach ($needle in @('hoveredIndex', '.onHover(')) {
+  if ($previewSrc.IndexOf($needle) -lt 0) { throw "SkinPreview.ets: missing $needle" }
+}
 Write-Host 'ALL SKIN PANEL TESTS PASSED'

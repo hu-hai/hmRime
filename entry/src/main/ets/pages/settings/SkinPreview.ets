@@ -15,6 +15,8 @@ export struct SkinPreview {
   @Prop colors: SkinColors;
   /** 纵向排布时翻页键竖排在右侧，这里只做示意差异 */
   @Prop vertical: boolean = false;
+  /** 鼠标悬停的候选下标；-1 表示没有。只影响视觉，不影响真实候选窗 */
+  @State hoveredIndex: number = -1;
 
   build() {
     Column({ space: 6 }) {
@@ -43,7 +45,22 @@ export struct SkinPreview {
             }
             .padding({ left: 4, right: 4, top: 2, bottom: 2 })
             .borderRadius(4)
-            .backgroundColor(index === 0 ? this.colors.hilite : Color.Transparent)
+            // 选中态用皮肤 hilite；hover 态用分隔线色提亮 + 强调色细边框，
+            // 与候选窗的配色语义一致（都是该皮肤自己的颜色，不引入系统色）
+            .backgroundColor(index === 0 ? this.colors.hilite :
+              (this.hoveredIndex === index ? this.colors.divider : Color.Transparent))
+            .border({
+              width: (index !== 0 && this.hoveredIndex === index) ? 1 : 0,
+              color: this.colors.accent,
+              radius: 4
+            })
+            .onHover((isHover: boolean) => {
+              if (isHover) {
+                this.hoveredIndex = index;
+              } else if (this.hoveredIndex === index) {
+                this.hoveredIndex = -1;
+              }
+            })
           }, (text: string) => text)
         }
       }
