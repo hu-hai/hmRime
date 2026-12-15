@@ -6,12 +6,12 @@
 
 | 代理 | 可写路径 | 不可写 |
 | --- | --- | --- |
-| **engine-data** | `entry/src/main/cpp/**`、`entry/src/main/ets/common/{RimeEngine,EngineData,Settings,Phrases,SchemeImport,Skin}.ets`、`entry/src/main/resources/rawfile/rime/**`、`tools/*.ps1`、`third_party/**` | `inputmethod/pages/**`、`pages/**`、`entryability/**`、`docs/**`（除自己的报告） |
-| **ui** | `entry/src/main/ets/inputmethod/pages/**`、`entry/src/main/ets/pages/**`、`entry/src/main/ets/common/Panel*.ets`、`entry/src/main/resources/base/profile/pages.json` | `cpp/**`、`common/RimeEngine.ets`、`rawfile/rime/**` |
+| **engine-data** | `entry/src/main/cpp/**`、`entry/src/main/ets/common/**`（`RimeEngine`/`EngineData`/`Settings`/`Phrases`/`SchemeImport`/`Skin`/`RimeConfigWriter`/`CandidateArrangement`）、`entry/src/main/ets/inputmethod/InputMethodExtAbility.ets`（引擎接线部分）、`entry/src/main/resources/rawfile/**`、`tools/**`、`third_party/**` | `pages/**`、`components/**`、`docs/**`（除自己的报告） |
+| **ui** | `entry/src/main/ets/pages/**`、`entry/src/main/ets/components/**`、`entry/src/main/ets/inputmethod/pages/**`、`entry/src/main/resources/base/profile/pages.json` | `cpp/**`、`common/**`、`inputmethod/InputMethodExtAbility.ets`、`rawfile/**` |
 | **device** | 不写源码；只写 `docs/device-queue.md`、`.tmp/**` | 全部源码 |
 | **reviewer（临时 fork）** | 只读 | 全部 |
 
-交叉需求走“请求”而不是改别人文件：需要对方改，就在自己的报告里写清「文件:行 + 期望行为」，由 lead 派给 owner。
+交叉需求走“请求”而不是改别人文件：需要对方改，就在自己的报告里写清「文件:行 + 期望行为」，由 lead 派给 owner。**lead 不写业务代码**（只保留 git 提交、`scripts/` 断言、当天回滚的一次性诊断），任何业务改动必须派给上面的 owner。
 
 ## 2. 全局单点（只有 owner 能改）
 

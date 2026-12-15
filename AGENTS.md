@@ -29,14 +29,22 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-serialized.ps1
 3. **视觉问题直接问用户**：Web 正文、渲染效果这类无障碍树读不到的，一次性描述清楚请用户确认，不要用截图+推断反复替代。
 4. **文档批处理**：一个批次（或一天）只提交一轮文档；commit、HAP 大小、SHA256 只写在 `dist/SHA256.txt` 与 `docs/当前状态.md` 一处，其余文档引用不抄写。
 
-## 代理分工
+## 代理分工（按文件域，谁的文件谁改）
 
-- `engine-data`：引擎/数据/部署/NAPI/配置文件。
-- `ui`：候选窗、状态栏、软键盘、设置页。
-- `device`：一次性真机验证（用完即弃的任务型代理）。
-- `scribe`：只写 docs，不碰代码。
-- `editor` / `config`：文案/文档校对、rime 配置与模糊音。
-- 主代理负责：定位、改码、跑测试、提交、整合；不要让子代理互相等。
+| 代理 | 可写域 | 做什么 |
+| --- | --- | --- |
+| `lead`（主代理） | 规则文档、`scripts/` 断言、一次性诊断代码 | **不写业务代码**：定位、拆任务、派发、审 diff、构建、跑测试、提交、整合、回用户 |
+| `engine-data` | `entry/src/main/ets/common/**`、`entry/src/main/ets/inputmethod/**`、`entry/src/main/cpp/**`、`entry/src/main/resources/rawfile/**`、`tools/**` | `Skin.ets` 读写解析、`EngineData` 部署、`RimeConfigWriter`、NAPI、rime 配置、版本号 |
+| `ui` | `entry/src/main/ets/pages/**`、`entry/src/main/ets/components/**` | 设置页、皮肤页、候选窗、状态栏、软键盘视图 |
+| `device` | 只跑 `hdc`、只写 `.tmp/` | 装机、注入、日志取证（一次性，用完即弃） |
+| `scribe` | `docs/**`（代码零写权） | 文档批处理 |
+| `editor` / `config` | 文案 / rime 配置与模糊音 | 按需 |
+
+三条硬约束：
+
+1. **一个任务只落一个代理**：跨域改动必须先拆成两单（例：皮肤保存不生效 → `ui` 表单回填 + `engine-data` 写盘），禁止主代理「顺手改一下」。
+2. **主代理保留的写操作只有**：`git commit`、`scripts/` 里的测试断言、一次性诊断代码（当天回滚）。业务代码永不直接改。
+3. **代理交付必须带证据**：改了哪些文件 + 自己跑过的构建/测试输出行；主代理审完 diff 才允许提交。
 
 ## 提交
 
