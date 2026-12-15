@@ -179,6 +179,14 @@ struct StatusBarPanel {
   private dragLastSx: number = 0;
   private dragLastSy: number = 0;
   private dragHasLast: boolean = false;
+  /**
+   * 拖动中标志：start..end 之间不发 resize 请求。
+   * 拖动中 chip 按下态/内容宽变化会触发 applyWidth → 扩展 resize + moveTo(anchor)，
+   * 两个 moveTo 抢同一个窗口 ⇒ 松手后位置被 resize 的 anchor 拽回原处（用户实测「回右上角」）。
+   */
+  private dragging: boolean = false;
+  /** end 之后补发真实尺寸的定时器句柄（拖完 100ms 再报一次，避开 resize 抢 moveTo） */
+  private postDragResize: number = -1;
   /** 已请求的宽度，避免同一宽度反复 resize */
   private reqW: number = 0;
   private timer: number = -1;
@@ -283,6 +291,13 @@ struct StatusBarPanel {
     this.dragLastSx = p.x;
     this.dragLastSy = p.y;
     this.dragHasLast = false;
+    this.dragging = true;
+    if (this.postDragResize !== -1) {
+      clearTimeout(this.postDragResize);
+      this.postDragResize = -1;
+    }
+    hilog.info(DOMAIN, TAG, 'status drag start at %{public}s,%{public}s', String(Math.round(p.x)),
+      String(Math.round(p.y)));
     emitStatusDrag(0, 0, 'start');
   }
 
@@ -291,16 +306,37 @@ struct StatusBarPanel {
     this.dragLastSx = p.x;
     this.dragLastSy = p.y;
     this.dragHasLast = true;
+    // 每帧都在发（不在页面侧节流）：让扩展拿到的位移尽量新鲜
+    hilog.debug(DOMAIN, TAG, 'status drag move at %{public}s,%{public}s', String(Math.round(p.x)),
+      String(Math.round(p.y)));
     emitStatusDrag(p.x - this.dragStartSx, p.y - this.dragStartSy, 'move');
   }
 
-  /** 结束/取消：先补发最后一帧 move（保证落点准确），再发 end */
+  /** 结束/取消：先补发最后一帧 move（保证落点准确），再带最终位移发 end
+   * （扩展 end 阶段会用这次的 dx/dy 收尾并落盘；发 0,0 会把窗口弹回起点） */
   private finishStatusDrag(): void {
+    const dx: number = this.dragLastSx - this.dragStartSx;
+    const dy: number = this.dragLastSy - this.dragStartSy;
     if (this.dragHasLast) {
-      emitStatusDrag(this.dragLastSx - this.dragStartSx, this.dragLastSy - this.dragStartSy, 'move');
+      emitStatusDrag(dx, dy, 'move');
       this.dragHasLast = false;
     }
-    emitStatusDrag(0, 0, 'end');
+    hilog.info(DOMAIN, TAG, 'status drag end dx=%{public}s dy=%{public}s', String(Math.round(dx)),
+      String(Math.round(dy)));
+    emitStatusDrag(dx, dy, 'end');
+    this.dragging = false;
+    // 拖动期间压掉的 resize 在松手 100ms 后补报一次：此时扩展已完成落盘/收尾 moveTo，
+    // 不会再和拖动 moveTo 抢窗口
+    if (this.postDragResize !== -1) {
+      clearTimeout(this.postDragResize);
+    }
+    this.postDragResize = setTimeout(() => {
+      this.postDragResize = -1;
+      if (!this.dragging && !this.expanded) {
+        this.reqW = -1;
+        this.applyWidth();
+      }
+    }, 100);
   }
 
   /**
@@ -373,6 +409,12 @@ struct StatusBarPanel {
  * @param retry true = 兜底重报，宽度 +4vp 让扩展侧的 4vp 去重放行
  */
   private applyWidth(retry: boolean = false): void {
+    // 拖动中一律不发 resize：resize 回调里扩展会 moveTo(anchor)，和拖动的 moveTo 抢窗口，
+    // 松手后窗口会被 resize 抢回去（用户实测「松手回右上角」）
+    if (this.dragging) {
+      hilog.debug(DOMAIN, TAG, 'status width deferred: dragging');
+      return;
+    }
     const items: StatusItem[] = [];
     for (const s of this.slotList()) {
       items.push(s.item);
