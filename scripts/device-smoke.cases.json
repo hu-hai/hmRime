@@ -51,7 +51,7 @@
       "schema switch failed: want=double_pinyin",
       "missing, fallback to luna_pinyin"
     ],
-    "note": "必须先聚焦输入框让引擎起来（tap 1729,1037 → 1788,1082），再按返回(MMI 2)回列表切方案；先切明月拼音(2426,701)再切自然码(2426,777)制造一次真实切换，避免「已经是自然码」导致无 switch 日志。方案下拉框在 2431,603（Select [2317,565][2546,641] 中心）。键码 b=2018 f=2022。",
+    "note": "必须先聚焦输入框让引擎起来（tap 1729,1037 → 1788,1082），再点标题栏 BackButton（1040,440；该页 MMI2 返回无效）回列表切方案；先切明月拼音(2426,701)再切自然码(2426,777)制造一次真实切换，避免「已经是自然码」导致无 switch 日志。方案下拉框在 2431,603（Select [2317,565][2546,641] 中心）。",
     "status": "calibrated"
   },
   {
@@ -68,6 +68,23 @@
       "missing, fallback to luna_pinyin"
     ],
     "note": "force-stop→重启由 device-smoke.ps1 自身流程完成（先 hilog -r、aa force-stop、aa start）；本用例前置要求设置里 schema 已是 double_pinyin（前面 schema-switch-live 会留下这个状态）。",
+    "status": "calibrated"
+  },
+  {
+    "name": "session-stop-clean",
+    "desc": "会话收尾：聚焦输入框→打字→切到别的应用失焦→应收到 inputStop",
+    "bundle": "org.hmrime.ime",
+    "ability": "EntryAbility",
+    "steps": [
+      "tap:1729,1037", "wait:1200",
+      "tap:1788,1082", "wait:1200",
+      "key:2018", "key:2022", "wait:600",
+      "shell:aa start -b com.huawei.hmos.settings -a com.huawei.hmos.settings.MainAbility",
+      "wait:2500"
+    ],
+    "expect": ["inputStart private=", "session end via=keyboardHide"],
+    "reject": ["TypeError", "Unhandled exception"],
+    "note": "shell 步骤把系统设置切到前台制造失焦（必须带 -a，否则 10103101 implicit launch 失败）；2026-12-15 实测：切走时系统不回调 inputStop，只有 keyboardHide；扩展改为在 keyboardHide 兜底结束会话（`endSession('keyboardHide')`），本用例断言兜底日志。",
     "status": "calibrated"
   }
 ]

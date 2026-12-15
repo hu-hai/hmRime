@@ -102,6 +102,10 @@ function Invoke-Step {
         'back' {
             Invoke-Hdc "uitest uiInput keyEvent 2072" | Out-Null
         }
+        'shell' {
+            # 任意 shell 命令：跨应用切前台、force-stop 之类脚本表达不了的步骤
+            Invoke-Hdc $arg | Out-Null
+        }
         'launch' {
             throw 'launch step must be handled by caller'
         }
