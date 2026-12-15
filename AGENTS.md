@@ -33,17 +33,18 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-serialized.ps1
 
 | 代理 | 可写域 | 做什么 |
 | --- | --- | --- |
-| `lead`（主代理） | 规则文档、`scripts/` 断言、一次性诊断代码 | **不写业务代码**：定位、拆任务、派发、审 diff、构建、跑测试、提交、整合、回用户 |
+| `lead`（主代理） | 规则文档、一次性诊断代码（当天回滚） | **不写业务代码、不写脚本**：定位、拆任务、派发、审 diff、构建、跑测试、提交、整合、回用户 |
 | `engine-data` | `entry/src/main/ets/common/**`、`entry/src/main/ets/inputmethod/**`、`entry/src/main/cpp/**`、`entry/src/main/resources/rawfile/**`、`tools/**` | `Skin.ets` 读写解析、`EngineData` 部署、`RimeConfigWriter`、NAPI、rime 配置、版本号 |
 | `ui` | `entry/src/main/ets/pages/**`、`entry/src/main/ets/components/**` | 设置页、皮肤页、候选窗、状态栏、软键盘视图 |
 | `device` | 只跑 `hdc`、只写 `.tmp/` | 装机、注入、日志取证（一次性，用完即弃） |
+| `qa` | `scripts/**` | 测试脚本、smoke 用例与坐标、复现脚本、断言维护 |
 | `scribe` | `docs/**`（代码零写权） | 文档批处理 |
 | `editor` / `config` | 文案 / rime 配置与模糊音 | 按需 |
 
 三条硬约束：
 
 1. **一个任务只落一个代理**：跨域改动必须先拆成两单（例：皮肤保存不生效 → `ui` 表单回填 + `engine-data` 写盘），禁止主代理「顺手改一下」。
-2. **主代理保留的写操作只有**：`git commit`、`scripts/` 里的测试断言、一次性诊断代码（当天回滚）。业务代码永不直接改。
+2. **主代理保留的写操作只有**：`git commit`、一次性诊断代码（当天回滚）。业务代码与测试脚本都永不直接改（脚本找 `qa`，代码找对应域代理）。
 3. **代理交付必须带证据**：改了哪些文件 + 自己跑过的构建/测试输出行；主代理审完 diff 才允许提交。
 
 ## 提交
