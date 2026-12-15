@@ -1,8 +1,13 @@
-{
+﻿{
   "modelVersion": "5.0.0",
   "dependencies": {},
   "execution": {},
   "logging": {},
   "debugging": {},
-  "nodeOptions": {}
+  "nodeOptions": {},
+  "properties": {
+    // HAP 默认把所有 entry 以 Store 方式打包（40.6MB 里 0 压缩）。
+    // fast=1 / standard=5 / ultimate=9，需 compileSdkVersion >= 12 且模块内有 libs/ 目录。
+    "ohos.pack.compressLevel": "standard"
+  }
 }
