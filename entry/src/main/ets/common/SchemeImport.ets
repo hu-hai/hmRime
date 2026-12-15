@@ -292,6 +292,81 @@ export function scanSchemas(context: common.Context): SchemaEntry[] {
   return out;
 }
 
+/**
+ * 设置页「随包方案」条目：id + 显示名（来自 yaml 的 schema/name）。
+ * 不能用 SchemaEntry.label —— 设置页/引擎侧的字段名不同，这里保持精简独立。
+ */
+export interface BundledSchema {
+  id: string;
+  name: string;
+}
+
+/**
+ * 列出 rawfile/rime 里随包自带、但 user/rime-shared 目录里还没有的 *.schema.yaml。
+ *
+ * 为什么需要它：设置页跑在普通 App 进程，只能看到自己的沙箱；而方案文件是引擎
+ * （扩展进程）部署进 rime-shared 的。像「笔画」这种随包但默认不进 schema_list 的方案，
+ * 设置页扫目录永远扫不到，导致「懒编译」入口不可达。这里直接反查包内 rawfile。
+ *
+ * 过滤规则与 `scanSchemas` 一致：user/shared 目录已有同名 yaml、或已在 schema_list
+ * （`deployedSchemaIds`）里的不列；三个内置方案另由 `scanSchemas` 兜底，这里也不重复列。
+ *
+ * 失败（rawfile 读不到等）只打 warn 并返回空数组，绝不抛给调用方。
+ */
+export async function bundledSchemas(context: common.Context): Promise<BundledSchema[]> {
+  const out: BundledSchema[] = [];
+  let names: string[] = [];
+  try {
+    names = await context.resourceManager.getRawFileList('rime');
+  } catch (e) {
+    hilog.warn(DOMAIN, TAG, 'bundledSchemas: list rawfile/rime failed: %{public}s', JSON.stringify(e));
+    return out;
+  }
+
+  const onDisk: string[] = [];
+  for (const dir of [userDir(context), sharedDir(context)]) {
+    try {
+      for (const n of fs.listFileSync(dir)) {
+        onDisk.push(n);
+      }
+    } catch (e) {
+      // 目录可能还没建（引擎没启动过），跳过
+    }
+  }
+  const deployed: string[] = deployedSchemaIds(context);
+
+  for (const n of names) {
+    if (!n.endsWith('.schema.yaml')) {
+      continue;
+    }
+    const id: string = n.substring(0, n.length - '.schema.yaml'.length);
+    if (id.length === 0) {
+      continue;
+    }
+    if (BUILTIN_SCHEMA_IDS.indexOf(id) >= 0) {
+      continue;
+    }
+    if (onDisk.indexOf(n) >= 0) {
+      continue;
+    }
+    if (deployed.indexOf(id) >= 0) {
+      continue;
+    }
+    let name: string = id;
+    try {
+      const bytes: Uint8Array = context.resourceManager.getRawFileContentSync(`rime/${n}`);
+      name = schemaLabel(id, util.TextDecoder.create('utf-8').decodeToString(bytes));
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'bundledSchemas: read rime/%{public}s failed', n);
+    }
+    out.push({ id: id, name: name } as BundledSchema);
+  }
+  out.sort((a: BundledSchema, b: BundledSchema) => a.id.localeCompare(b.id));
+  hilog.info(DOMAIN, TAG, 'bundledSchemas = %{public}s',
+    out.map((s: BundledSchema) => `${s.id}:${s.name}`).join(','));
+  return out;
+}
+
 /** 弹出系统文件选择器，返回用户选中的 uri（取消时为空数组） */
 export async function pickSchemeFiles(context: common.Context): Promise<string[]> {
   const view = new picker.DocumentViewPicker(context);
