@@ -1032,3 +1032,25 @@ test('候选行底边空间 +3vp：两个排布都留出底边，上报高度同
   assert.ok(panel.includes('this.candidateRowH() + ROW1_H + 3 + 1 + 5 + 7'), '横排上报高度必须走动态行高');
   assert.ok(panel.includes('n * itemH + 7'), '竖排上报高度必须同步 +3');
 });
+test('CustomDir 接口契约：4 个导出 / 由 rimeUserDir 派生 custom / 示例不覆盖 / 白名单与空目录错误', () => {
+  const src = repoText('entry/src/main/ets/common/CustomDir.ets');
+  assert.ok(src.includes('export function customDirView(): string'), '缺 customDirView(): string');
+  assert.ok(src.includes('export function listCustomFiles(): string[]'), '缺 listCustomFiles(): string[]');
+  assert.ok(src.includes('export function ensureCustomSamples(): CustomSampleResult'), '缺 ensureCustomSamples()');
+  assert.ok(src.includes('export async function exportCustomZip(): Promise<string>'),
+    'exportCustomZip 必须是 async（zlib 只有异步 compressFile）');
+  assert.ok(src.includes('rimeUserDir('), 'custom 目录必须由 rimeUserDir() 派生（扩展读同一根）');
+  assert.ok(src.includes("const CUSTOM_SUBDIR = 'custom';"), '子目录名常量缺失');
+  assert.ok(src.includes('${rimeUserDir(dirContext())}/${CUSTOM_SUBDIR}'), 'customDirView 必须拼 rimeUserDir/custom');
+  assert.ok(src.includes('ensureDir(dir)'), '返回前必须 ensureDirSync（目录不存在时先建）');
+  assert.ok(src.includes('.yaml') && src.includes('.txt'), '白名单必须含 .yaml/.txt');
+  assert.ok(src.includes("name.indexOf('..') >= 0"), '必须拒绝 .. 路径穿越');
+  assert.ok(src.includes('fileExists(path)'), '示例生成必须先做存在性判断');
+  assert.ok(src.indexOf('if (fileExists(path))') > 0 && src.includes('skipped.push(name)'),
+    '已存在必须跳过而非覆盖');
+  assert.ok(src.includes("throw new Error('custom dir empty')"), '空目录必须抛可判定错误 custom dir empty');
+  assert.ok(src.includes('zlib.compressFile('), '导出必须真正打 zip');
+  assert.ok(src.includes('hmRime-custom-') && src.includes('.zip'), 'zip 名必须是 hmRime-custom-<ts>.zip');
+  assert.ok(src.includes('getUserDownloadDir()'), '优先写系统下载目录');
+  assert.ok(src.includes('return target;') || src.includes('return zipPath;'), '必须返回实际写入路径');
+});
