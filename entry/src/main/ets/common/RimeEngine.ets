@@ -11,12 +11,11 @@ import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import {
   prepareRimeData, prepareUserData, prepareCustomData, packagedDataVersion, seedPrebuild,
-  beginDeployGuard, commitDeployGuard, rollbackDeployGuard, healInterruptedDeploy, fileSha256,
-  mirrorImportedSchemas, mirrorSchemaFrom
+  beginDeployGuard, commitDeployGuard, rollbackDeployGuard, healInterruptedDeploy, fileSha256
 } from './EngineData';
 import { syncFuzzyPatches, BUILTIN_SCHEMAS, BUILTIN_SCHEMA_IDS, SchemaEntry, ensureSchemaListed } from './SchemeImport';
 import { currentSettings, loadSettings, pendingLazySchema, persistWantedSchema, saveSettings, schemaIdsInUserPatch, RimeSettings } from './Settings';
-import { PatchBlock, patchKeysAt, rimeCandidateRoots, rimeFilesRoot, rimeRootDiagnostics, userSchemaProbe, MAX_PAGE_SIZE } from './RimeConfigWriter';
+import { PatchBlock, patchKeysAt, rimeFilesRoot, rimeRootDiagnostics, userSchemaProbe, MAX_PAGE_SIZE } from './RimeConfigWriter';
 import {
   initEngine, deployEngine, deployLastError, processKey, getContext, getCommit,
   selectCandidateOnCurrentPage, clearComposition, lastError, getOption, setOption, rimeVersion, selectSchema, schemaId,
@@ -2647,43 +2646,13 @@ class RimeEngineImpl {
         }
       }
       if (source.length === 0 && this.ctx !== undefined) {
-        // 真机 2026-12-15：物理目录里文件明明在，引擎这里 accessSync=false。先打决定性探针，
-        // 再按「本进程所有候选根」去找导入落盘的那一份，找到就拷进引擎 userDir（同进程即刻生效）。
+        // 真机 2026-12-15：物理目录里有文件、引擎这里 accessSync=false 时，这条探针一次说清
+        // 「引擎看到的 userDir 路径 + 目标文件 stat.size + 目录前 10 项」。根已统一到模块级后
+        // 它应该恒为正常尺寸；仍打 err:13900002 就说明两个进程的模块根还不是同一物理目录。
         hilog.info(DOMAIN, TAG, '%{public}s', userSchemaProbe(this.userRimeDir(), s.schema));
-        const roots: string[] = rimeCandidateRoots(this.ctx);
-        for (let ri = 0; ri < roots.length; ri++) {
-          const candDir: string = `${roots[ri]}/rime-user`;
-          if (candDir === this.userRimeDir()) {
-            continue;
-          }
-          try {
-            if (fs.accessSync(`${candDir}/${s.schema}.schema.yaml`)) {
-              const copied: number = mirrorSchemaFrom(candDir, this.userRimeDir(), s.schema);
-              source = 'user';
-              hilog.info(DOMAIN, TAG, 'applyLiveSettings: %{public}s found in %{public}s, copied %{public}d file(s)', s.schema, candDir, copied);
-              break;
-            }
-          } catch (e) {
-            // 继续看下一个候选根
-          }
-        }
       }
       if (source.length === 0 && this.schemaArtifactPresent(this.userRimeDir(), s.schema)) {
         source = 'artifact';
-      }
-      if (source.length === 0 && this.ctx !== undefined) {
-        // 兜底：设置页导入的文件可能落在「应用级 filesDir」，而引擎根不同（现场 2026-12-15
-        // userSchemaFiles=0 / source=none）。补拷一次再判源，用户不必重启。
-        if (mirrorImportedSchemas(this.ctx, this.userRimeDir()) > 0) {
-          try {
-            if (fs.accessSync(this.userRimeDir() + '/' + s.schema + '.schema.yaml')) {
-              source = 'user';
-              hilog.info(DOMAIN, TAG, 'applyLiveSettings: import mirrored into engine root, source=user');
-            }
-          } catch (e) {
-            source = '';
-          }
-        }
       }
       hilog.info(DOMAIN, TAG, 'applyLiveSettings: schema %{public}s source=%{public}s',
         s.schema, source.length === 0 ? 'none' : source);

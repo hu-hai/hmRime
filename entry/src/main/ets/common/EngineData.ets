@@ -12,7 +12,7 @@ import { util } from '@kit.ArkTS';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { restoreImportedSchemas, registerAllBuiltins, BUILTIN_SCHEMA_IDS } from './SchemeImport';
 // 所有 rime 数据路径统一从共享根派生（扩展与 App 的 filesDir 不是同一份，见 rimeFilesRoot）
-import { fileExists, rimeFilesRoot, rimeSharedDir, rimeUserDir } from './RimeConfigWriter';
+import { rimeFilesRoot, rimeSharedDir, rimeUserDir } from './RimeConfigWriter';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/EngineData';
@@ -867,106 +867,9 @@ export function prepareRimeData(context: common.Context): string {
 export function prepareUserData(context: common.Context): string {
   const userDir = rimeUserDir(context);
   ensureDir(userDir);
-  const mirrored: number = mirrorImportedSchemas(context, userDir);
-  if (mirrored > 0) {
-    hilog.info(DOMAIN, TAG, 'imported schemes mirrored into engine root: %{public}d file(s)', mirrored);
-  }
   return userDir;
 }
 
-/**
- * 把「应用级 filesDir/rime-user」里用户导入的文件补进本进程引擎实际使用的 rime 用户目录。
- *
- * 为什么需要：2026-12-15 真机现场，设置页导入的 `double_pinyin_fuzhu.{schema,dict}.yaml`
- * 落在应用级 filesDir，扩展进程里的引擎却报 `userSchemaFiles=0`、方案被标 `builtin`，
- * 于是既不编译也不切换（`source=none`）。两边解析出的根如果不同，引擎永远看不到导入结果；
- * 这里做一次「缺什么补什么」的兜底，**只补用户自己放进来的方案/词典/配置**，不碰
- * build、`*.userdb`、`installation.yaml` 与部署戳，已有同名文件不覆盖。
- *
- * 返回拷贝的文件数（0 = 两边同一个根，或应用级根不可读）。
- */
-/**
- * 把 srcUserDir 里某个方案的两个源文件（schema + dict）拷进 dstUserDir。
- * 用于「导入落在另一个候选根、引擎当前根看不到」的现场补救（2026-12-15）。
- * 返回实际拷贝的文件数；源文件不存在返回 0。
- */
-export function mirrorSchemaFrom(srcUserDir: string, dstUserDir: string, id: string): number {
-  if (srcUserDir.length === 0 || dstUserDir.length === 0 || id.length === 0) {
-    return 0;
-  }
-  const files: string[] = [`${id}.schema.yaml`, `${id}.dict.yaml`];
-  let copied: number = 0;
-  for (let i = 0; i < files.length; i++) {
-    const src: string = `${srcUserDir}/${files[i]}`;
-    try {
-      if (!fileExists(src)) {
-        continue;
-      }
-      const dst: string = `${dstUserDir}/${files[i]}`;
-      fs.copyFileSync(src, dst);
-      copied += 1;
-    } catch (e) {
-      const err = e as BusinessError;
-      hilog.warn(DOMAIN, TAG, 'mirrorSchemaFrom %{public}s failed: %{public}s', files[i],
-        err !== undefined && err !== null ? String(err.code) : String(e));
-    }
-  }
-  if (copied > 0) {
-    hilog.info(DOMAIN, TAG, 'mirrorSchemaFrom: %{public}s copied %{public}d file(s) -> %{public}s', id, copied, dstUserDir);
-  }
-  return copied;
-}
-export function mirrorImportedSchemas(context: common.Context, userDir: string): number {
-  let appDir: string = '';
-  try {
-    const app: common.ApplicationContext = context.getApplicationContext();
-    if (app !== undefined && app !== null && app.filesDir !== undefined) {
-      appDir = app.filesDir;
-    }
-  } catch (e) {
-    appDir = '';
-  }
-  if (appDir.length === 0) {
-    return 0;
-  }
-  const src: string = `${appDir}/rime-user`;
-  if (src === userDir) {
-    return 0; // 同一个根：无需镜像（绝大多数情况）
-  }
-  let names: string[] = [];
-  try {
-    names = fs.listFileSync(src);
-  } catch (e) {
-    return 0; // 应用级目录不存在（扩展进程只有模块级，或首次安装）
-  }
-  let copied: number = 0;
-  for (const name of names) {
-    if (name.length === 0 || name.indexOf('.') === 0 || name.startsWith('.')) {
-      continue; // 隐藏文件/部署戳
-    }
-    if (name === 'build' || name === 'installation.yaml' || name.endsWith('.userdb')) {
-      continue; // 引擎自己的产物与词库，不能跨根搬
-    }
-    const s: string = `${src}/${name}`;
-    const d: string = `${userDir}/${name}`;
-    try {
-      if (fileExists(d)) {
-        continue; // 引擎根已有同名：以它为准
-      }
-      if (fs.statSync(s).isDirectory()) {
-        if (copyTree(s, d)) {
-          copied += 1;
-        }
-      } else {
-        fs.copyFileSync(s, d);
-        copied += 1;
-      }
-    } catch (e) {
-      hilog.warn(DOMAIN, TAG, 'mirror import failed: %{public}s', (e as BusinessError).message);
-    }
-  }
-  return copied;
-}
 
 /**
  * 定制入口：把用户放在 `<filesDir>/custom/` 下的 yaml / lua 覆盖到**用户目录 rime-user**。

@@ -4,7 +4,7 @@
 //   buildComplete 错 → 半成品部署被当成完成 → 只有拼音没有候选
 //   panelWidth   错 → 面板右侧被裁
 
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -712,4 +712,61 @@ test('P0 源码口径未漂移：迁移 / 懒待编译 / 两类缺口文案 都�
   for (const needle of ['pendingCompile: boolean', 'listed: deployed.indexOf(id) >= 0', 'userOnDisk.indexOf(n) >= 0']) {
     assert.ok(schemes.includes(needle), `SchemeImport.ets 里找不到「${needle}」——随包方案字段已漂移`);
   }
+});
+
+test('rime 根统一到模块级沙箱：两个进程落到同一物理目录（2026-12-15 A 方案）', () => {
+  const writer = readFileSync(new URL('../entry/src/main/ets/common/RimeConfigWriter.ets', import.meta.url), 'utf8');
+
+  // 1) 选根优先级：模块级 createModuleContext('entry') → context.filesDir → 应用级
+  assert.ok(writer.includes("const MODULE_NAME = 'entry';"), '模块名常量丢失：模块级根是 A 方案的前提');
+  assert.match(writer, /createModuleContext\(MODULE_NAME\)/, '必须用 createModuleContext 取模块级 filesDir');
+  assert.match(writer, /const cands: string\[\] = \[moduleDir, ctxDir, appDir\];/,
+    '选根顺序必须是 module → context → app（顺序错了会退回 app 级两本账）');
+  assert.match(writer, /const levels: string\[\] = \['module', 'context', 'app'\];/);
+
+  // 2) 真机验收靠日志：必须能看出实际落到哪一级
+  assert.ok(writer.includes('rime root: %{public}s level=%{public}s app=%{public}s module=%{public}s'),
+    '缺 rime root 日志：真机无法确认两进程是否同一根');
+
+  // 3) 一次性迁移：只复制、不删除、保留 mtime 较新、写标记
+  const from = writer.indexOf('function unifySandbox(');
+  const to = writer.indexOf('function writeUnifiedMark(');
+  assert.ok(from > 0 && to > from, 'unifySandbox 结构变了');
+  const migrate = writer.slice(from, to);
+  for (const banned of ['fs.renameSync', 'fs.unlinkSync', 'removeTree']) {
+    assert.ok(!migrate.includes(banned), `迁移里不能出现 ${banned}（用户要求只复制不删除，旧根留作备份）`);
+  }
+  assert.ok(writer.includes('unifySandbox keep-newer'), '缺少 keep-newer 日志：无法确认保留了较新那份');
+  assert.ok(migrate.includes('unifySandbox migrated into'), '缺少迁移汇总日志');
+  const merge = writer.slice(writer.indexOf('function mergeCopyTree('));
+  assert.ok(merge.includes('if (dMtime >= sMtime)'), 'keep-newer 规则必须是「目标更新则保留」');
+  assert.ok(merge.includes('fs.copyFileSync(s, d);'), '目标缺文件要复制');
+  assert.ok(writer.includes("const UNIFIED_MARK = '.unified-module-root';"), '迁移标记丢失');
+  assert.ok(!writer.includes('function moveOrMerge('), '旧的 moveOrMerge（rename 搬走旧根）必须删掉');
+
+  // 4) 除 RimeConfigWriter 内部外，不得再用裸 filesDir 拼 rime 路径（pages/ 由 ui 跟进）
+  const etsFiles = [];
+  const collect = (dir) => {
+    for (const ent of readdirSync(dir, { withFileTypes: true })) {
+      const p = join(dir, ent.name);
+      if (ent.isDirectory()) {
+        if (ent.name === 'pages') continue; // ui 域：Settings.ets:202/219 待 ui 改用 rimeFilesRoot
+        collect(p);
+      } else if (ent.name.endsWith('.ets') && ent.name !== 'RimeConfigWriter.ets') {
+        etsFiles.push(p);
+      }
+    }
+  };
+  collect(new URL('../entry/src/main/ets', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+  assert.ok(etsFiles.length > 5, '没扫到 ets 源码');
+  const violations = [];
+  for (const file of etsFiles) {
+    const text = readFileSync(file, 'utf8');
+    text.split('\n').forEach((line, i) => {
+      if (line.includes('.filesDir') && /\/rime-user|\/rime-shared|\/custom/.test(line)) {
+        violations.push(`${file}:${i + 1} ${line.trim()}`);
+      }
+    });
+  }
+  assert.deepEqual(violations, [], '仍有裸 filesDir 拼 rime 路径：\n' + violations.join('\n'));
 });

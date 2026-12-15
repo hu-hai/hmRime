@@ -52,70 +52,123 @@ export const MAX_PAGE_SIZE = 9;
  */
 export const BUILTIN_SCHEMA_IDS: string[] = ['luna_pinyin', 'double_pinyin'];
 
-/** 沙箱统一完成标记：放在共享根目录下，存在即不再迁移 */
-const UNIFIED_MARK = '.sandbox-unified';
-/** 每个进程只解析并迁移一次（getApplicationContext + 目录遍历都不便宜） */
+/** 模块名：rime 数据统一落在模块级沙箱（`haps/entry/files`），两个进程才共享同一物理目录 */
+const MODULE_NAME = 'entry';
+/** 模块级沙箱统一完成标记：放在根目录下，存在即本进程不再做全量迁移 */
+const UNIFIED_MARK = '.unified-module-root';
+/** 每个进程只解析并迁移一次（上下文查询 + 目录遍历都不便宜） */
 let rootCache: string = '';
+let rootLevel: string = '';
 
 /**
  * 全应用共享的数据根目录（所有 rime 数据都在这下面）。
  *
- * 为什么不能直接用 `context.filesDir`：真机 2026-12-10 实测，
- * 扩展进程（InputMethodExtensionAbility）的 `context.filesDir` 是
- * `/data/storage/el2/base/haps/entry/files`，而 `getApplicationContext().filesDir`
- * 是 `/data/storage/el2/base/files` —— 差一层 `haps/entry`。于是设置页与扩展各写一份：
- * 扩展那份有 build/userdb（活），另一份只有 default.custom.yaml 草稿（死），
- * 用户改候选数永远只改到死的那份，表现为「设置 7/8/9 实际永远 6」。
+ * 2026-12-15 真机取证推翻了 2026-12-10 的结论：`/data/storage/el2/base/files`
+ * 在两个进程里**落到不同的物理目录**——App 侧只有设置页导入的 yaml，
+ * 扩展侧只有 build/userdb/installation.yaml；于是扩展 `statSync` 导入的
+ * `double_pinyin_fuzhu.schema.yaml` 直接 `err:13900002`，自定义方案导入全坏，
+ * 皮肤 YAML 也永远同步不到候选窗。
  *
- * 应用级目录是整个应用（含扩展）共享的物理目录，所以统一以它为根；拿不到应用级
- * 上下文时退回模块级（老行为，至少不会把路径写坏）。首次解析时顺带做一次性迁移，
- * 以**原地那份为准**：新根缺什么补什么、两边都有时取 mtime 新的，用户词库整份搬。
+ * 现在口径（用户拍板 A 方案）：一律解析到**模块级目录** `haps/entry/files`。
+ * 它按 module 而不是按 ability 分配，同一 module 的 UIAbility 与扩展 ability
+ * 映射到同一个物理目录，这是唯一能让两个进程真正共享一份 rime-user/rime-shared 的落点。
+ *
+ * 解析顺序：`context.createModuleContext('entry').filesDir`（模块级）
+ *   → `context.filesDir`（扩展进程里本来就是模块级；App 进程里是 app 级）
+ *   → `getApplicationContext().filesDir`（最后兜底）。
+ * 每一级都先探写权限（2026-12-11 扩展写 app 级根被沙箱 SIGSYS 直接杀过），
+ * 不可写就降级到下一级并打日志说明实际落到哪一级。
  */
 export function rimeFilesRoot(context: common.Context): string {
   if (rootCache.length > 0) {
     return rootCache;
   }
+  const moduleDir: string = moduleFilesDir(context);
+  const appDir: string = appFilesDir(context);
+  const ctxDir: string = ctxFilesDir(context);
+  // 顺序即优先级：模块级 > 本进程 filesDir > 应用级
+  const cands: string[] = [moduleDir, ctxDir, appDir];
+  const levels: string[] = ['module', 'context', 'app'];
   let root: string = '';
-  let moduleDir: string = '';
-  try {
-    moduleDir = context.filesDir;
-  } catch (e) {
-    moduleDir = '';
-  }
-  try {
-    const app: common.ApplicationContext = context.getApplicationContext();
-    if (app !== undefined && app !== null && app.filesDir !== undefined && app.filesDir.length > 0) {
-      root = app.filesDir;
+  let level: string = '';
+  for (let i = 0; i < cands.length; i++) {
+    const c: string = cands[i];
+    if (c.length === 0) {
+      continue;
     }
-  } catch (e) {
-    root = '';
+    if (writable(c)) {
+      root = c;
+      level = levels[i];
+      break;
+    }
+    hilog.warn(DOMAIN, TAG, 'rime root candidate not writable: %{public}s level=%{public}s', c, levels[i]);
   }
   if (root.length === 0) {
-    root = moduleDir;
+    root = moduleDir.length > 0 ? moduleDir : (ctxDir.length > 0 ? ctxDir : appDir);
+    level = 'fallback';
   }
   if (root.length === 0) {
     // 连 filesDir 都读不到：返回空串，调用方各自会退化成相对路径并报错，但不会崩溃
     return '';
   }
-  // 应用级根对扩展进程可能**只读**：鸿蒙把扩展关在自己的 storage 域里，
-  // 首次部署要在这里 mkdir/open O_CREAT，真机 2026-12-11 实测会被沙箱直接
-  // SIGSYS 杀掉（日志里是 `DFX_SignalHandler signo(31) Cpp Crash`，没有任何
-  // ArkTS 异常），于是「首装 → 部署 → 输入法进程消失 → 打字没面板」。
-  // 所以统一之前先探一次写权限：写不进去就退回本进程的 moduleDir（老行为，
-  // 至少部署能跑完；跨进程共享设置由设置事件补齐）。
-  if (moduleDir.length > 0 && root !== moduleDir) {
-    if (writable(root)) {
-      unifySandbox(root, moduleDir);
-    } else {
-      hilog.warn(DOMAIN, TAG, 'app filesDir not writable here, fall back to module dir');
-      root = moduleDir;
-    }
-  }
   rootCache = root;
+  rootLevel = level;
+  hilog.info(DOMAIN, TAG, 'rime root: %{public}s level=%{public}s app=%{public}s module=%{public}s',
+    root, level, appDir, moduleDir);
+  // 迁移必须在任何 rimeUserDir/rimeSharedDir 被使用之前跑：先把本进程历史上的根并进来
+  unifySandbox(root, legacyRoots(context, root));
   return root;
 }
 
-/** 迁移标记：一个进程迁过之后，其它进程再调也只会走 mergeTree 的「缺什么补什么」 */
+/** 本进程历史上可能用过的其它根（迁移来源）；新根本身不算 */
+function legacyRoots(context: common.Context, chosen: string): string[] {
+  const out: string[] = [];
+  const push = (d: string): void => {
+    if (d.length > 0 && d !== chosen && out.indexOf(d) < 0) {
+      out.push(d);
+    }
+  };
+  push(appFilesDir(context));
+  push(ctxFilesDir(context));
+  push(moduleFilesDir(context));
+  return out;
+}
+
+function ctxFilesDir(context: common.Context): string {
+  try {
+    const d: string = context.filesDir;
+    return d !== undefined && d !== null ? d : '';
+  } catch (e) {
+    return '';
+  }
+}
+
+function appFilesDir(context: common.Context): string {
+  try {
+    const app: common.ApplicationContext = context.getApplicationContext();
+    if (app !== undefined && app !== null && app.filesDir !== undefined && app.filesDir.length > 0) {
+      return app.filesDir;
+    }
+  } catch (e) {
+    // ignore：拿不到应用级上下文时由上一层降级
+  }
+  return '';
+}
+
+/** 模块级 filesDir：`Context.createModuleContext('entry')`（API 12+ 推荐用法） */
+function moduleFilesDir(context: common.Context): string {
+  try {
+    const mod: common.Context = context.createModuleContext(MODULE_NAME);
+    if (mod !== undefined && mod !== null && mod.filesDir !== undefined && mod.filesDir.length > 0) {
+      return mod.filesDir;
+    }
+  } catch (e) {
+    hilog.warn(DOMAIN, TAG, 'createModuleContext(%{public}s) failed: %{public}s', MODULE_NAME, String(e));
+  }
+  return '';
+}
+
+/** 迁移标记：写完标记后本进程不再全量比对，后续只靠「缺什么补什么」 */
 function sandboxUnified(root: string): boolean {
   try {
     return fs.accessSync(`${root}/${UNIFIED_MARK}`);
@@ -125,14 +178,14 @@ function sandboxUnified(root: string): boolean {
 }
 
 /**
- * 目录是否能**写**（不是能不能读）：扩展进程里应用级根存在但只读，
+ * 目录是否能**写**（不是能不能读）：扩展进程里某些根存在但只读，
  * 读探针会全部通过，所以这里真的建一个临时文件再删掉。
  */
 function writable(root: string): boolean {
   const probe: string = `${root}/.write-probe`;
   try {
     ensureDir(root);
-    const f = fs.openSync(probe, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+    const f: fs.File = fs.openSync(probe, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
     fs.writeSync(f.fd, '1');
     fs.closeSync(f);
     fs.unlinkSync(probe);
@@ -147,94 +200,89 @@ function writable(root: string): boolean {
   }
 }
 
+/** 一次合并的统计（日志只打汇总 + 前几个被跳过的新文件，避免刷屏） */
+class MergeStat {
+  files: number = 0;
+  bytes: number = 0;
+  keptNewer: number = 0;
+  keptNames: string[] = [];
+}
+
 /**
- * 一次性把模块级沙箱（扩展真正在用的那份）合并进共享根。
+ * 一次性把本进程历史上用过的根合并进新的模块级根。
  *
- * 以旧目录为准而不是反向：旧目录里有 build、用户词库、学习词典，丢了就是用户数据事故；
- * 新根里可能只有设置页写下的 default.custom.yaml，按 mtime 规则自然留下较新的那份。
- * 目录整树用 rename（同一文件系统、原子且保留 inode，引擎即使还开着 fd 也不会读坏），
- * 搬不动再退回逐文件拷。
+ * 规则（用户拍板 A 方案时明确）：
+ *  - **只复制、不删除**：旧根原样留作备份，出错可以人工找回；
+ *  - 目标不存在 → 复制；两边都有 → **保留 mtime 较新的那份**（用户词库整份留较新的），
+ *    被跳过时打 `unifySandbox keep-newer <name>`（只打前 5 个，其余只计数）；
+ *  - 完成后在新根写 `.unified-module-root`（含时间与来源根），本进程不再重复全量比对。
  */
-function unifySandbox(root: string, legacy: string): void {
+function unifySandbox(root: string, legacy: string[]): void {
   if (sandboxUnified(root)) {
     return;
   }
+  const stat: MergeStat = new MergeStat();
   try {
     ensureDir(root);
-    moveOrMerge(`${legacy}/rime-shared`, `${root}/rime-shared`);
-    moveOrMerge(`${legacy}/rime-user`, `${root}/rime-user`);
-    moveOrMerge(`${legacy}/custom`, `${root}/custom`);
-    // 根目录散文件（老设置、导出目录等）不整体搬，避免把无关的临时文件带进来
-    try {
-      const f = fs.openSync(`${root}/${UNIFIED_MARK}`,
-        fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
-      fs.writeSync(f.fd, String(Date.now()));
-      fs.closeSync(f);
-    } catch (e) {
-      hilog.warn(DOMAIN, TAG, 'write unified mark failed');
+    for (const src of legacy) {
+      // rime-shared 是随包数据投影（dataVersion 变了会重建），按同一规则合并即可
+      mergeCopyTree(`${src}/rime-shared`, `${root}/rime-shared`, stat);
+      mergeCopyTree(`${src}/rime-user`, `${root}/rime-user`, stat);
+      mergeCopyTree(`${src}/custom`, `${root}/custom`, stat);
     }
-    hilog.info(DOMAIN, TAG, 'sandbox unified root=%{public}s from=%{public}s', root, legacy);
+    writeUnifiedMark(root, legacy);
+    hilog.info(DOMAIN, TAG,
+      'unifySandbox migrated into %{public}s files=%{public}d bytes=%{public}d kept-newer=%{public}d from=%{public}s',
+      root, stat.files, stat.bytes, stat.keptNewer, legacy.join(','));
   } catch (e) {
-    hilog.error(DOMAIN, TAG, 'sandbox unify failed: %{public}s', (e as Error).message);
+    hilog.error(DOMAIN, TAG, 'unifySandbox failed root=%{public}s err=%{public}s', root, (e as Error).message);
   }
 }
 
-/** 目标不存在就整树 rename；存在则逐文件合并 */
-function moveOrMerge(src: string, dst: string): void {
-  let srcExists: boolean = false;
+function writeUnifiedMark(root: string, legacy: string[]): void {
   try {
-    srcExists = fs.accessSync(src);
+    const f: fs.File = fs.openSync(`${root}/${UNIFIED_MARK}`,
+      fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+    fs.writeSync(f.fd, `time=${Date.now()} from=${legacy.join(',')}`);
+    fs.closeSync(f);
   } catch (e) {
-    srcExists = false;
+    hilog.warn(DOMAIN, TAG, 'write %{public}s failed: %{public}s', UNIFIED_MARK, String(e));
   }
-  if (!srcExists) {
-    return;
-  }
-  let dstExists: boolean = false;
-  try {
-    dstExists = fs.accessSync(dst);
-  } catch (e) {
-    dstExists = false;
-  }
-  if (!dstExists) {
-    try {
-      fs.renameSync(src, dst);
-      return;
-    } catch (e) {
-      // 跨设备/权限：退回拷
-    }
-  }
-  mergeTree(src, dst);
 }
 
-/** 递归合并：缺的补上，两边都有时以 mtime 新的为准（*.userdb 也是这样整份保留较新那份） */
-function mergeTree(src: string, dst: string): void {
+/** 递归复制合并：缺的补上、较新的覆盖、只复制不删除 */
+function mergeCopyTree(src: string, dst: string, stat: MergeStat): void {
   let names: string[] = [];
   try {
     names = fs.listFileSync(src);
   } catch (e) {
-    return;
+    return; // 源不存在或列不了：没有可迁移的东西
   }
   ensureDir(dst);
   for (const n of names) {
+    if (n.indexOf(UNIFIED_MARK) >= 0) {
+      continue;
+    }
     const s: string = `${src}/${n}`;
     const d: string = `${dst}/${n}`;
-    let isDir: boolean = false;
     let sMtime: number = 0;
+    let sSize: number = 0;
+    let isDir: boolean = false;
     try {
-      const st = fs.statSync(s);
+      const st: fs.Stat = fs.statSync(s);
       isDir = st.isDirectory();
       sMtime = st.mtime;
+      sSize = st.size;
     } catch (e) {
       continue;
     }
     if (isDir) {
-      mergeTree(s, d);
+      mergeCopyTree(s, d, stat);
       continue;
     }
     let dMtime: number = -1;
     try {
-      const dt = fs.statSync(d);
+      const dt: fs.Stat = fs.statSync(d);
       if (dt.isDirectory()) {
         continue;
       }
@@ -243,12 +291,19 @@ function mergeTree(src: string, dst: string): void {
       dMtime = -1;
     }
     if (dMtime >= sMtime) {
+      stat.keptNewer += 1;
+      if (stat.keptNames.length < 5) {
+        stat.keptNames.push(n);
+        hilog.info(DOMAIN, TAG, 'unifySandbox keep-newer %{public}s', n);
+      }
       continue;
     }
     try {
       fs.copyFileSync(s, d);
+      stat.files += 1;
+      stat.bytes += sSize;
     } catch (e) {
-      hilog.warn(DOMAIN, TAG, 'merge copy failed: %{public}s', n);
+      hilog.warn(DOMAIN, TAG, 'unifySandbox copy failed: %{public}s', n);
     }
   }
 }
@@ -285,59 +340,16 @@ function dirProfile(dir: string): string {
   return `${dir}[schemas=${schemas} build=${build} shared=${shared}]`;
 }
 
-/** 一行说清「本进程的 rime 根 + 两个候选根的实际内容」，供 init 与导入时打日志 */
+/** 一行说清「本进程的 rime 根 + 模块级/app 级候选根的实际内容」，供 init 与导入时打日志 */
 export function rimeRootDiagnostics(context: common.Context): string {
   const chosen: string = rimeFilesRoot(context);
-  let appDir: string = '';
-  let moduleDir: string = '';
-  try {
-    moduleDir = context.filesDir;
-  } catch (e) {
-    moduleDir = '';
-  }
-  try {
-    const app: common.ApplicationContext = context.getApplicationContext();
-    if (app !== undefined && app !== null && app.filesDir !== undefined) {
-      appDir = app.filesDir;
-    }
-  } catch (e) {
-    appDir = '';
-  }
-  const appLevel: string = chosen.length > 0 && chosen === appDir ? 'true' : 'false';
-  return `rime root: ${chosen} app-level=${appLevel} | app=${dirProfile(appDir)} | module=${dirProfile(moduleDir)}`;
+  const moduleDir: string = moduleFilesDir(context);
+  const appDir: string = appFilesDir(context);
+  const ctxDir: string = ctxFilesDir(context);
+  const same: string = chosen.length > 0 && moduleDir.length > 0 && chosen === moduleDir ? 'true' : 'false';
+  return `rime diag root=${chosen} level=${rootLevel} module-same=${same} | module=${dirProfile(moduleDir)} | ctx=${dirProfile(ctxDir)} | app=${dirProfile(appDir)}`;
 }
 
-/**
- * 本进程可见的所有候选 rime 根（应用级在前、模块级在后、去重）。
- *
- * 为什么需要：真机 2026-12-15 发现同一 bundle 的两个进程对 `/data/storage/el2/base/files`
- * 的实际可见内容不一致 —— 设置页导入的 yaml 在扩展进程里 `accessSync` 就是 false，
- * 而 `ls` 物理目录又确实存在。要么是沙箱视图不同，要么是某个进程写到了模块级。
- * 所以「找导入文件」不能只认一个根，要按候选根依次找。
- */
-export function rimeCandidateRoots(context: common.Context): string[] {
-  const out: string[] = [];
-  const push = (d: string): void => {
-    if (d.length > 0 && out.indexOf(d) < 0) {
-      out.push(d);
-    }
-  };
-  try {
-    const app: common.ApplicationContext = context.getApplicationContext();
-    if (app !== undefined && app !== null && app.filesDir !== undefined) {
-      push(app.filesDir);
-    }
-  } catch (e) {
-    // ignore
-  }
-  try {
-    push(context.filesDir);
-  } catch (e) {
-    // ignore
-  }
-  push(rimeFilesRoot(context));
-  return out;
-}
 
 /**
  * 决定性探针：userDir 全路径 + 目标方案 yaml 的 stat.size + userDir 前若干项。
