@@ -79,13 +79,96 @@ function Show-Cases($cases) {
 }
 
 # ---- steps --------------------------------------------------------------------------
-# step syntax: "tap:1500,430" | "key:2017" | "wait:400" | "text:hello" | "launch" | "back"
+# ---- layout-driven taps（不依赖窗口绝对坐标）------------------------------------------
+# 背景：设置页改版、以及窗口被窗口管理器挪动（2026-12-15 11:28 实测同尺寸窗口整体右移 439px、
+# 下移 166px），都会让写死的 tap:x,y 全部失准（A3 那轮 4 次假 FAIL 就是这么来的）。
+# 这里改成 dumpLayout：按 type/text 找节点，点其中心；节点本身不可点就点包住它的最小可点祖先。
+# 语法：tapNode:文字            -> text 精确等于「文字」（找不到再退子串）
+#       tapNode:Type=           -> 只按 type（TextArea / BackButton / Select / Option ...）
+#       tapNode:Option=明月拼音 -> type + text 双匹配
+$script:layoutNodes = $null
+function Get-LayoutNodes {
+    param([switch]$Force)
+    if (-not $Force -and $script:layoutNodes) { return $script:layoutNodes }
+    $json = Join-Path $Root '.tmp\smoke-layout-live.json'
+    Invoke-Hdc 'uitest dumpLayout -p /data/local/tmp/smoke-layout.json' | Out-Null
+    & $hdc -t $Serial file recv /data/local/tmp/smoke-layout.json $json 2>&1 | Out-Null
+    if (-not (Test-Path $json)) { throw 'dumpLayout failed: file not received' }
+    $root = Get-Content $json -Raw -Encoding UTF8 | ConvertFrom-Json
+    $flat = New-Object System.Collections.ArrayList
+    $stack = New-Object System.Collections.Stack
+    $stack.Push($root)
+    while ($stack.Count -gt 0) {
+        $n = $stack.Pop()
+        if ($null -eq $n) { continue }
+        $a = $n.attributes
+        if ($a) {
+            $m = [regex]::Match([string]$a.bounds, '\[(\d+),(\d+)\]\[(\d+),(\d+)\]')
+            if ($m.Success) {
+                $x1 = [int]$m.Groups[1].Value; $y1 = [int]$m.Groups[2].Value
+                $x2 = [int]$m.Groups[3].Value; $y2 = [int]$m.Groups[4].Value
+                [void]$flat.Add([pscustomobject]@{
+                    type = [string]$a.type; text = [string]$a.text
+                    clickable = ([string]$a.clickable -eq 'true')
+                    x1 = $x1; y1 = $y1; x2 = $x2; y2 = $y2
+                    area = [int64](($x2 - $x1) * ($y2 - $y1))
+                })
+            }
+        }
+        if ($n.children) { foreach ($c in $n.children) { $stack.Push($c) } }
+    }
+    $script:layoutNodes = @($flat)
+    return $script:layoutNodes
+}
+
+function Tap-Node {
+    param([string]$Query)
+    $typeQ = ''
+    $textQ = $Query
+    $eq = $Query.IndexOf('=')
+    if ($eq -ge 0) { $typeQ = $Query.Substring(0, $eq); $textQ = $Query.Substring($eq + 1) }
+    $nodes = Get-LayoutNodes -Force
+    $cand = @($nodes | Where-Object {
+        ($typeQ -eq '' -or $_.type -eq $typeQ) -and ($textQ -ne '') -and $_.text -eq $textQ -and $_.x2 -gt $_.x1
+    })
+    if ($cand.Count -eq 0 -and $textQ -ne '') {
+        $cand = @($nodes | Where-Object {
+            ($typeQ -eq '' -or $_.type -eq $typeQ) -and $_.text.Contains($textQ) -and $_.x2 -gt $_.x1
+        })
+    }
+    if ($cand.Count -eq 0 -and $typeQ -ne '') {
+        $cand = @($nodes | Where-Object { $_.type -eq $typeQ -and $_.x2 -gt $_.x1 })
+    }
+    if ($cand.Count -eq 0) { throw "tapNode: no node matched '$Query' (nodes=$($nodes.Count))" }
+    $target = $cand[0]
+    $cx = [int](($target.x1 + $target.x2) / 2)
+    $cy = [int](($target.y1 + $target.y2) / 2)
+    if (-not $target.clickable) {
+        $wrap = @($nodes | Where-Object {
+            $_.clickable -and $_.x1 -le $cx -and $_.x2 -ge $cx -and $_.y1 -le $cy -and $_.y2 -ge $cy
+        } | Sort-Object area)
+        if ($wrap.Count -gt 0) {
+            $target = $wrap[0]
+            $cx = [int](($target.x1 + $target.x2) / 2)
+            $cy = [int](($target.y1 + $target.y2) / 2)
+        }
+    }
+    $desc = ($target.text -replace "`r?`n", ' ')
+    if ($desc.Length -gt 24) { $desc = $desc.Substring(0, 24) + '...' }
+    Write-Host ("[smoke] tapNode '{0}' -> {1},{2} ({3} '{4}')" -f $Query, $cx, $cy, $target.type, $desc)
+    Invoke-Hdc "uitest uiInput click $cx $cy" | Out-Null
+    $script:layoutNodes = $null
+}
+# step syntax: "tap:1500,430" | "tapNode:自定义短语" | "tapNode:TextArea=" | "tapNode:Option=明月拼音" | "key:2017" | "wait:400" | "text:hello" | "launch" | "back"
 function Invoke-Step {
     param([string]$Step)
     $parts = $Step.Split(':', 2)
     $kind = $parts[0]
     $arg = if ($parts.Length -gt 1) { $parts[1] } else { '' }
     switch ($kind) {
+        'tapNode' {
+            Tap-Node $arg
+        }
         'tap' {
             $xy = $arg.Split(',')
             Invoke-Hdc "uitest uiInput click $($xy[0]) $($xy[1])" | Out-Null
@@ -195,6 +278,55 @@ foreach ($p in @($one.reject)) {
 }
 
 Write-Host ''
+# ---- 候选字段断言：publish 行里 c0/c1/c2 任一必须**整字段**等于 expectCandidate ----------
+# 为什么不用 expect 子串：`c1=本` 会被 `c1=本身` 命中，等于没断言。这里把 publish 行按字段拆开，
+# 要求 c0/c1/c2 中有一项精确等于期望候选（真机 double_pinyin 打 bf → 本）。
+# 另：expect 里放 `publish preedit=`，日志级别从 info 回退成 debug 时这条直接 FAIL，不会假 PASS。
+$pubLines = @($lines | Where-Object { $_ -match 'publish preedit=' })
+if ($one.expectCandidate) {
+    $want = [string]$one.expectCandidate
+    $hit = $false
+    $lastSeen = 'none'
+    foreach ($ln in $pubLines) {
+        $m = [regex]::Match($ln, 'c0="?([^"\s]*)"?\s+c1="?([^"\s]*)"?\s+c2="?([^"\s]*)"?')
+        if (-not $m.Success) { continue }
+        $c = @($m.Groups[1].Value, $m.Groups[2].Value, $m.Groups[3].Value)
+        $lastSeen = ('c0={0} c1={1} c2={2}' -f $c[0], $c[1], $c[2])
+        if ($c -contains $want) { $hit = $true; break }
+    }
+    if (-not $hit) {
+        $fails += "no publish line whose c0/c1/c2 equals '$want' (publish lines=$($pubLines.Count), last=$lastSeen)"
+    }
+}
+
+# ---- 时序断言：候选必须出现在「切换/恢复成功」那行**之后** ---------------------------
+# 为什么需要：这类用例前面还有一次热身打字，那时引擎本来就是 double_pinyin，那批 publish 行
+# 里就有「本」。只断言「日志里出现过 本」的话，后面的方案切换即使失败也照样 PASS（热身行兜底，
+# 断言不可证伪）。这里要求命中候选的 publish 行下标大于最后一次 expectCandidateAfter 标记行。
+if ($one.expectCandidateAfter) {
+    $marker = [string]$one.expectCandidateAfter
+    $wantC = [string]$one.expectCandidate
+    $markerIdx = -1
+    $hitIdx = -1
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        if ($lines[$i].Contains($marker)) { $markerIdx = $i }
+        if ($wantC -and $lines[$i].Contains('publish preedit=')) {
+            $m2 = [regex]::Match($lines[$i], 'c0="?([^"\s]*)"?\s+c1="?([^"\s]*)"?\s+c2="?([^"\s]*)"?')
+            if ($m2.Success) {
+                $c2 = @($m2.Groups[1].Value, $m2.Groups[2].Value, $m2.Groups[3].Value)
+                if ($c2 -contains $wantC) { $hitIdx = $i }
+            }
+        }
+    }
+    if ($markerIdx -lt 0) {
+        $fails += "switch/restore marker line not found: $marker"
+    } elseif ($hitIdx -lt 0) {
+        $fails += "no publish line with c0/c1/c2 == '$wantC'"
+    } elseif ($hitIdx -lt $markerIdx) {
+        $fails += "candidate '$wantC' only appears BEFORE switch/restore marker (hit line $hitIdx < marker line $markerIdx)"
+    }
+}
+
 Write-Host ('=== {0} : {1} ===' -f $one.name, $(if ($fails.Count -eq 0) { 'PASS' } else { 'FAIL' }))
 if ($fails.Count -gt 0) { $fails | ForEach-Object { Write-Host " - $_" } }
 Write-Host '--- evidence (max 8 lines) ---'
@@ -202,7 +334,9 @@ $lines | Select-Object -Last 8 | ForEach-Object { Write-Host "  $_" }
 
 if (-not $KeepLog) {
     $logFile = Join-Path $Root ('.tmp\smoke-' + $one.name + '.txt')
-    $lines | Set-Content $logFile -Encoding utf8
+    # 零行也要落一个空文件：空管道不会执行 Set-Content，旧日志会残留成「假证据」（2026-12-15 踩过：
+    # 本用例 0 行，.tmp 里却留着上一轮的 switch 行，差点当成本轮 PASS 依据）。
+    [IO.File]::WriteAllLines($logFile, [string[]]@($lines))
     Write-Host "[smoke] full filtered log: $logFile"
 }
 

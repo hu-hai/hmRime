@@ -26,48 +26,60 @@
     "desc": "自带设置页「自定义短语」TextArea：回车换行",
     "bundle": "org.hmrime.ime",
     "ability": "EntryAbility",
-    "steps": ["tap:1729,1037", "wait:1200", "tap:1788,1082", "wait:600", "key:2054"],
+    "steps": ["tapNode:自定义短语", "wait:1400", "tapNode:TextArea=", "wait:1000", "key:2054"],
     "expect": ["enter sendKeyFunction newline ok=true"],
     "reject": ["not consumed sym=65293"],
-    "note": "两步点击：先点「自定义短语」行（Text [1031,1019][2427,1055] 中心 1729,1037）进子页，再点 TextArea [1002,854][2575,1310] 中心 1788,1082。",
+    "note": "两步点击，布局驱动（2026-12-15 11:30）：tapNode:自定义短语 进子页，再 tapNode:TextArea= 聚焦；坐标不再写死——dumpLayout 现场解析，窗口被挪动或设置页改版都不会失准（此前写死 1349,871 / 800,760，A3 改版后直接假 FAIL）。",
     "status": "calibrated"
   },
   {
     "name": "schema-switch-live",
-    "desc": "引擎已运行后在设置页切方案：日志应报引擎真的切到 double_pinyin",
+    "desc": "引擎已运行后在设置页切方案：引擎真切到 double_pinyin，且打 bf 出「本」",
     "bundle": "org.hmrime.ime",
     "ability": "EntryAbility",
     "steps": [
-      "tap:1729,1037", "wait:1200",
-      "tap:1788,1082", "wait:1500",
-      "tap:1040,440", "wait:800",
-      "tap:2431,603", "wait:800", "tap:2426,701", "wait:1200",
-      "tap:2431,603", "wait:800", "tap:2426,777", "wait:1200"
+      "tapNode:自定义短语", "wait:1400",
+      "tapNode:TextArea=", "wait:1500",
+      "key:2018", "key:2022", "wait:1200",
+      "tapNode:BackButton=", "wait:1000",
+      "tapNode:Select=", "wait:1000", "tapNode:Option=明月拼音", "wait:1400",
+      "tapNode:Select=", "wait:1000", "tapNode:Option=自然码双拼", "wait:1400",
+      "tapNode:自定义短语", "wait:1400",
+      "tapNode:TextArea=", "wait:1200",
+      "key:2018", "key:2022", "wait:1200"
     ],
     "expect": [
-      "switch schema to double_pinyin => true (engine now double_pinyin)"
+      "switch schema to double_pinyin => true (engine now double_pinyin)",
+      "publish preedit=",
+      "cands=5"
     ],
+    "expectCandidate": "本",
+    "expectCandidateAfter": "switch schema to double_pinyin => true (engine now double_pinyin)",
     "reject": [
       "schema switch failed: want=double_pinyin",
       "missing, fallback to luna_pinyin"
     ],
-    "note": "必须先聚焦输入框让引擎起来（tap 1729,1037 → 1788,1082），再点标题栏 BackButton（1040,440；该页 MMI2 返回无效）回列表切方案；先切明月拼音(2426,701)再切自然码(2426,777)制造一次真实切换，避免「已经是自然码」导致无 switch 日志。方案下拉框在 2431,603（Select [2317,565][2546,641] 中心）。",
+    "note": "真断言（2026-12-15 A5）：切到 double_pinyin 后回列表再进「自定义短语」TextArea 打 bf，要求 info 级 publish 行出现 cands=5，且 c0/c1/c2 有一项**整字段**等于「本」（脚本用 -match 拆字段，子串不算）；luna 全拼下 bf 无候选，所以「设置显示自然码、实际 luna」的假成功会被抓住。`publish preedit=` 也放进 expect：日志级别回退成 debug 时直接 FAIL，不假 PASS。expectCandidateAfter 要求命中的 publish 行必须**晚于** switch 成功行——否则前面那次热身打字（引擎本来就在 double_pinyin）就能把断言兜住，断言不可证伪。步骤全部走布局驱动（2026-12-15 11:30，坐标由 dumpLayout 现场解析，窗口挪动/改版都不失准）：tapNode:自定义短语 进子页 → tapNode:TextArea= 让引擎起来 → tapNode:BackButton=（该页 MMI2 返回键无效）回列表 → tapNode:Select= 再 tapNode:Option=明月拼音，同样切回 tapNode:Option=自然码双拼，制造一次真实切换（避免「已经是自然码」导致没有 switch 日志）。",
     "status": "calibrated"
   },
   {
     "name": "schema-recover-boot",
-    "desc": "冷启动恢复方案：force-stop 后重新聚焦输入框打 bf，应报 restore schema double_pinyin",
+    "desc": "冷启动恢复方案：force-stop 后打 bf，应报 restore schema double_pinyin 且候选含「本」",
     "bundle": "org.hmrime.ime",
     "ability": "EntryAbility",
-    "steps": ["tap:1729,1037", "wait:1200", "tap:1788,1082", "wait:800", "key:2018", "key:2022", "wait:800"],
+    "steps": ["tapNode:自定义短语", "wait:1400", "tapNode:TextArea=", "wait:1000", "key:2018", "key:2022", "wait:1000"],
     "expect": [
-      "restore schema double_pinyin => true (engine now double_pinyin)"
+      "restore schema double_pinyin => true (engine now double_pinyin)",
+      "publish preedit=",
+      "cands=5"
     ],
+    "expectCandidate": "本",
+    "expectCandidateAfter": "restore schema double_pinyin => true (engine now double_pinyin)",
     "reject": [
       "restore schema double_pinyin FAILED",
       "missing, fallback to luna_pinyin"
     ],
-    "note": "force-stop→重启由 device-smoke.ps1 自身流程完成（先 hilog -r、aa force-stop、aa start）；本用例前置要求设置里 schema 已是 double_pinyin（前面 schema-switch-live 会留下这个状态）。",
+    "note": "真断言（2026-12-15 A5）：重启后打 bf 必须出现 info 级 publish 行 cands=5 且 c0/c1/c2 有一项整字段等于「本」；`publish preedit=` 在 expect 里兜底，日志级别回退时 FAIL 而非假 PASS；expectCandidateAfter 要求候选行晚于 restore 成功行；点击走 tapNode 布局驱动（窗口挪动不失准）。force-stop→重启由 device-smoke.ps1 自身流程完成（先 hilog -r、aa force-stop、aa start）；本用例前置要求设置里 schema 已是 double_pinyin（schema-switch-live 会留下这个状态）。",
     "status": "calibrated"
   },
   {
@@ -76,9 +88,9 @@
     "bundle": "org.hmrime.ime",
     "ability": "EntryAbility",
     "steps": [
-      "tap:1729,1037", "wait:1200",
-      "tap:1788,1082", "wait:1200",
-      "key:2018", "key:2022", "wait:600",
+      "tapNode:自定义短语", "wait:1400",
+      "tapNode:TextArea=", "wait:1200",
+      "key:2018", "key:2022", "wait:800",
       "shell:aa start -b com.huawei.hmos.settings -a com.huawei.hmos.settings.MainAbility",
       "wait:2500"
     ],
