@@ -2832,6 +2832,13 @@ class RimeEngineImpl {
     const page: CandidatePage = this.viewOf(ctx);
     const texts: string[] = page.candidates;
     const comments: string[] = page.comments;
+    // 面板/候选链路的关键取证行（A5 的前置）：info 级，qa 断言按这个格式对齐，别改字段顺序
+    hilog.info(DOMAIN, TAG,
+      'publish preedit=%{public}s cands=%{public}d page=%{public}d c0=%{public}s c1=%{public}s c2=%{public}s',
+      ctx.preedit, texts.length, page.page,
+      texts.length > 0 ? texts[0] : '',
+      texts.length > 1 ? texts[1] : '',
+      texts.length > 2 ? texts[2] : '');
     hilog.debug(DOMAIN, TAG, 'publish preedit="%{public}s" cands=%{public}d all=%{public}s',
       ctx.preedit, texts.length, texts.join('|'));
     panelStorage.setOrCreate<string>(KEY_PREEDIT, ctx.preedit);
