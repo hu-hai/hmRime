@@ -238,6 +238,22 @@ function pathExists(path: string): boolean {
   }
 }
 
+/** build 里是否已有编译出来的方案产物（*.schema.yaml）。首装/清数据后为 false。 */
+function hasCompiledSchemaIn(build: string): boolean {
+  let names: string[] = [];
+  try {
+    names = fs.listFileSync(build);
+  } catch (e) {
+    return false;
+  }
+  for (const name of names) {
+    if (name.endsWith('.schema.yaml')) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** 递归复制目录（备份用；rename 跨目录不保证原子，且 build 得留在原地继续部署） */
 function copyTree(src: string, dst: string): boolean {
   ensureDir(dst);
@@ -324,7 +340,12 @@ export function beginDeployGuard(userDir: string): boolean {
   const build: string = `${userDir}/build`;
   let made: boolean = false;
   hilog.info(DOMAIN, TAG, 'guard: begin exists=%{public}s', String(pathExists(build)));
-  if (pathExists(build)) {
+  if (pathExists(build) && !hasCompiledSchemaIn(build)) {
+    // 首装/清数据后：build 里没有编译出来的方案产物，备份拷的是一堆无用索引
+    // （预编译表 22.86MB，未来若含 double_pinyin_fuzhu 表会到 100MB+），
+    // 而且这种「空备份」本来就会被下面的 incomplete 判定丢掉 —— 直接不做。
+    hilog.info(DOMAIN, TAG, 'guard backup skipped (fresh)');
+  } else if (pathExists(build)) {
     removeTree(buildBackupDir(userDir));
     hilog.info(DOMAIN, TAG, 'guard: bak cleared');
     const copied: boolean = copyTree(build, buildBackupDir(userDir));
@@ -545,6 +566,7 @@ export function seedPrebuild(context: common.Context, userDir: string, version: 
   let copied = 0;
   let kept = 0;
   let rejected = 0;
+  let unverified = 0;
   for (const name of PREBUILD_FILES) {
     const target = `${buildDir}/${name}`;
     let present = false;
@@ -568,20 +590,29 @@ export function seedPrebuild(context: common.Context, userDir: string, version: 
       const content = context.resourceManager.getRawFileContentSync(`rime/prebuild/${name}`);
       // 只有真算出来且对不上才判损；sha256 不可用（空串 = unknown）时放行，
       // 交给 librime 自己的 checksum 兜底，别把「算不了」当成「包坏了」。
-      const actual: string = sha256Hex(content);
-      if (want !== undefined && actual.length > 0 && actual !== want.sha256) {
-        rejected++;
-        hilog.error(DOMAIN, TAG,
-          'prebuild rejected %{public}s: packaged content mismatch (manifest %{public}s, actual %{public}s)',
-          name, want.sha256, actual);
-        try {
-          if (fs.accessSync(target)) {
-            fs.unlinkSync(target);
+      // 首装（present=false）不再对整包重算 sha256：内容直接来自本包，
+      // librime 会按内嵌 checksum 兜底；只在「要用新内容覆盖旧表」时验一次。
+      let verified = false;
+      if (want !== undefined && present) {
+        const actual: string = sha256Hex(content);
+        verified = actual.length > 0;
+        if (actual.length > 0 && actual !== want.sha256) {
+          rejected++;
+          hilog.error(DOMAIN, TAG,
+            'prebuild rejected %{public}s: packaged content mismatch (manifest %{public}s, actual %{public}s)',
+            name, want.sha256, actual);
+          try {
+            if (fs.accessSync(target)) {
+              fs.unlinkSync(target);
+            }
+          } catch (e) {
+            // 删不掉就留着，librime 的 checksum 校验会把它判为不符并重建
           }
-        } catch (e) {
-          // 删不掉就留着，librime 的 checksum 校验会把它判为不符并重建
+          continue;
         }
-        continue;
+      }
+      if (!verified && !present) {
+        unverified++;
       }
       const file = fs.openSync(target, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
       fs.writeSync(file.fd, content.buffer);
@@ -600,8 +631,8 @@ export function seedPrebuild(context: common.Context, userDir: string, version: 
       hilog.warn(DOMAIN, TAG, 'write prebuild stamp failed');
     }
   }
-  hilog.info(DOMAIN, TAG, 'stage=bin-copy ms=%{public}d copied=%{public}d kept=%{public}d rejected=%{public}d version=%{public}s',
-    Date.now() - started, copied, kept, rejected, stampValue);
+  hilog.info(DOMAIN, TAG, 'stage=bin-copy ms=%{public}d copied=%{public}d kept=%{public}d rejected=%{public}d unverified=%{public}d version=%{public}s',
+    Date.now() - started, copied, kept, rejected, unverified, stampValue);
   return copied;
 }
 
