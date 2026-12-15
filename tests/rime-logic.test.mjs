@@ -908,17 +908,47 @@ test('chip 只跟系统深浅：变时打 chip colors 日志（含 dark/back/gly
   assert.ok(sig.includes('this.chipSig'), 'chip 日志必须去重（记忆上次指纹）');
 });
 
-test('候选窗外边框一律不画：根容器无 border，首选 1.5vp 描边保留（2026-12-15 用户要求）', () => {
+test('候选窗外框：宽度走皮肤 border_width（缺省=旧的 1.5vp，显式 0 不画）', () => {
   const panel = repoText('entry/src/main/ets/inputmethod/pages/Panel.ets');
-  assert.ok(!panel.includes('.border({ width: this.isEmptyPanel()'),
-    '面板根容器不能再画外边框（所有皮肤都不显示候选窗外框）');
-  assert.ok(panel.includes('.shadow({'), '内阴影必须改用 shadow_color 柔光近似');
-  assert.ok(panel.includes('radius: this.isEmptyPanel() ? 0 : 6'), '内阴影半径缺失');
+  const skin = repoText('entry/src/main/ets/common/Skin.ets');
+  assert.ok(panel.includes('.border({ width: this.isEmptyPanel() ? 0 : this.windowBorderWidth(), color: this.innerShadowColor() })'),
+    '根容器外框必须恢复渲染，宽度由 border_width 决定、颜色沿用旧逻辑（innerShadowColor）');
+  assert.ok(panel.includes('private windowBorderWidth(): number'), '缺外框宽度取色方法');
+  assert.ok(panel.includes('return w === undefined ? DEFAULT_BORDER_WIDTH : w;'),
+    '皮肤没写 border_width 时必须回退到旧宽度（不能变成 0，否则老自定义皮肤外观变了）');
+  assert.ok(skin.includes('export const DEFAULT_BORDER_WIDTH: number = 1.5;'), 'DEFAULT_BORDER_WIDTH 必须是旧宽度 1.5vp');
   const hil = (panel.match(/width: idx === this\.highlighted \? 1\.5 : 0/g) || []).length;
-  assert.ok(hil >= 2, `首选候选 1.5vp 描边必须保留（属于高亮，不是外框），当前 ${hil} 处`);
-  // border_color 仍被解析但不再渲染成外框：Skin 侧键名保留
-  assert.ok(repoText('entry/src/main/ets/common/Skin.ets').includes('border_color'),
-    'border_color 必须继续被解析（自定义皮肤不因此失效），只是不画');
+  assert.ok(hil >= 2, '首选候选 1.5vp 描边必须保留（属于高亮，不是外框），当前 ' + hil + ' 处');
+  assert.ok(skin.includes("pick('border_color'"), 'border_color 必须继续解析');
+  assert.ok(skin.includes('lines.push(`    border_color: ${toHex0x(s.divider)}`);'),
+    'border_color 仍要驱动分隔线/导出（不能退化成外框宽度）');
+});
+
+test('内置 9 套 weasel 方案显式 border_width: 0；解析支持数字', () => {
+  const json = JSON.parse(repoText('entry/src/main/resources/rawfile/skin/weasel.json'));
+  const schemes = json.patch.preset_color_schemes;
+  const ids = Object.keys(schemes);
+  assert.equal(ids.length, 9, '内置方案应为 9 个，当前 ' + ids.length);
+  for (const id of ids) {
+    assert.equal(schemes[id].border_width, 0, id + ' 必须显式 border_width: 0（默认看不出外框）');
+  }
+  const skin = repoText('entry/src/main/ets/common/Skin.ets');
+  assert.ok(skin.includes("bag.has('border_width') ? toNumber(bag.get('border_width')) : undefined"),
+    'border_width 必须按数字解析，缺省留 undefined 走渲染兜底');
+  assert.ok(skin.includes('"border_width":0'), '内嵌 WEASEL_FALLBACK 与 rawfile 保持一致，也要有 border_width');
+});
+
+test('系统深浅色即时重绘：Environment.envProp → AppStorage → @StorageProp/@Watch', () => {
+  const panel = repoText('entry/src/main/ets/inputmethod/pages/Panel.ets');
+  assert.ok(panel.includes("Environment.envProp('colorMode', ColorMode.LIGHT)"), '必须把 colorMode 绑进 AppStorage');
+  assert.ok(panel.includes("@StorageProp('colorMode') @Watch('onColorModeEnvChanged') colorMode: ColorMode = ColorMode.LIGHT;"),
+    '面板必须用 @StorageProp 订阅并 @Watch 重绘');
+  assert.ok(panel.includes('onColorModeEnvChanged(): void'), '缺环境变化回调');
+  const body = panel.slice(panel.indexOf('onColorModeEnvChanged(): void'), panel.indexOf('onColorModeEnvChanged(): void') + 600);
+  assert.ok(body.includes('this.dark = isDark;'), '回调里必须切 dark');
+  assert.ok(body.includes('this.pull();'), '回调里必须触发重绘（pull 会重算颜色并打 chip colors）');
+  assert.ok(panel.includes('isDark = this.colorMode === ColorMode.DARK;'),
+    'auto 模式下 refreshDark 必须优先读环境变量（旧 Configuration 在面板进程里是旧值）');
 });
 
 test('候选文字行盒固定 1.3em：lineHeight===height，上下留白对称（2026-12-15 真机反馈）', () => {

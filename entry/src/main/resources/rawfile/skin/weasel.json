@@ -29,7 +29,8 @@
         "corner_radius": 10,
         "font_point": 15,
         "horizontal": true,
-        "dark": false
+        "dark": false,
+        "border_width": 0
       },
       "harmony_ink_dark": {
         "name": "鸿蒙墨韵·深 / Harmony Ink Dark",
@@ -56,7 +57,8 @@
         "corner_radius": 10,
         "font_point": 15,
         "horizontal": true,
-        "dark": true
+        "dark": true,
+        "border_width": 0
       },
       "harmony_orange_light": {
         "name": "鸿蒙墨韵·焦橙 / Harmony Ink Burnt Orange",
@@ -84,7 +86,8 @@
         "font_point": 15,
         "horizontal": true,
         "dark": false,
-        "hilited_candidate_label_color": "0xFFEEF7FF"
+        "hilited_candidate_label_color": "0xFFEEF7FF",
+        "border_width": 0
       },
       "harmony_orange_dark": {
         "name": "鸿蒙墨韵·焦橙（深） / Harmony Ink Burnt Orange Dark",
@@ -112,7 +115,8 @@
         "font_point": 15,
         "horizontal": true,
         "dark": true,
-        "hilited_candidate_label_color": "0xFFEEF7FF"
+        "hilited_candidate_label_color": "0xFFEEF7FF",
+        "border_width": 0
       },
       "harmony_apricot_light": {
         "name": "鸿蒙墨韵·杏橙 / Harmony Ink Apricot",
@@ -140,7 +144,8 @@
         "font_point": 15,
         "horizontal": true,
         "dark": false,
-        "hilited_candidate_label_color": "0xFF261812"
+        "hilited_candidate_label_color": "0xFF261812",
+        "border_width": 0
       },
       "harmony_apricot_dark": {
         "name": "鸿蒙墨韵·杏橙（深） / Harmony Ink Apricot Dark",
@@ -168,7 +173,8 @@
         "font_point": 15,
         "horizontal": true,
         "dark": true,
-        "hilited_candidate_label_color": "0xFF261812"
+        "hilited_candidate_label_color": "0xFF261812",
+        "border_width": 0
       },
       "weasel_apathy": {
         "name": "Apathy",
@@ -186,7 +192,8 @@
         "corner_radius": 5,
         "font_point": 16,
         "horizontal": true,
-        "dark": false
+        "dark": false,
+        "border_width": 0
       },
       "weasel_aqua": {
         "name": "Aqua",
@@ -204,7 +211,8 @@
         "corner_radius": 5,
         "font_point": 16,
         "horizontal": true,
-        "dark": false
+        "dark": false,
+        "border_width": 0
       },
       "weasel_lost_temple": {
         "name": "Lost Temple",
@@ -222,7 +230,8 @@
         "corner_radius": 5,
         "font_point": 16,
         "horizontal": true,
-        "dark": true
+        "dark": true,
+        "border_width": 0
       }
     }
   }

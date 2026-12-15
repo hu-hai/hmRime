@@ -16,7 +16,7 @@ import { getContext as rimeContextJson } from 'libhmrime.so';
 import { display } from '@kit.ArkUI';
 import measure, { MeasureOptions } from '@ohos.measure';
 import { common } from '@kit.AbilityKit';
-import { skinById, nextSkinId, colorsOf, loadSkinId, saveSkinId, loadCustomSkins, SkinColors, recalledColors, adoptSharedColors, colorsSignature, refreshSkinsIfChanged } from '../../common/Skin';
+import { skinById, nextSkinId, colorsOf, loadSkinId, saveSkinId, loadCustomSkins, SkinColors, recalledColors, adoptSharedColors, colorsSignature, refreshSkinsIfChanged, DEFAULT_BORDER_WIDTH } from '../../common/Skin';
 import {
   RimeEngine, panelStorage, KEY_LIMIT, KEY_FONT, KEY_DARK, KEY_SKIN, KEY_OPEN_SETTINGS, KEY_PREEDIT, KEY_CANDIDATES, KEY_HIGHLIGHTED, KEY_CURSOR, KEY_ASCII, KEY_COMMENTS, KEY_SHOW_COMMENT,
   KEY_SIMPLIFIED, KEY_PUNCT, KEY_PAGE, KEY_LAST_PAGE, KEY_ERROR, KEY_LAYOUT
@@ -46,6 +46,8 @@ const TEXT_BOX_RATIO = 1.3;
 const ROW2_MIN = 26;
 // 探针日志开关：true 时打印候选行高/文字盒尺寸（排查用，日常 false 避免刷屏 hilog）
 const PANEL_PROBE: boolean = false;
+// 系统深浅色是否已绑到 AppStorage（Environment.envProp 全局只需一次）
+let colorModeEnvBound: boolean = false;
 
 /**
  * 从 librime 的 context JSON 里取「本页可用的选择键」。
@@ -117,6 +119,11 @@ struct CandidatePanel {
   private colorsSig: string = '';
   private lastBack: string = '';
   @State colorsEpoch: number = 0;
+  /**
+   * 系统深浅色（Environment.envProp 绑到 AppStorage）：变化即触发 @Watch 重绘，
+   * 不用像以前那样「切走再切回输入法」才读到新的 Configuration。
+   */
+  @StorageProp('colorMode') @Watch('onColorModeEnvChanged') colorMode: ColorMode = ColorMode.LIGHT;
   /** chip 取色指纹：只跟系统深浅走，模式变了才打一行日志 */
   private chipSig: string = '';
   /** 候选行/文字盒实测高度（vp），用于核对上下留白是否对称，只在变时打 */
@@ -124,6 +131,17 @@ struct CandidatePanel {
   private textHSig: string = '';
 
   aboutToAppear(): void {
+    // 系统深浅色（Environment 环境变量）绑进 AppStorage：切换深浅色时立即触发重绘，
+    // 不依赖重新唤起面板（此前 refreshDark 读的 Configuration 在面板进程里是旧值）。
+    if (!colorModeEnvBound) {
+      try {
+        const ok: boolean = Environment.envProp('colorMode', ColorMode.LIGHT);
+        colorModeEnvBound = ok;
+        hilog.info(DOMAIN, TAG, 'colorMode env bound ok=%{public}s', String(ok));
+      } catch (e) {
+        hilog.warn(DOMAIN, TAG, 'colorMode env bind failed');
+      }
+    }
     try {
       const ctx: common.Context = getContext(this) as common.Context;
       // 面板进程自己也要读一次 custom 外观，否则皮肤列表里能选、面板却换不过去
@@ -309,25 +327,44 @@ struct CandidatePanel {
     this.refreshDark();
   }
 
-  /** 跟随系统深浅色（每 8 个 tick 读一次，避免频繁读配置） */
+  /** 跟随系统深浅色：优先读 Environment 绑定的 colorMode（实时），拿不到才回退旧 Configuration */
   private refreshDark(): void {
     if (this.darkMode !== 'auto') {
       return;
     }
-    try {
-      const ctx = this.getUIContext().getHostContext();
-      if (ctx === undefined) {
+    let isDark: boolean = this.dark;
+    if (colorModeEnvBound) {
+      isDark = this.colorMode === ColorMode.DARK;
+    } else {
+      try {
+        const ctx = this.getUIContext().getHostContext();
+        if (ctx === undefined) {
+          return;
+        }
+        const cfg = ctx.resourceManager.getConfigurationSync();
+        isDark = cfg.colorMode === 0;
+      } catch (e) {
+        // 拿不到就保持当前值
         return;
       }
-      const cfg = ctx.resourceManager.getConfigurationSync();
-      const isDark: boolean = cfg.colorMode === 0;
-      if (isDark !== this.dark) {
-        this.dark = isDark;
-        hilog.info(DOMAIN, TAG, 'colorMode dark=%{public}s', String(isDark));
-      }
-    } catch (e) {
-      // 拿不到就保持浅色
     }
+    if (isDark !== this.dark) {
+      this.dark = isDark;
+      hilog.info(DOMAIN, TAG, 'colorMode dark=%{public}s env=%{public}s', String(isDark), String(colorModeEnvBound));
+    }
+  }
+
+  /** 系统深浅色变化（Environment 绑定 → AppStorage → 这里）：auto 模式立刻切色并重绘 */
+  onColorModeEnvChanged(): void {
+    if (this.darkMode !== 'auto') {
+      return;
+    }
+    const isDark: boolean = this.colorMode === ColorMode.DARK;
+    if (isDark !== this.dark) {
+      this.dark = isDark;
+      hilog.info(DOMAIN, TAG, 'colorMode env dark=%{public}s', String(isDark));
+    }
+    this.pull();
   }
 
   /**
@@ -815,6 +852,12 @@ struct CandidatePanel {
     return r > 0 ? Math.max(0, Math.min(r, 24)) : fallback;
   }
 
+  /** 候选窗外框宽度（vp）：皮肤写了 border_width 就用它（0 = 不画），没写沿用旧的 1.5vp */
+  private windowBorderWidth(): number {
+    const w: number | undefined = this.colors().borderWidth;
+    return w === undefined ? DEFAULT_BORDER_WIDTH : w;
+  }
+
   /** 内阴影近似色：shadow_color（8 位带 alpha 时用其 RGB），无则把底色压暗 */
   private innerShadowColor(): string {
     const s: string = this.colors().shadow ?? '';
@@ -851,8 +894,9 @@ struct CandidatePanel {
     .height('100%')
     .backgroundColor(this.isEmptyPanel() ? Color.Transparent : this.bgColor())
     .borderRadius(this.isEmptyPanel() ? 0 : this.cornerRadiusVp(8))
-    // 外边框一律不画（2026-12-15 用户要求：所有皮肤都不显示候选窗外框）：
-    // 只保留背景、圆角与内阴影；首选候选的 1.5vp 描边属于「高亮」，仍画在候选块上。
+    // 外框：恢复原有逻辑（内缘描边近似阴影），宽度由皮肤 border_width 决定：
+    // 0 = 不画（内置方案默认全为 0，所以默认看不出外框）；没写则沿用旧的 1.5vp（老自定义皮肤外观不变）。
+    .border({ width: this.isEmptyPanel() ? 0 : this.windowBorderWidth(), color: this.innerShadowColor() })
     .shadow({
       radius: this.isEmptyPanel() ? 0 : 6,
       color: this.isEmptyPanel() ? Color.Transparent : this.innerShadowColor(),

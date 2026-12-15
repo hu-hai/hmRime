@@ -63,6 +63,11 @@ export interface Skin {
   labelColor: string;
   commentColor: string;
   radius: number;
+  /**
+   * 候选窗外框宽度（vp）：0 = 不画；缺省 = DEFAULT_BORDER_WIDTH（老自定义皮肤外观不变）。
+   * 来自皮肤 yaml/json 的 border_width（Weasel 没有此键，属本输入法扩展键）。
+   */
+  borderWidth?: number;
   fontPoint: number;
   horizontal: boolean;
   darkBack: string;
@@ -108,6 +113,8 @@ export interface SkinColors {
   /** 阴影色（shadow_color；IME 面板裁外阴影，渲染用内缘描边近似） */
   shadow?: string;
   radius: number;
+  /** 外框宽度（vp）：0 = 不画；undefined = 用 DEFAULT_BORDER_WIDTH（渲染处兜底） */
+  borderWidth?: number;
   fontPoint: number;
   horizontal: boolean;
 }
@@ -148,6 +155,9 @@ let bundledSkins: Skin[] = [];
 /** style/ 里的全局默认（custom 文件没写方案时也生效） */
 let styleDefaults: StyleDefaults = { fontPoint: 0, radius: 6, horizontal: true };
 
+/** 候选窗外框默认宽度（vp）：皮肤没写 border_width 时沿用旧行为（原来是 1.5vp 内缘描边） */
+export const DEFAULT_BORDER_WIDTH: number = 1.5;
+
 interface StyleDefaults {
   fontPoint: number;
   radius: number;
@@ -174,16 +184,11 @@ export function colorsSignature(c: SkinColors): string {
   const s = (v: string | undefined): string => (v === undefined || v === null ? '-' : v);
   return [c.back, c.text, c.accent, c.divider, c.hilite, c.label, c.comment,
     s(c.hilitedLabel), s(c.hilitedBorder), s(c.candidateBack), s(c.prevpage), s(c.nextpage), s(c.shadow),
-    String(c.radius), String(c.fontPoint), String(c.horizontal)].join('|');
+    String(c.radius), String(c.fontPoint), String(c.horizontal), String(c.borderWidth)].join('|');
 }
 
 /** rawfile 读不到时的兜底（与 rawfile/skin/weasel.json 保持一致，键名同 Weasel） */
-const WEASEL_FALLBACK: string = `{"patch":{"style/color_scheme":"harmony_ink_light","style/color_scheme_dark":"harmony_ink_dark","preset_color_schemes":{
-"harmony_ink_light":{"name":"鸿蒙墨韵·浅 / Harmony Ink Light","label":"鸿蒙墨韵·浅","author":"鸿蒙 PC 输入法 · Color System","back_color":0xFFE4EEF2,"border_color":0xFFC2CFD5,"text_color":0xFF261812,"hilited_text_color":0xFF261812,"hilited_back_color":0xFF365AFF,"candidate_back_color":0xFFE4EEF2,"candidate_text_color":0xFF261812,"comment_text_color":0xFF616A6D,"label_color":0xFF616A6D,"hilited_candidate_back_color":0xFF365AFF,"hilited_candidate_text_color":0xFF261812,"hilited_mark_color":0xFF261812,"prevpage_color":0xFF1234C8,"nextpage_color":0xFF1234C8,"corner_radius":10,"font_point":15,"horizontal":true,"dark":false},
-"harmony_ink_dark":{"name":"鸿蒙墨韵·深 / Harmony Ink Dark","label":"鸿蒙墨韵·深","author":"鸿蒙 PC 输入法 · Color System","back_color":0xFF20130E,"border_color":0xFF48342A,"text_color":0xFFE4EFF4,"hilited_text_color":0xFF20130E,"hilited_back_color":0xFF426BFF,"candidate_back_color":0xFF20130E,"candidate_text_color":0xFFE4EFF4,"comment_text_color":0xFFB5A39A,"label_color":0xFFB5A39A,"hilited_candidate_back_color":0xFF426BFF,"hilited_candidate_text_color":0xFF20130E,"hilited_mark_color":0xFF20130E,"prevpage_color":0xFF426BFF,"nextpage_color":0xFF426BFF,"corner_radius":10,"font_point":15,"horizontal":true,"dark":true},
-"weasel_apathy":{"name":"Apathy","label":"冷漠（来自小狼毫）","back_color":"#FFFFFF","text_color":"#424242","hilited_candidate_text_color":"#EE6E00","hilited_candidate_back_color":"#FFF0E4","border_color":"#E8E8E8","label_color":"#888888","comment_text_color":"#999999","corner_radius":5,"font_point":16,"horizontal":true,"dark":false},
-"weasel_aqua":{"name":"Aqua","label":"碧水（来自小狼毫）","back_color":"#ECEEEE","text_color":"#606060","hilited_candidate_text_color":"#FA3A0A","hilited_candidate_back_color":"#FA3A0A","border_color":"#D8DCDC","label_color":"#909090","comment_text_color":"#5A5A5A","corner_radius":5,"font_point":16,"horizontal":true,"dark":false},
-"weasel_lost_temple":{"name":"Lost Temple","label":"孤寺（来自小狼毫）","back_color":"#303030","text_color":"#E8F3F6","hilited_candidate_text_color":"#82E6CA","hilited_candidate_back_color":"#82E6CA","border_color":"#4A4A4A","label_color":"#9AB0B4","comment_text_color":"#82E6CA","corner_radius":5,"font_point":16,"horizontal":true,"dark":true}}}}`;
+const WEASEL_FALLBACK: string = `{"source":"rime/weasel output/data/weasel.yaml 的 preset_color_schemes（与 squirrel.yaml 同源）。结构与 Weasel 的 weasel.custom.yaml 一致（patch + preset_color_schemes + 官方键名），与导入/自建皮肤共用同一解析器。本机无外网，取本地 squirrel.yaml 的同名方案配色对齐；颜色这里保留 #RRGGBB（解析器对 # 值不做 BGR 换位，0x 值才换）。","patch":{"style/color_scheme":"harmony_ink_light","style/color_scheme_dark":"harmony_ink_dark","preset_color_schemes":{"harmony_ink_light":{"name":"鸿蒙墨韵·浅 / Harmony Ink Light","label":"鸿蒙墨韵·浅","author":"鸿蒙 PC 输入法 · Color System","back_color":"0xFFE4EEF2","border_color":"0xFFC2CFD5","shadow_color":"0x33261812","text_color":"0xFF261812","hilited_text_color":"0xFF261812","hilited_back_color":"0xFF365AFF","candidate_back_color":"0xFFE4EEF2","candidate_text_color":"0xFF261812","comment_text_color":"0xFF616A6D","label_color":"0xFF616A6D","hilited_candidate_back_color":"0xFF365AFF","hilited_candidate_text_color":"0xFF261812","hilited_label_color":"0xFF261812","hilited_comment_text_color":"0xFF261812","hilited_mark_color":"0xFF261812","hilited_candidate_border_color":"0xFF365AFF","prevpage_color":"0xFF1234C8","nextpage_color":"0xFF1234C8","corner_radius":10,"font_point":15,"horizontal":true,"dark":false,"border_width":0},"harmony_ink_dark":{"name":"鸿蒙墨韵·深 / Harmony Ink Dark","label":"鸿蒙墨韵·深","author":"鸿蒙 PC 输入法 · Color System","back_color":"0xFF20130E","border_color":"0xFF48342A","shadow_color":"0x66000000","text_color":"0xFFE4EFF4","hilited_text_color":"0xFF20130E","hilited_back_color":"0xFF426BFF","candidate_back_color":"0xFF20130E","candidate_text_color":"0xFFE4EFF4","comment_text_color":"0xFFB5A39A","label_color":"0xFFB5A39A","hilited_candidate_back_color":"0xFF426BFF","hilited_candidate_text_color":"0xFF20130E","hilited_label_color":"0xFF20130E","hilited_comment_text_color":"0xFF20130E","hilited_mark_color":"0xFF20130E","hilited_candidate_border_color":"0xFF426BFF","prevpage_color":"0xFF426BFF","nextpage_color":"0xFF426BFF","corner_radius":10,"font_point":15,"horizontal":true,"dark":true,"border_width":0},"harmony_orange_light":{"name":"鸿蒙墨韵·焦橙 / Harmony Ink Burnt Orange","label":"鸿蒙墨韵·焦橙","author":"鸿蒙 PC 输入法 · Color System","back_color":"0xFFE4EEF2","border_color":"0xFFC2CFD5","shadow_color":"0x33261812","text_color":"0xFF261812","hilited_text_color":"0xFFEEF7FF","hilited_back_color":"0xFF1234C8","candidate_back_color":"0xFFE4EEF2","candidate_text_color":"0xFF261812","comment_text_color":"0xFF616A6D","label_color":"0xFF616A6D","hilited_candidate_back_color":"0xFF1234C8","hilited_candidate_text_color":"0xFFEEF7FF","hilited_label_color":"0xFFEEF7FF","hilited_comment_text_color":"0xFFE2ECFF","hilited_mark_color":"0xFFEEF7FF","hilited_candidate_border_color":"0xFF1234C8","prevpage_color":"0xFF1234C8","nextpage_color":"0xFF1234C8","corner_radius":10,"font_point":15,"horizontal":true,"dark":false,"hilited_candidate_label_color":"0xFFEEF7FF","border_width":0},"harmony_orange_dark":{"name":"鸿蒙墨韵·焦橙（深） / Harmony Ink Burnt Orange Dark","label":"鸿蒙墨韵·焦橙（深）","author":"鸿蒙 PC 输入法 · Color System","back_color":"0xFF20130E","border_color":"0xFF48342A","shadow_color":"0x66000000","text_color":"0xFFE4EFF4","hilited_text_color":"0xFFEEF7FF","hilited_back_color":"0xFF1234C8","candidate_back_color":"0xFF20130E","candidate_text_color":"0xFFE4EFF4","comment_text_color":"0xFFB5A39A","label_color":"0xFFB5A39A","hilited_candidate_back_color":"0xFF1234C8","hilited_candidate_text_color":"0xFFEEF7FF","hilited_label_color":"0xFFEEF7FF","hilited_comment_text_color":"0xFFE2ECFF","hilited_mark_color":"0xFFEEF7FF","hilited_candidate_border_color":"0xFF1234C8","prevpage_color":"0xFF426BFF","nextpage_color":"0xFF426BFF","corner_radius":10,"font_point":15,"horizontal":true,"dark":true,"hilited_candidate_label_color":"0xFFEEF7FF","border_width":0},"harmony_apricot_light":{"name":"鸿蒙墨韵·杏橙 / Harmony Ink Apricot","label":"鸿蒙墨韵·杏橙","author":"鸿蒙 PC 输入法 · Color System","back_color":"0xFFE4EEF2","border_color":"0xFFC2CFD5","shadow_color":"0x33261812","text_color":"0xFF261812","hilited_text_color":"0xFF261812","hilited_back_color":"0xFF88A4FF","candidate_back_color":"0xFFE4EEF2","candidate_text_color":"0xFF261812","comment_text_color":"0xFF616A6D","label_color":"0xFF616A6D","hilited_candidate_back_color":"0xFF88A4FF","hilited_candidate_text_color":"0xFF261812","hilited_label_color":"0xFF261812","hilited_comment_text_color":"0xFF202A4A","hilited_mark_color":"0xFF261812","hilited_candidate_border_color":"0xFF88A4FF","prevpage_color":"0xFF1234C8","nextpage_color":"0xFF1234C8","corner_radius":10,"font_point":15,"horizontal":true,"dark":false,"hilited_candidate_label_color":"0xFF261812","border_width":0},"harmony_apricot_dark":{"name":"鸿蒙墨韵·杏橙（深） / Harmony Ink Apricot Dark","label":"鸿蒙墨韵·杏橙（深）","author":"鸿蒙 PC 输入法 · Color System","back_color":"0xFF20130E","border_color":"0xFF48342A","shadow_color":"0x66000000","text_color":"0xFFE4EFF4","hilited_text_color":"0xFF261812","hilited_back_color":"0xFF88A4FF","candidate_back_color":"0xFF20130E","candidate_text_color":"0xFFE4EFF4","comment_text_color":"0xFFB5A39A","label_color":"0xFFB5A39A","hilited_candidate_back_color":"0xFF88A4FF","hilited_candidate_text_color":"0xFF261812","hilited_label_color":"0xFF261812","hilited_comment_text_color":"0xFF202A4A","hilited_mark_color":"0xFF261812","hilited_candidate_border_color":"0xFF88A4FF","prevpage_color":"0xFF426BFF","nextpage_color":"0xFF426BFF","corner_radius":10,"font_point":15,"horizontal":true,"dark":true,"hilited_candidate_label_color":"0xFF261812","border_width":0},"weasel_apathy":{"name":"Apathy","label":"冷漠（来自小狼毫）","author":"LIANG Hai","back_color":"#FFFFFF","text_color":"#424242","hilited_candidate_text_color":"#EE6E00","hilited_candidate_back_color":"#FFF0E4","border_color":"#E8E8E8","hilited_text_color":"#EE6E00","hilited_back_color":"#FFF0E4","label_color":"#888888","comment_text_color":"#999999","corner_radius":5,"font_point":16,"horizontal":true,"dark":false,"border_width":0},"weasel_aqua":{"name":"Aqua","label":"碧水（来自小狼毫）","author":"佛振","back_color":"#ECEEEE","text_color":"#606060","hilited_candidate_text_color":"#FA3A0A","hilited_candidate_back_color":"#FA3A0A","border_color":"#D8DCDC","hilited_text_color":"#FA3A0A","hilited_back_color":"#FA3A0A","label_color":"#909090","comment_text_color":"#5A5A5A","corner_radius":5,"font_point":16,"horizontal":true,"dark":false,"border_width":0},"weasel_lost_temple":{"name":"Lost Temple","label":"孤寺（来自小狼毫）","author":"rime","back_color":"#303030","text_color":"#E8F3F6","hilited_candidate_text_color":"#82E6CA","hilited_candidate_back_color":"#82E6CA","border_color":"#4A4A4A","hilited_text_color":"#82E6CA","hilited_back_color":"#82E6CA","label_color":"#9AB0B4","comment_text_color":"#82E6CA","corner_radius":5,"font_point":16,"horizontal":true,"dark":true,"border_width":0}}}}`;
 
 /** 读 rawfile/skin/weasel.json，注册为「（来自小狼毫）」内置皮肤 */
 export function loadBundledSkins(context: common.Context): number {
@@ -280,6 +285,8 @@ export function colorsOf(id: string, dark: boolean): SkinColors {
     prevpage: dark ? (s.darkPrevpage ?? s.darkAccent) : (s.prevpage ?? s.accent),
     nextpage: dark ? (s.darkNextpage ?? s.darkAccent) : (s.nextpage ?? s.accent),
     shadow: dark ? (s.darkShadow ?? s.darkHilite) : (s.shadow ?? s.hilite),
+    // 外框宽度：皮肤没写就留 undefined，渲染处回退到 DEFAULT_BORDER_WIDTH（=旧行为）
+    borderWidth: s.borderWidth,
     // 圆角夹 0~24：太大会把候选窗切成胶囊
     radius: s.radius > 0 ? Math.max(0, Math.min(s.radius, 24)) : 0,
     fontPoint: s.fontPoint > 0 ? s.fontPoint : styleDefaults.fontPoint,
@@ -999,6 +1006,8 @@ function schemesFromFlat(flat: Map<string, string>, custom: boolean, bgr: boolea
     const darkAuthored: boolean = toBool(bag.get('dark'), false);
     const radius: number = toNumber(bag.get('corner_radius'));
     const fontPoint: number = toNumber(bag.get('font_point'));
+    // 外框宽度：显式 0 = 不画；缺省 undefined → 渲染处用 DEFAULT_BORDER_WIDTH（老皮肤外观不变）
+    const borderWidth: number | undefined = bag.has('border_width') ? toNumber(bag.get('border_width')) : undefined;
     const horizontal: boolean = toBool(bag.get('horizontal'), styleDefaults.horizontal);
     const label: string = rawString(bag.get('label')) || rawString(bag.get('name')) || id;
     hilog.info(DOMAIN, TAG, 'custom scheme %{public}s back=%{public}s text=%{public}s dark=%{public}s',
@@ -1047,6 +1056,7 @@ function schemesFromFlat(flat: Map<string, string>, custom: boolean, bgr: boolea
     sk.prevpage = lightPal.prevpage;
     sk.nextpage = lightPal.nextpage;
     sk.shadow = lightPal.shadow;
+    sk.borderWidth = borderWidth;
     sk.darkHilitedLabel = darkPal.hilitedLabel;
     sk.darkHilitedBorder = darkPal.hilitedBorder;
     sk.darkCandidateBack = darkPal.candidateBack;
@@ -1252,6 +1262,9 @@ export function serializeSkin(s: Skin): string {
   lines.push(`    label_color: ${toHex0x(s.labelColor)}`);
   lines.push(`    border_color: ${toHex0x(s.divider)}`);
   lines.push(`    corner_radius: ${s.radius}`);
+  if (s.borderWidth !== undefined) {
+    lines.push(`    border_width: ${s.borderWidth}`);
+  }
   lines.push(`    font_point: ${s.fontPoint}`);
   lines.push(`    horizontal: ${s.horizontal}`);
   lines.push('    dark: false');
