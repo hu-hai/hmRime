@@ -157,6 +157,14 @@ let cache: RimeSettings = {
 let version: number = 0;
 /** 最近一次 parse 里出现过的叶子键（写回时区分「文件里没有」与「值相同」） */
 let seenKeys: string[] = [];
+/**
+ * 最近一次 parse 里出现过的**容器键**（`schema_list:` 这类）。
+ *
+ * 为什么不并进 seenKeys：writeSettings 用 `present.indexOf('schema_list') < 0` 决定
+ * 「每次保存都补一遍 schema_list 块」（`:727`），那条既有行为不能动；这里单独一份，
+ * 只给 loadSettings 的自愈分支判断「文件里到底有没有 schema_list」。
+ */
+let seenContainerKeys: string[] = [];
 /** 上次读到的文件戳（mtime*1e3 + size），用来判断要不要重新解析 */
 let stamp: number = -1;
 let lastText: string = '';
@@ -404,6 +412,7 @@ function applySettingValue(out: RimeSettings, key: string, value: string): void 
 function parse(text: string): RimeSettings {
   // 本次解析到过哪些「叶子键」（patch/ 前缀已剥掉），写回时用来判断哪些键文件里根本没有
   seenKeys = [];
+  seenContainerKeys = [];
   const out: RimeSettings = {
     candidateLimit: DEFAULT_SETTINGS.candidateLimit,
     fontSize: DEFAULT_SETTINGS.fontSize,
@@ -445,9 +454,16 @@ function parse(text: string): RimeSettings {
     const key: string = unquote(t.substring(0, colon));
     const value: string = unquote(t.substring(colon + 1));
     if (value.length === 0) {
-      // 容器键（patch: / menu: / style:）：压栈，子键拼成 menu/page_size
+      // 容器键（patch: / menu: / style: / schema_list:）：压栈，子键拼成 menu/page_size
       stack.push(key);
       indents.push(ind);
+      // schema_list 的子项全是 `- schema: x` 列表项，循环里被当「不是键」跳过，
+      // 所以叶子键里永远看不到 schema_list（见上面 431 行的 continue）。单独记一份容器键：
+      // 否则「列表写法、内容完全正常」的补丁会被 loadSettings 当成缺 schema_list，
+      // 每次冷启动都用内存默认值重写一遍（2026-12-15 真机：选笔画→重启→回全拼）。
+      if (seenContainerKeys.indexOf(key) < 0) {
+        seenContainerKeys.push(key);
+      }
       continue;
     }
     let path: string = stack.length > 0 ? `${stack.join('/')}/${key}` : key;
@@ -508,28 +524,111 @@ export function loadSettings(context: common.Context, force: boolean = false): R
     // 自愈：用户目录的 default.custom.yaml 遮蔽了 shared 版，一旦它没有 schema_list，
     // librime 就回落到上游 default.yaml（bopomofo/cangjie5/…）→ `missing input schema`。
     // 只落盘不广播（persistSettings），避免「写盘→广播→再进来」的自我循环。
-    if (seenKeys.indexOf('schema_list') < 0 && !healTried) {
+    if (seenContainerKeys.indexOf('schema_list') < 0 && !healTried) {
       // 只补一次：真机 2026-12-14 日志里这个分支每 5 秒刷一遍，连带把用户补丁反复重写
       // （mtime 一直变）。写不进去就停下来，把文件里实际的键打出来供定位——无休止重写
       // 只会让部署指纹一直变，用户看到的是「改个候选数，部署失败两次」。
       healTried = true;
-      hilog.warn(DOMAIN, TAG, 'schema_list missing in user patch, restoring (keys=%{public}s)',
-        seenKeys.join(','));
-      persistSettings(context, cache);
-      let healed: boolean = false;
-      try {
-        healed = fs.readTextSync(path).indexOf('schema_list') >= 0;
-      } catch (e) {
-        healed = false;
-      }
-      if (!healed) {
-        hilog.error(DOMAIN, TAG, 'schema_list restore FAILED, patch=%{public}s', path);
+      // 「随包但未部署」≠「配置坏了」：用户刚在设置页选了随包方案（如 stroke），它按设计
+      // 就不在 schema_list 里，等引擎首次懒编译。此时若按自愈逻辑用内存值重写，会把
+      // hmrime/schema 一并抹成默认 double_pinyin（2026-12-15 真机：选笔画→重启→回全拼）。
+      const pending: string = pendingLazySchema(context, text);
+      if (pending.length > 0) {
+        hilog.info(DOMAIN, TAG,
+          'restore schema %{public}s pending lazy (rawfile has it, no build artifact), heal skipped (keys=%{public}s)',
+          pending, seenKeys.join(','));
+      } else {
+        hilog.warn(DOMAIN, TAG, 'schema_list missing in user patch, restoring (keys=%{public}s)',
+          seenKeys.join(','));
+        persistSettings(context, cache);
+        let healed: boolean = false;
+        try {
+          healed = fs.readTextSync(path).indexOf('schema_list') >= 0;
+        } catch (e) {
+          healed = false;
+        }
+        if (!healed) {
+          hilog.error(DOMAIN, TAG, 'schema_list restore FAILED, patch=%{public}s', path);
+        }
       }
     }
   } catch (e) {
     hilog.warn(DOMAIN, TAG, 'read failed: %{public}s', String(e));
   }
   return cache;
+}
+
+/**
+ * 从补丁文本里取「用户想要的方案 id」。
+ *
+ * 顺序按真机证据定：`hmrime/schema:` 是设置页每次保存都会写的私有键（2026-12-15 日志
+ * `keys=hmrime/schema,schema_list`），它才是「用户刚点的那个」；取不到才回落到
+ * schema_list 的最后一项（手写补丁/从别的平台拷过来的配置通常只有列表）。
+ * 两者都没有返回空串。
+ */
+export function wantedSchemaFromText(text: string): string {
+  let liked: string = '';
+  let lastListed: string = '';
+  for (const raw of text.split('\n')) {
+    const line: string = stripComment(raw.replace(/\r$/, '')).trim();
+    if (line.length === 0) {
+      continue;
+    }
+    const listed: RegExpMatchArray | null = line.match(/^-\s*\{?\s*schema\s*:\s*([A-Za-z0-9_./-]+)/);
+    if (listed !== null) {
+      lastListed = listed[1];
+      continue;
+    }
+    const own: RegExpMatchArray | null = line.match(/^(?:hmrime\/)?schema\s*:\s*([A-Za-z0-9_./-]+)\s*$/);
+    if (own !== null) {
+      liked = own[1];
+    }
+  }
+  return liked.length > 0 ? liked : lastListed;
+}
+
+/**
+ * 「随包、但还没部署」的方案 id（没有则返回空串）。
+ *
+ * 判据只有两条：rawfile/rime 里有 `<id>.schema.yaml`，而用户目录 build/ 下没有
+ * 对应的编译产物。命中说明这是**首次使用该方案的待懒编译**，调用方绝不能把
+ * schema 回退成默认值（那等于把用户的选择静默抹掉）。
+ *
+ * text 允许由调用方传入（loadSettings 里已经有文件内容，避免二次读盘）。
+ */
+export function pendingLazySchema(context: common.Context, text: string = ''): string {
+  let content: string = text;
+  if (content.length === 0) {
+    try {
+      content = fs.readTextSync(settingsPath(context));
+    } catch (e) {
+      return '';
+    }
+  }
+  const id: string = wantedSchemaFromText(content);
+  if (id.length === 0) {
+    return '';
+  }
+  let bundled: boolean = false;
+  try {
+    // 同步探测：能读到就说明这个 *.schema.yaml 确实随包自带（读不到抛 9001005）。
+    // 不用 getRawFileList，它是 Promise，而这里必须在 loadSettings 的同步路径上判定。
+    const probe: Uint8Array = context.resourceManager.getRawFileContentSync(`rime/${id}.schema.yaml`);
+    bundled = probe.length > 0;
+  } catch (e) {
+    bundled = false;
+  }
+  if (!bundled) {
+    return '';
+  }
+  try {
+    if (fs.statSync(`${rimeUserDir(context)}/build/${id}.schema.yaml`).size >= 32) {
+      return '';
+    }
+  } catch (e) {
+    // 没有产物 = 还没部署过，正是待懒编译
+  }
+  return id;
 }
 
 /** 保存到共享文件并广播事件（设置窗口用）；返回是否落盘成功 */
@@ -754,6 +853,35 @@ function writeSettings(context: common.Context, next: RimeSettings, broadcast: b
 }
 
 /** 恢复默认（设置页「恢复默认」按钮） */
+/**
+ * 把「文件里写着、但引擎还没编制」的当前方案补进设置缓存（不广播）。
+ *
+ * 场景（2026-12-15 用户反馈「选 stroke 后打字仍是原生方案候选、重启又退回」）：
+ * 用户选了还没编制过的方案 → 文件里已有 `hmrime/schema: stroke` 与 schema_list，
+ * 但 `build/stroke.schema.yaml` 还不存在，引擎此刻切不过去。冷启动时
+ * RimeEngine.applySavedModes 走懒编译，而 deployLazySchema() 只在
+ * `currentSettings().schema === id` 时才真正 select；不在这里补一步，
+ * 设置缓存仍是默认方案 → 永远「not switching」，且每次冷启动都退回默认。
+ *
+ * 用 persistSettings 而不是 saveSettings：后者会广播设置事件，扩展自己的订阅
+ * 再进来一次就成「存盘 → 广播 → 再存盘」的自我循环。
+ */
+export function persistWantedSchema(context: common.Context, id: string): boolean {
+  const cur: RimeSettings = loadSettings(context);
+  if (cur.schema === id) {
+    return true;
+  }
+  const next: RimeSettings = {
+    candidateLimit: cur.candidateLimit, fontSize: cur.fontSize, darkMode: cur.darkMode,
+    showComment: cur.showComment, ascii: cur.ascii, simplified: cur.simplified,
+    punct: cur.punct, learn: cur.learn, schema: id, skin: cur.skin,
+    layout: cur.layout, fuzzy: cur.fuzzy, skinLight: cur.skinLight,
+    skinDark: cur.skinDark, deploySeq: cur.deploySeq, resetSeq: cur.resetSeq,
+    clearSeq: cur.clearSeq
+  };
+  return persistSettings(context, next);
+}
+
 export function resetSettings(context: common.Context): boolean {
   return saveSettings(context, DEFAULT_SETTINGS);
 }

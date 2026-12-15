@@ -14,7 +14,7 @@ import {
   beginDeployGuard, commitDeployGuard, rollbackDeployGuard, healInterruptedDeploy, fileSha256
 } from './EngineData';
 import { syncFuzzyPatches, BUILTIN_SCHEMAS, SchemaEntry, ensureSchemaListed } from './SchemeImport';
-import { currentSettings, loadSettings, saveSettings, RimeSettings } from './Settings';
+import { currentSettings, loadSettings, pendingLazySchema, persistWantedSchema, saveSettings, RimeSettings } from './Settings';
 import { PatchBlock, patchKeysAt, rimeFilesRoot, MAX_PAGE_SIZE } from './RimeConfigWriter';
 import {
   initEngine, deployEngine, deployLastError, processKey, getContext, getCommit,
@@ -2204,7 +2204,23 @@ class RimeEngineImpl {
       setOption('user_dict', s.learn);
       hilog.info(DOMAIN, TAG, 'learn => %{public}s', String(s.learn));
     }
-    if (s.schema.length > 0 && s.schema !== 'luna_pinyin') {
+    const ctx: common.Context | undefined = this.appCtx;
+    // 「随包但还没部署」的方案（首次使用）：这不是配置坏了，走 ensureSchemaListed
+    // + 现场部署一次再切（scheduleLazySchemaDeploy 自带去重和失败上报），
+    // 绝不能在这里把 schema 回退成默认值——那会把用户刚选的方案静默抹掉。
+    const pending: string = ctx === undefined ? '' : pendingLazySchema(ctx);
+    if (pending.length > 0) {
+      // 先把「用户想要的方案」落进设置缓存/文件，再排队部署：
+      // deployLazySchema() 只在 currentSettings().schema === id 时才 select（它要防
+      // 「部署十几秒里用户又选回别的方案」），不再这里补一步就会永远 "not switching"。
+      // 用 persistSettings（不广播）：广播会让扩展自己的订阅再进来一轮，形成自我循环。
+      const saved: boolean = ctx === undefined ? false : persistWantedSchema(ctx, pending);
+      if (!saved) {
+        hilog.warn(DOMAIN, TAG, 'restore schema %{public}s pending lazy, settings persist failed', pending);
+      }
+      hilog.info(DOMAIN, TAG, 'restore schema %{public}s pending lazy', pending);
+      this.scheduleLazySchemaDeploy(pending, this.userRimeDir());
+    } else if (s.schema.length > 0 && s.schema !== 'luna_pinyin') {
       // 恢复方案要等部署真正落地：判据、重试与失败可见化都在 restoreSchema 里
       await this.restoreSchema(s.schema);
     }
@@ -2232,6 +2248,19 @@ class RimeEngineImpl {
    */
   private async restoreSchema(id: string): Promise<void> {
     const userDir: string = this.userRimeDir();
+    // 兜底再判一次：applySavedModes 已经按「文本里的 hmrime/schema」拦过 pending，
+    // 这里按传入 id 再判，防止设置缓存与文件瞬时不一致时把待懒编译的方案送去 select。
+    const ctxPending: common.Context | undefined = this.appCtx;
+    const pendingId: string = ctxPending === undefined ? '' : pendingLazySchema(ctxPending);
+    if (pendingId.length > 0 && pendingId === id) {
+      const saved: boolean = ctxPending === undefined ? false : persistWantedSchema(ctxPending, id);
+      if (!saved) {
+        hilog.warn(DOMAIN, TAG, 'restore schema %{public}s pending lazy, settings persist failed', id);
+      }
+      hilog.info(DOMAIN, TAG, 'restore schema %{public}s pending lazy', id);
+      this.scheduleLazySchemaDeploy(id, userDir);
+      return;
+    }
     const compiled: string = `${userDir}/build/${id}.schema.yaml`;
     let exists: boolean = false;
     try {
@@ -2255,6 +2284,8 @@ class RimeEngineImpl {
         // 否则 select_schema 会「成功」但引擎没有可用词典——processKey 全部 not
         // consumed、候选条空白（真机踩过）。
         hilog.warn(DOMAIN, TAG, 'schema %{public}s missing, fallback to luna_pinyin', id);
+        hilog.warn(DOMAIN, TAG, 'restore schema %{public}s restored-fallback luna_pinyin (no source, no rawfile)',
+          id);
         const s: RimeSettings = currentSettings();
         const fixed: RimeSettings = {
           candidateLimit: s.candidateLimit,
