@@ -343,24 +343,18 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
         this.startSession();
       });
 
+    // 切应用时系统不发 inputStop（真机 2026-12-15：缓冲区 0 条），只发 keyboardHide，
+    // 会话清理必须挂这里兜底。平台在「我们自己收键盘/切面板」时也会发同一个事件，
+    // 用现有 keyboardVisible/keyboardSwitching 区分，别把正在用的会话清掉。
+    ime.on('keyboardHide', () => {
+      if (this.keyboardVisible || this.keyboardSwitching) {
+        return;
+      }
+      this.endSession('keyboardHide');
+    });
+
     ime.on('inputStop', () => {
-      hilog.info(DOMAIN, TAG, 'inputStop');
-      RimeEngine.clear();
-      RimeEngine.clearPanelStorage();
-      this.preeditLen = 0;
-      // 会话结束时首装提示随面板一起作废，避免下次 inputStart 把 flag 带进来
-      this.deployStatusPanel = false;
-      this.keyboardHidePending = false;
-      // 切走时可能还按着 Shift（keyUp 收不到）：复位，否则回来以后字母全变大写直上屏
-      this.shiftDownAt = 0;
-      this.otherKeyDuringShift = false;
-      this.client = undefined;
-      this.forceHidePanel();
-      // 会话结束，平台会把面板句柄作废：这里主动销毁并复位，
-      // 下次会话按需重建。留着旧句柄会在下个会话 show() 时报 12800003，
-      // 更糟的是平台侧资源没释放，createPanel 反复失败（面板 flake 的现场）。
-      void this.destroyPanelHandle();
-      this.hideStatusBar();
+      this.endSession('inputStop');
     });
 
     kb.on('keyDown', (event: inputMethodEngine.KeyEvent) => {
@@ -2352,6 +2346,48 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       .catch((err: Error) => {
         hilog.error(DOMAIN, TAG, 'showPanel failed: %{public}s', err.message);
       });
+  }
+
+  /**
+   * 结束当前输入会话。两条入口：
+   *   - inputStop：平台正常回调；
+   *   - keyboardHide：切应用/切窗口时系统只发这个、不发 inputStop（真机 2026-12-15
+   *     实测缓冲区 0 条），没有它引擎会留着上一段 preedit 与 Shift/ascii 状态跨会话。
+   *
+   * keyboardHide 实测连发两次（2026-12-15 10:19:59.660 / .680）：第二次进来会话已经
+   * 清干净了，直接返回——再跑一遍 forceHidePanel/destroyPanelHandle 只会刷一堆
+   * 12800003 之类失败日志，还会把同一个面板句柄多销毁一次。
+   */
+  private endSession(reason: string): void {
+    // client 每次都必须复位：会话是空的也不能让后续代码摸到上一个编辑框
+    this.client = undefined;
+    // 轻量幂等判据（不引入新状态）：无组合串、面板已收、没有首装提示面板、没有按着 Shift
+    // = 已经干净，只剩清一下面板 storage 防闪旧内容。
+    // 只对 keyboardHide 生效：inputStop 是平台正式回调，行为保持原样（每次都完整清理），
+    // 免得改了它引入新问题。
+    const idle: boolean = this.preeditLen === 0 && !this.panelVisible &&
+      !this.deployStatusPanel && this.shiftDownAt === 0;
+    if (reason === 'keyboardHide' && idle) {
+      hilog.debug(DOMAIN, TAG, 'session end skipped via=%{public}s (already clean)', reason);
+      RimeEngine.clearPanelStorage();
+      return;
+    }
+    hilog.info(DOMAIN, TAG, 'session end via=%{public}s', reason);
+    RimeEngine.clear();
+    RimeEngine.clearPanelStorage();
+    this.preeditLen = 0;
+    // 会话结束时首装提示随面板一起作废，避免下次 inputStart 把 flag 带进来
+    this.deployStatusPanel = false;
+    this.keyboardHidePending = false;
+    // 切走时可能还按着 Shift（keyUp 收不到）：复位，否则回来以后字母全变大写直上屏
+    this.shiftDownAt = 0;
+    this.otherKeyDuringShift = false;
+    this.forceHidePanel();
+    // 会话结束，平台会把面板句柄作废：这里主动销毁并复位，
+    // 下次会话按需重建。留着旧句柄会在下个会话 show() 时报 12800003，
+    // 更糟的是平台侧资源没释放，createPanel 反复失败（面板 flake 的现场）。
+    void this.destroyPanelHandle();
+    this.hideStatusBar();
   }
 
   /** 不看内部标志，无条件把候选窗隐藏 */
