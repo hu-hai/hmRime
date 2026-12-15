@@ -11,7 +11,8 @@ import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import {
   prepareRimeData, prepareUserData, prepareCustomData, packagedDataVersion, seedPrebuild,
-  beginDeployGuard, commitDeployGuard, rollbackDeployGuard, healInterruptedDeploy, fileSha256
+  beginDeployGuard, commitDeployGuard, rollbackDeployGuard, healInterruptedDeploy, fileSha256,
+  mirrorImportedSchemas
 } from './EngineData';
 import { syncFuzzyPatches, BUILTIN_SCHEMAS, BUILTIN_SCHEMA_IDS, SchemaEntry, ensureSchemaListed } from './SchemeImport';
 import { currentSettings, loadSettings, pendingLazySchema, persistWantedSchema, saveSettings, schemaIdsInUserPatch, RimeSettings } from './Settings';
@@ -2639,6 +2640,20 @@ class RimeEngineImpl {
       }
       if (source.length === 0 && this.schemaArtifactPresent(this.userRimeDir(), s.schema)) {
         source = 'artifact';
+      }
+      if (source.length === 0 && this.ctx !== undefined) {
+        // 兜底：设置页导入的文件可能落在「应用级 filesDir」，而引擎根不同（现场 2026-12-15
+        // userSchemaFiles=0 / source=none）。补拷一次再判源，用户不必重启。
+        if (mirrorImportedSchemas(this.ctx, this.userRimeDir()) > 0) {
+          try {
+            if (fs.accessSync(this.userRimeDir() + '/' + s.schema + '.schema.yaml')) {
+              source = 'user';
+              hilog.info(DOMAIN, TAG, 'applyLiveSettings: import mirrored into engine root, source=user');
+            }
+          } catch (e) {
+            source = '';
+          }
+        }
       }
       hilog.info(DOMAIN, TAG, 'applyLiveSettings: schema %{public}s source=%{public}s',
         s.schema, source.length === 0 ? 'none' : source);
