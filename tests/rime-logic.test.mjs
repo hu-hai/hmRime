@@ -940,6 +940,17 @@ test('内置 9 套 weasel 方案显式 border_width: 0；解析支持数字', ()
 });
 
 test('系统深浅色即时重绘：Environment.envProp → AppStorage → @StorageProp/@Watch', () => {
+test('状态条拖动：起点锁存 + 最近帧收尾 + moveTo 串行化（不逐帧排队）', () => {
+  const s = repoText('entry/src/main/ets/inputmethod/InputMethodExtAbility.ets');
+  assert.ok(s.includes('this.statusDragLastDx = dx'), '必须记住最近一帧位移，节流丢帧后 end 才能收尾');
+  assert.ok(s.includes('this.statusDragLastDy = dy'), 'must remember dy');
+  assert.ok(s.includes('this.applyStatusDragTarget()'), '位移换算必须走统一入口（move 与 end 共用）');
+  assert.ok(s.includes('this.statusMoveToPending'), 'moveTo 必须串行化：上一次未完成时只记最新目标');
+  assert.ok(s.includes('this.statusMoveToTarget = { x: x, y: y }'), '未完成时只更新最新目标，resolve 后补发');
+  assert.ok(s.includes('this.statusAppliedX = this.statusDragBase.x'), 'start 必须锁存起点（不可用被改写的 statusPosVp）');
+  assert.ok(!/\n\s*panel\.moveTo\(nx, ny\)/.test(s), '拖动帧不得直接 moveTo（异步积压会回跳）');
+});
+
 test('chip 无描边：Panel.ets 不得再有 chipStroke/0.5vp 描边，底色与图标逻辑保留', () => {
   const panel = repoText('entry/src/main/ets/inputmethod/pages/Panel.ets');
   assert.ok(!panel.includes('chipStroke'), 'chipStroke() 应已删除（用户要求去掉 chip 上那圈 0.5vp 描边）');

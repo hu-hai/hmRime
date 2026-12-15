@@ -169,6 +169,15 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   private statusDragAt: number = 0;
   /** 拖动起点（px）：页面报的是相对起点的累计位移，用「起点+累计」算绝对位置 */
   private statusDragBase: PointVp = { x: 0, y: 0 };
+  /** 最近一帧位移（vp，相对拖动起点）：end 用它收尾，节流丢掉的中间帧不影响放手位置 */
+  private statusDragLastDx: number = 0;
+  private statusDragLastDy: number = 0;
+  /** moveTo 串行化：上一次未完成时只记最新目标，resolve 后补发一次（避免异步积压回跳） */
+  private statusMoveToPending: boolean = false;
+  private statusMoveToTarget: PointVp | undefined = undefined;
+  /** 最近一次真正发给 moveTo 的目标（px）：目标没变不重复发 */
+  private statusAppliedX: number = -1;
+  private statusAppliedY: number = -1;
   /** 当前状态窗尺寸（vp），拖动钳制边界用 */
   private statusSizeVp: SizeVp = { w: 84, h: 30 };
   private statusReady: boolean = false;
@@ -1633,36 +1642,91 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     }
 
     if (phase === 'start') {
+      // 起点锁存：只用这一次算窗口真实位置。拖动期间 move 会改写 statusPosVp，
+      // 后续位移必须基于锁存值，否则局部/状态坐标会随窗口移动自我抵消。
       this.statusDragBase = this.statusAnchorPx(w, h, density);
       this.statusDragAt = 0;
+      this.statusDragLastDx = 0;
+      this.statusDragLastDy = 0;
+      this.statusAppliedX = this.statusDragBase.x;
+      this.statusAppliedY = this.statusDragBase.y;
       return;
     }
 
     if (phase === 'move') {
-      // 16ms 节流：约 60fps，moveTo 太密会积压
+      // 记住最近一帧：节流只用于合并中间帧，end 一定用最后值收尾
+      this.statusDragLastDx = dx;
+      this.statusDragLastDy = dy;
       const now: number = Date.now();
       if (now - this.statusDragAt < 16) {
         return;
       }
       this.statusDragAt = now;
-      const maxX: number = Math.max(0, d.width - w);
-      const maxY: number = Math.max(0, d.height - h);
-      const nx: number = Math.min(maxX, Math.max(0, this.statusDragBase.x + Math.round(dx * density)));
-      const ny: number = Math.min(maxY, Math.max(0, this.statusDragBase.y + Math.round(dy * density)));
-      this.statusPosVp = { x: nx / density, y: ny / density };
-      panel.moveTo(nx, ny).catch((e: BusinessError) => {
-        hilog.warn(DOMAIN, TAG, 'status drag moveTo failed code=%{public}d', e.code);
-      });
+      this.applyStatusDragTarget();
       return;
     }
 
-    // end：落盘
+    // end：先按最后一帧收尾（即便刚才被节流跳过，最后目标必达），再落盘
+    this.statusDragLastDx = dx;
+    this.statusDragLastDy = dy;
+    this.statusDragAt = 0;
+    this.applyStatusDragTarget();
     this.saveStatusPos();
     const pos: PointVp | undefined = this.statusPosVp;
     if (pos !== undefined) {
       hilog.info(DOMAIN, TAG, 'status pos saved %{public}s,%{public}s', String(Math.round(pos.x)),
         String(Math.round(pos.y)));
     }
+  }
+
+  /** 起点 + 最近一帧位移 → 窗口目标（钳制屏内），目标变了才发 moveTo */
+  private applyStatusDragTarget(): void {
+    const d = display.getDefaultDisplaySync();
+    const density: number = d.densityPixels > 0 ? d.densityPixels : 1;
+    const w: number = Math.round(this.statusSizeVp.w * density);
+    const h: number = Math.round(this.statusSizeVp.h * density);
+    const maxX: number = Math.max(0, d.width - w);
+    const maxY: number = Math.max(0, d.height - h);
+    const nx: number = Math.min(maxX, Math.max(0,
+      this.statusDragBase.x + Math.round(this.statusDragLastDx * density)));
+    const ny: number = Math.min(maxY, Math.max(0,
+      this.statusDragBase.y + Math.round(this.statusDragLastDy * density)));
+    if (nx === this.statusAppliedX && ny === this.statusAppliedY) {
+      return;
+    }
+    this.statusAppliedX = nx;
+    this.statusAppliedY = ny;
+    this.statusPosVp = { x: nx / density, y: ny / density };
+    this.moveStatusPanel(nx, ny);
+  }
+
+  /**
+   * moveTo 串行化：上一次未完成时只更新「最新目标」，resolve 后补发一次。
+   * 直接 .moveTo 逐帧排队会让旧帧晚到、新帧早到 → 拖动中回跳/晃动。
+   */
+  private moveStatusPanel(x: number, y: number): void {
+    const panel = this.statusPanel;
+    if (panel === undefined || this.statusMoveToPending) {
+      this.statusMoveToTarget = { x: x, y: y };
+      return;
+    }
+    this.statusMoveToPending = true;
+    panel.moveTo(x, y).then(() => {
+      this.statusMoveToPending = false;
+      const t: PointVp | undefined = this.statusMoveToTarget;
+      this.statusMoveToTarget = undefined;
+      if (t !== undefined) {
+        this.moveStatusPanel(t.x, t.y);
+      }
+    }).catch((e: BusinessError) => {
+      this.statusMoveToPending = false;
+      const t: PointVp | undefined = this.statusMoveToTarget;
+      this.statusMoveToTarget = undefined;
+      hilog.warn(DOMAIN, TAG, 'status drag moveTo failed code=%{public}d', e.code);
+      if (t !== undefined) {
+        this.moveStatusPanel(t.x, t.y);
+      }
+    });
   }
 
   private async createStatusBarOnce(): Promise<void> {
