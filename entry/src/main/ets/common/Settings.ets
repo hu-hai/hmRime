@@ -940,10 +940,15 @@ function writeSettings(context: common.Context, next: RimeSettings, broadcast: b
   // 它覆盖掉 shared 版之后，共享版里的 schema_list 就一起被遮蔽，回落到上游 default.yaml
   // 的 bopomofo / cangjie5 / … → 部署 4 个 failure 并报 `missing input schema: bopomofo`。
   // 真机 2026-12-10：导入只带 menu/page_size 的配置后正是这个现象。缺就补回。
-  if (items.length === 0 || present.indexOf('schema_list') < 0) {
+  // 只在用户文件里**真的缺** schema_list 时才补：旧写成 `items.length === 0 || 缺`，
+  // 后果是任何「本次没有键变化」的保存都会把整段清单重写成 shared 版那 2 项，
+  // 把 ensureSchemaListed 刚登记进去的懒编译方案（double_pinyin_fuzhu）冲掉 —— 真机
+  // 2026-12-15 14:42 现场：patch 里 schema 是 fuzhu，清单却被写回 luna,double。
+  if (present.indexOf('schema_list') < 0) {
     const listBlock: PatchBlock | null = schemaListBlock(context);
     if (listBlock !== null) {
       items.push(listBlock);
+      hilog.info(DOMAIN, TAG, 'schema_list missing in user patch, restore from shared');
     }
   }
   let ok: boolean = true;

@@ -207,6 +207,15 @@ class RimeEngineImpl {
   private deployTask: Promise<boolean> | null = null;
   /** 懒编译方案（笔画）正在现场部署：期间重复的设置事件不再叠加部署 */
   private lazySchemaDeploying: boolean = false;
+  /**
+   * 本次懒部署的**目标方案**：它必须参与这次部署，不能被「懒待编译跳过」的判据挡掉。
+   *
+   * 真机 2026-12-15 14:42 现场：选中 fuzhu → ensureSchemaListed 成功 → 部署时
+   * `isLazyPending(fuzhu)=true` → 守卫与 buildReady 都跳过它 → 这次部署一个字节都没编
+   * （ms=356），永远 ready 不了。目标方案只在本次懒部署期间生效，成功/失败/超时都清空，
+   * 不能让后续常规部署误把「没编的 fuzhu」当成必须存在的产物（那会让老用户无限重部署）。
+   */
+  private lazyDeployTarget: string = '';
   /** 并入当前部署的调用数（只用于日志与面板归属判断，不影响结果） */
   private deployJoins: number = 0;
   private commitSink: ((text: string) => void) | undefined = undefined;
@@ -1402,6 +1411,11 @@ class RimeEngineImpl {
    * 反过来，只要它有产物、或是用户导入的、或是登记项，缺产物就仍是真异常。
    */
   private isLazyPending(id: string, userDir: string): boolean {
+    // 本次懒部署的目标方案不算「懒待编译」：它的产物正是这一单要现场编出来的。
+    // 不加这条，register 成功后的部署会把目标跳过，compiled 永远 false（真机 14:42 现场）。
+    if (id.length > 0 && id === this.lazyDeployTarget) {
+      return false;
+    }
     if (this.fileSize(`${userDir}/build/${id}.schema.yaml`) >= 32) {
       return false;
     }
@@ -1441,7 +1455,7 @@ class RimeEngineImpl {
       const prism: number = this.fileSize(`${userDir}/build/${id}.prism.bin`);
       parts.push(`${id}:schema=${schemaYaml},prism=${prism}`);
     }
-    hilog.info(DOMAIN, TAG, 'deploy artifacts: %{public}s', parts.join(' '));
+    hilog.info(DOMAIN, TAG, 'deploy artifacts: %{public}s @ %{public}s/build', parts.join(' '), userDir);
   }
 
   /** 生效 schema_list 里属于懒待编译的 id（部署取证用） */
@@ -2492,6 +2506,7 @@ class RimeEngineImpl {
       return;
     }
     this.lazySchemaDeploying = true;
+    this.lazyDeployTarget = id;
     hilog.info(DOMAIN, TAG,
       'lazy schema %{public}s: registered into schema_list, compiling once (build artifact missing)', id);
     this.dropDeployStamp(userDir);
@@ -2536,6 +2551,9 @@ class RimeEngineImpl {
       this.reportSchemaSwitchFailure(id, schemaId(), userDir);
     } finally {
       this.lazySchemaDeploying = false;
+      // 目标只对这一单生效：清掉之后，fuzhu 若仍没编出来，也不会被后续常规部署判成
+      // 「必须存在的产物缺失」（否则每次启动都重部署 = P0 那个死循环又回来了）。
+      this.lazyDeployTarget = '';
     }
   }
 

@@ -602,6 +602,8 @@ export function schemaListKeep(ids, current, registered, hasUserSource) {
 
 // ---- 对应 RimeEngine.isLazyPending()：懒待编译判定 ----
 export function isLazyPending(id, opt) {
+  // 本次懒部署目标必须参与这次部署（RimeEngine.lazyDeployTarget）
+  if ((opt.forced ?? '') === id) return false;
   if ((opt.artifactSize ?? 0) >= 32) return false;
   if ((opt.userSourceSize ?? 0) >= 32) return false;
   if (opt.registered.includes(id)) return false;
@@ -645,12 +647,29 @@ test('isLazyPending：只随包、未登记、无产物 → true；有产物 / �
   assert.equal(isLazyPending('luna_pinyin', { registered: REGISTERED, sharedSourceSize: 4268 }), false, '登记项缺产物是真异常');
 });
 
+test('isLazyPending：本次懒部署目标必须参与部署，不被「懒待编译跳过」（2026-12-15 14:42 现场）', () => {
+  const base = { registered: REGISTERED, sharedSourceSize: 4268 };
+  assert.equal(isLazyPending('double_pinyin_fuzhu', { ...base, forced: '' }), true, '常规部署里仍是懒待编译');
+  assert.equal(
+    isLazyPending('double_pinyin_fuzhu', { ...base, forced: 'double_pinyin_fuzhu' }),
+    false,
+    '目标方案被跳过 → 这次部署一个字节都编不出来（ms=356 的空转）',
+  );
+  assert.equal(
+    isLazyPending('stroke', { ...base, sharedSourceSize: 900, forced: 'double_pinyin_fuzhu' }),
+    true,
+    '目标只对本单方案生效，不能连带放开别的方案',
+  );
+});
+
 test('P0 源码口径未漂移：迁移 / 懒待编译 / 两类缺口文案 都在', () => {
   const settings = readFileSync(new URL('../entry/src/main/ets/common/Settings.ets', import.meta.url), 'utf8');
   for (const needle of [
     'function reconcileSchemaList(context: common.Context, s: RimeSettings, text: string): boolean',
     'schema_list: drop stale',
     "if (!reconcileTried && seenContainerKeys.indexOf('schema_list') >= 0) {",
+    // 缺陷 2（2026-12-15 14:42）：无变化的保存不能整段重写 schema_list，冲掉懒登记
+    'if (present.indexOf(\'schema_list\') < 0) {',
   ]) {
     assert.ok(settings.includes(needle), `Settings.ets 里找不到「${needle}」——迁移口径已漂移`);
   }
@@ -662,6 +681,8 @@ test('P0 源码口径未漂移：迁移 / 懒待编译 / 两类缺口文案 都�
     '未编译方案(待懒编译)',
     '未编译方案(缺失)',
     'deploy schema list:',
+    'this.lazyDeployTarget = id;',
+    'id === this.lazyDeployTarget',
   ]) {
     assert.ok(engine.includes(needle), `RimeEngine.ets 里找不到「${needle}」——部署判定口径已漂移`);
   }
