@@ -692,7 +692,7 @@ class RimeEngineImpl {
         this.errorText = '';
       }
       // 恢复上次的输入状态（相当于 Rime 里「配置改完重新部署后按配置生效」）
-      this.applySavedModes();
+      await this.applySavedModes();
       this.pushPanelKeys(loadSettings(context));
       hilog.info(DOMAIN, TAG, 'ready %{public}dms, zh_hans=%{public}s',
         Date.now() - started, String(getOption('zh_hans')));
@@ -1301,22 +1301,65 @@ class RimeEngineImpl {
    * build 下，会话就是靠这份加载方案的；只拷了 rawfile、没跑过部署时这份文件不存在。
    */
   private compiledSchemasPresent(userDir: string): boolean {
-    const schemas: string[] = this.listedSchemas();
+    const schemas: string[] = this.deployGuardSchemas(userDir);
     if (schemas.length === 0) {
       return false;
     }
     for (const id of schemas) {
+      const path: string = `${userDir}/build/${id}.schema.yaml`;
+      // accessSync 缺文件是返回 false（不抛），返回值才是判据；丢返回值会让
+      // 「没编出来」被当成「编出来了」（与 applyLiveSettings 的口径保持一致）。
+      let exists: boolean = false;
       try {
-        if (fs.statSync(`${userDir}/build/${id}.schema.yaml`).size < 32) {
-          hilog.info(DOMAIN, TAG, 'compiled schema too small: %{public}s', id);
-          return false;
-        }
+        exists = fs.accessSync(path);
       } catch (e) {
+        exists = false;
+      }
+      if (!exists) {
         hilog.info(DOMAIN, TAG, 'compiled schema missing: %{public}s', id);
+        return false;
+      }
+      if (this.fileSize(path) < 32) {
+        hilog.info(DOMAIN, TAG, 'compiled schema too small: %{public}s', id);
         return false;
       }
     }
     return true;
+  }
+
+  /**
+   * 部署守卫要校验的方案全集 = schema_list 里登记的 ∪ 设置里期望的那个。
+   *
+   * 只看 schema_list 会漏掉真正的失败现场：设置页把 schema_list 写成只留
+   * luna_pinyin、而 hmrime/schema 指向 double_pinyin 时，旧判据下守卫恒真，
+   * 部署被判「已完成」直接跳过，期望的方案永远没人编。
+   *
+   * 并进来之前必须确认源方案存在（shared 内置或用户导入）：设置里留着一个
+   * 没有源文件的 id 时，算进守卫会让每次启动都判「产物缺失」→ 无限重部署。
+   */
+  private deployGuardSchemas(userDir: string): string[] {
+    const ids: string[] = [];
+    for (const id of this.listedSchemas()) {
+      if (ids.indexOf(id) < 0) {
+        ids.push(id);
+      }
+    }
+    const want: string = currentSettings().schema;
+    if (want.length > 0 && ids.indexOf(want) < 0) {
+      if (this.schemaSourcePresent(want, userDir)) {
+        ids.push(want);
+        hilog.info(DOMAIN, TAG, 'deploy guard includes wanted schema %{public}s (not in schema_list)', want);
+      } else {
+        hilog.info(DOMAIN, TAG, 'deploy guard skips wanted schema %{public}s (no source file)', want);
+      }
+    }
+    return ids;
+  }
+
+  /** 方案源文件是否在（内置 shared 或用户目录导入），与部署守卫同一口径（≥32B） */
+  private schemaSourcePresent(id: string, userDir: string): boolean {
+    return this.fileSize(`${this.sharedDir}/${id}.schema.yaml`) >= 32 ||
+      this.fileSize(`${userDir}/${id}.schema.yaml`) >= 32;
   }
 
   private buildReady(userDir: string): boolean {
@@ -2148,7 +2191,7 @@ class RimeEngineImpl {
     const ok: boolean = this.applySchema(next.id, context);
     return ok ? next.label : this.currentSchemaLabel();
   }
-  private applySavedModes(): void {
+  private async applySavedModes(): Promise<void> {
     const s: RimeSettings = currentSettings();
     this.candidateLimit = s.candidateLimit;
     setOption('ascii_mode', s.ascii);
@@ -2160,17 +2203,57 @@ class RimeEngineImpl {
       hilog.info(DOMAIN, TAG, 'learn => %{public}s', String(s.learn));
     }
     if (s.schema.length > 0 && s.schema !== 'luna_pinyin') {
-      // 方案文件不在包里时不能恢复：select_schema 会「成功」但引擎实际没有可用词典，
-      // 表现为 processKey 全部 not consumed、候选条空白（真机踩过）。
-      let available: boolean = false;
-      try {
-        fs.accessSync(this.sharedDir + '/' + s.schema + '.schema.yaml');
-        available = true;
-      } catch (e) {
-        available = false;
-      }
-      if (!available) {
-        hilog.warn(DOMAIN, TAG, 'schema %{public}s missing, fallback to luna_pinyin', s.schema);
+      // 恢复方案要等部署真正落地：判据、重试与失败可见化都在 restoreSchema 里
+      await this.restoreSchema(s.schema);
+    }
+    hilog.info(DOMAIN, TAG, 'restore modes ascii=%{public}s zh_hans=%{public}s punct=%{public}s schema=%{public}s engine=%{public}s',
+      String(s.ascii), String(s.simplified), String(s.punct), s.schema, schemaId());
+    // 引擎起不来的真实原因只能在 librime 自己的日志里，这里把第一条错误吐到 hilog
+    try {
+      this.dumpLogTail(prepareUserData(this.appCtx as common.Context), 30);
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'dump rime log failed');
+    }
+  }
+
+  /**
+   * 恢复上次使用的方案（设置文件里的 hmrime/schema）。
+   *
+   * 旧判据两处都错了，真机表现为「设置页显示自然码、实际仍是全拼」且没有任何提示：
+   *   1. 判活用 `try { fs.accessSync(src) } catch`，而 accessSync 缺文件是返回 false、
+   *      并不抛（同文件 applyLiveSettings 与 EngineData.pathExists 都按 boolean 用），
+   *      于是 fallback 分支永远走不到，缺失的方案照样被送去 select；
+   *   2. 判据看的是「源 yaml 在 rime-shared」，可真正决定能不能加载的是部署产物
+   *      `build/<id>.schema.yaml`——只拷了 rawfile 没跑过部署时源文件在、产物不在。
+   * 另外 select_schema 只是「登记请求」，引擎可能到下一次 update 才换方案，旧代码
+   * 只看返回值、不回读 schemaId()，失败就被静默吞掉。这里三件事一起补上。
+   */
+  private async restoreSchema(id: string): Promise<void> {
+    const userDir: string = this.userRimeDir();
+    const compiled: string = `${userDir}/build/${id}.schema.yaml`;
+    let exists: boolean = false;
+    try {
+      exists = fs.accessSync(compiled);
+    } catch (e) {
+      exists = false;
+    }
+    const size: number = exists ? this.fileSize(compiled) : 0;
+    if (!exists || size < 32) {
+      hilog.warn(DOMAIN, TAG, 'schema %{public}s not deployed (%{public}s exists=%{public}s size=%{public}d)',
+        id, compiled, String(exists), size);
+      if (this.schemaSourcePresent(id, userDir)) {
+        // 源方案在、编译产物没出来：这是「部署假成功」。不改设置（改成 luna_pinyin
+        // 用户就永远回不去自然码了），只作废部署戳让下一次启动/重试真的重部署一次，
+        // 并把原因推到面板的「重试」入口（KEY_ERROR）。
+        this.dropDeployStamp(userDir);
+        this.deployFailed(userDir,
+          `方案「${this.schemaLabelOf(id)}」未部署成功，请点重试`, false);
+      } else {
+        // 源方案根本不在包里（用户删过、或导入的方案被清掉）：照旧降级到全拼并持久化，
+        // 否则 select_schema 会「成功」但引擎没有可用词典——processKey 全部 not
+        // consumed、候选条空白（真机踩过）。
+        hilog.warn(DOMAIN, TAG, 'schema %{public}s missing, fallback to luna_pinyin', id);
+        const s: RimeSettings = currentSettings();
         const fixed: RimeSettings = {
           candidateLimit: s.candidateLimit,
           fontSize: s.fontSize,
@@ -2188,19 +2271,67 @@ class RimeEngineImpl {
         if (c) {
           saveSettings(c, fixed);
         }
-      } else {
-        const ok: boolean = selectSchema(s.schema);
-        hilog.info(DOMAIN, TAG, 'restore schema %{public}s => %{public}s', s.schema, String(ok));
+      }
+      return;
+    }
+    await this.switchSchema(id, userDir);
+  }
+
+  /** 切换方案并回读 schemaId() 校验：最多重试 2 次、间隔 200ms，仍不一致就报错+重部署 */
+  private async switchSchema(id: string, userDir: string): Promise<void> {
+    let switched: boolean = selectSchema(id);
+    let now: string = schemaId();
+    for (let attempt = 0; attempt < 2 && now !== id; attempt++) {
+      hilog.info(DOMAIN, TAG, 'restore schema %{public}s not switched yet (engine %{public}s), retry %{public}d',
+        id, now, attempt + 1);
+      await this.sleep(200);
+      switched = selectSchema(id);
+      now = schemaId();
+    }
+    if (now === id) {
+      hilog.info(DOMAIN, TAG, 'restore schema %{public}s => %{public}s (engine now %{public}s)',
+        id, String(switched), now);
+      return;
+    }
+    hilog.error(DOMAIN, TAG, 'restore schema %{public}s FAILED, engine still %{public}s',
+      id, now);
+    // 失败必须可见：面板按 KEY_ERROR 非空显示「重试」，清掉就等于把唯一的恢复入口藏起来。
+    this.reportSchemaSwitchFailure(id, now, userDir);
+  }
+
+  /**
+   * 方案没切过去：作废部署戳 + 把原因推到面板的「重试」入口，绝不静默。
+   *
+   * 作废戳是必须的：否则用户点「重试」时 deployIfChanged 会按指纹判成「无变化」直接
+   * 跳过，界面看起来什么都没发生（真机踩过）。改设置页那条路径（applyLiveSettings）
+   * 与启动恢复共用这一个出口。
+   *
+   * 文案要短：面板（Panel.ets candidateView）里错误是单行 maxLines(1) + 省略号，
+   * 长的「引擎仍在 X」放 hilog，界面只留「哪个方案 + 请点重试」。
+   */
+  private reportSchemaSwitchFailure(id: string, engineNow: string, userDir: string): void {
+    this.dropDeployStamp(userDir);
+    this.deployFailed(userDir, `方案「${this.schemaLabelOf(id)}」未生效，请点重试`, false);
+    hilog.warn(DOMAIN, TAG, 'schema switch failed: want=%{public}s engine=%{public}s',
+      id, engineNow);
+  }
+
+  private schemaLabelOf(id: string): string {
+    if (id.length === 0 || id.startsWith('.')) {
+      return '未知方案';
+    }
+    for (const it of SCHEMAS) {
+      if (it.id === id) {
+        return it.label;
       }
     }
-    hilog.info(DOMAIN, TAG, 'restore modes ascii=%{public}s zh_hans=%{public}s punct=%{public}s schema=%{public}s engine=%{public}s',
-      String(s.ascii), String(s.simplified), String(s.punct), s.schema, schemaId());
-    // 引擎起不来的真实原因只能在 librime 自己的日志里，这里把第一条错误吐到 hilog
-    try {
-      this.dumpLogTail(prepareUserData(this.appCtx as common.Context), 30);
-    } catch (e) {
-      hilog.warn(DOMAIN, TAG, 'dump rime log failed');
-    }
+    return id;
+  }
+
+  private sleep(ms: number): Promise<void> {
+    return new Promise<void>((resolve: () => void) => {
+      setTimeout(() => resolve(), ms);
+    });
   }
 
   /**
@@ -2244,6 +2375,10 @@ class RimeEngineImpl {
         }
         hilog.info(DOMAIN, TAG, 'switch schema to %{public}s => %{public}s (engine now %{public}s)',
           s.schema, String(switched), now);
+        // 重试完还不一致就是真失败：不能只留一行日志让界面显示「已切换」
+        if (now !== s.schema) {
+          this.reportSchemaSwitchFailure(s.schema, now, this.userRimeDir());
+        }
         this.publish();
       } else {
         hilog.warn(DOMAIN, TAG, 'schema %{public}s not deployed, keep %{public}s',

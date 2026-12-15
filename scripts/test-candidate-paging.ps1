@@ -417,3 +417,17 @@ foreach ($needle in @('hoveredIndex', '.onHover(')) {
   if ($previewSrc.IndexOf($needle) -lt 0) { throw "SkinPreview.ets: missing $needle" }
 }
 Write-Host 'ALL SKIN PANEL TESTS PASSED'
+
+# 27) 方案恢复/切换的逻辑口径（2026-12-15，engine-data 修复）
+$engSrc = Get-Content -Raw -Encoding UTF8 'entry/src/main/ets/common/RimeEngine.ets'
+if ($engSrc.IndexOf('await this.restoreSchema(s.schema)') -lt 0) { throw 'RimeEngine: restoreSchema must be awaited' }
+if ($engSrc -notmatch '(?s)private async switchSchema\(.*?attempt < 2') { throw 'RimeEngine: schema switch needs 2 retries' }
+if ($engSrc -notmatch '(?s)private async switchSchema\(.*?await this\.sleep\(200\)') { throw 'RimeEngine: schema switch needs 200ms gap' }
+if ($engSrc -notmatch '(?s)private deployGuardSchemas\(.*?currentSettings\(\)\.schema') { throw 'RimeEngine: deploy guard must include wanted schema' }
+if ($engSrc.IndexOf('this.deployGuardSchemas(userDir)') -lt 0) { throw 'RimeEngine: deployGuardSchemas not wired' }
+if ($engSrc.IndexOf('private schemaSourcePresent(') -lt 0) { throw 'RimeEngine: schemaSourcePresent missing' }
+if (([regex]::Matches($engSrc, 'this\.reportSchemaSwitchFailure\(')).Count -lt 2) { throw 'RimeEngine: schema switch failure must be reported from both paths' }
+if ($engSrc.IndexOf('方案「') -lt 0) { throw 'RimeEngine: failure message must be user visible' }
+if ($engSrc -match 'try \{\s*fs\.accessSync\(this\.sharedDir \+') { throw 'RimeEngine: accessSync return value must not be dropped' }
+if (([regex]::Matches($engSrc, '= fs\.accessSync\(')).Count -lt 2) { throw 'RimeEngine: accessSync result must be captured' }
+Write-Host 'ALL SCHEMA RESTORE TESTS PASSED'
