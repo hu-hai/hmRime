@@ -2364,10 +2364,16 @@ class RimeEngineImpl {
   /**
    * 懒编译方案（笔画 stroke）：登记 schema_list + 作废部署戳 + 现场部署一次，成功再切。
    *
-   * 为什么需要：release HAP 不再随包带 stroke.table.bin/stroke.prism.bin（合计 7.68MB，
-   * 约占包体 21%），而笔画又不在默认 schema_list 里 —— librime 从来不会编译它，
-   * 不现场编一次就永远是「死按钮」。老用户 build 里留着上一版铺进去的 stroke.*.bin 时，
-   * librime 按表内 checksum 判为有效、直接复用，不会重编（seedPrebuild 只删清单里的文件）。
+   * 背景与现状（2026-12-15 13:20 更正）：A2 曾把 stroke.table.bin/stroke.prism.bin（7.68MB）
+   * 从包里摘掉，理由是「笔画不在默认 schema_list 里，librime 不会编译它」——**这个假设是错的**：
+   * luna_pinyin / double_pinyin / double_pinyin_fuzhu 三个方案都写了 `dependencies: - stroke`
+   * （reverse_lookup 借 stroke 词典反查笔画），librime 的 workspace_update 会连带编译依赖
+   * （third_party/src/librime-1.17.0/src/rime/lever/deployment_tasks.cc:236-245），真机首装
+   * 因此从 13s 变成 64.8s。结论：两张表随包（见 EngineData.PREBUILD_FILES）。
+   *
+   * 这条路径仍保留：它兜住「包的 build/ 里没有该方案产物」的其它情形（例如方案随包但
+   * 用户 build 被清、或将来真按方案拆分 shared 目录），对已编好的 stroke 只是登记 + 一次
+   * 空部署（deployIfChanged 会因指纹未变直接跳过），不会重复编表。
    */
   private scheduleLazySchemaDeploy(id: string, userDir: string): void {
     if (this.lazySchemaDeploying) {
