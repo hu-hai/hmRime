@@ -54,8 +54,6 @@ const CHIP_BACK_LIGHT = '#FFFFFF';
 const CHIP_BACK_DARK = '#2E2E2E';
 const CHIP_GLYPH_LIGHT = '#007DFF';
 const CHIP_GLYPH_DARK = '#5EA0FF';
-const CHIP_STROKE_LIGHT = '#1A000000';
-const CHIP_STROKE_DARK = '#1AFFFFFF';
 /** 按下：底色再加深 8%（白 #FFFFFF→#EBEBEB，深 #2E2E2E→#2A2A2A） */
 const CHIP_BACK_PRESSED_LIGHT = '#EBEBEB';
 const CHIP_BACK_PRESSED_DARK = '#2A2A2A';
@@ -244,10 +242,6 @@ struct StatusBarPanel {
 
   private chipGlyph(): string {
     return this.dark ? CHIP_GLYPH_DARK : CHIP_GLYPH_LIGHT;
-  }
-
-  private chipStroke(): string {
-    return this.dark ? CHIP_STROKE_DARK : CHIP_STROKE_LIGHT;
   }
 
   private chipBackPressed(): string {
@@ -501,7 +495,6 @@ struct StatusBarPanel {
       .justifyContent(FlexAlign.Center)
       .backgroundColor(this.chipBack())
       .borderRadius(4)
-      .border({ width: 0.5, color: this.chipStroke() })
       .stateStyles({
         pressed: {
           .backgroundColor(this.chipBackPressed())
@@ -524,7 +517,6 @@ struct StatusBarPanel {
       .justifyContent(FlexAlign.Center)
       .backgroundColor(this.chipBack())
       .borderRadius(4)
-      .border({ width: 0.5, color: this.chipStroke() })
       .stateStyles({
         pressed: {
           .backgroundColor(this.chipBackPressed())
@@ -544,7 +536,6 @@ struct StatusBarPanel {
       .justifyContent(FlexAlign.Center)
       .backgroundColor(this.chipBack())
       .borderRadius(4)
-      .border({ width: 0.5, color: this.chipStroke() })
       .stateStyles({
         pressed: {
           .backgroundColor(this.chipBackPressed())
