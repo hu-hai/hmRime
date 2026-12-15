@@ -681,13 +681,18 @@ struct Settings {
     this.formHorizontal = s.horizontal;
   }
 
-  /** 删除当前自定义皮肤；如果删的是正在用的，回退到内置浅色 */
-  private removeSkin(): void {
-    if (!this.isCustomSkin()) {
+  /**
+   * 删除指定自定义皮肤（列表行与右栏「删除」共用这一个确认流程）。
+   * 删的是正在用的：回退素白并提示「已切回素白」；删的是别的：只刷新列表。
+   * 内置皮肤没有可删文件，直接拒绝。
+   */
+  private removeSkinById(id: string): void {
+    const skin: Skin = skinById(id);
+    if (!skin.custom) {
+      this.skinHint = '内置皮肤不能删除';
       return;
     }
-    const id: string = this.skinId;
-    const label: string = skinById(id).label;
+    const label: string = skin.label;
     AlertDialog.show({
       title: '删除皮肤',
       message: `删除「${label}」？文件会从 files/rime-user/skin/ 里移除，无法撤销。`,
@@ -699,19 +704,27 @@ struct Settings {
         value: '删除',
         fontColor: Color.Red,
         action: () => {
+          const wasCurrent: boolean = this.skinId === id;
           const ok: boolean = deleteCustomSkin(this.ctx, id);
           this.reloadSkins();
           if (!ok) {
             this.skinHint = '删除失败：这个皮肤不在应用自己的目录里';
             return;
           }
-          if (this.skinId === id) {
+          if (wasCurrent) {
             this.selectSkin('light');
+            this.skinHint = `已删除「${label}」，已切回素白`;
+          } else {
+            this.skinHint = `已删除「${label}」`;
           }
-          this.skinHint = `已删除 ${label}`;
         }
       }
     });
+  }
+
+  /** 右栏「删除」：删当前选中的自定义皮肤 */
+  private removeSkin(): void {
+    this.removeSkinById(this.skinId);
   }
 
   private startRename(): void {
@@ -1755,7 +1768,9 @@ build() {
         .padding({ left: 8, bottom: 4 })
       ForEach(this.skins, (sk: Skin) => {
         Row({ space: 8 }) {
-          // 缩略：底 3 条竖色：底色 / 文字色 / 高亮色
+          // 选中区（缩略 + 名称 + ✓）单独包一层：行尾「删」是它的兄弟节点，点「删」不会冒泡触发选中
+          Row({ space: 8 }) {
+            // 缩略：底 3 条竖色：底色 / 文字色 / 高亮色
           Row() {
             Column().width(6).height('100%').backgroundColor(sk.back)
             Column().width(6).height('100%').backgroundColor(sk.text)
@@ -1780,9 +1795,27 @@ build() {
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Start)
           if (this.skinId === sk.id) {
-            Text('✓')
-              .fontSize($r('sys.float.ohos_id_text_size_body2'))
-              .fontColor($r('sys.color.comp_background_emphasize'))
+              Text('✓')
+                .fontSize($r('sys.float.ohos_id_text_size_body2'))
+                .fontColor($r('sys.color.comp_background_emphasize'))
+            }
+          }
+          .layoutWeight(1)
+          .height('100%')
+          .onClick(() => {
+            this.selectSkin(sk.id);
+            this.hint = '皮肤 ' + sk.label;
+          })
+          // 行内删除入口：只给自定义皮肤（内置只读）；点它只删这一项，不选中该行
+          if (sk.custom) {
+            Text('删')
+              .fontSize($r('sys.float.ohos_id_text_size_caption'))
+              .fontColor($r('sys.color.warning'))
+              .width(20)
+              .height(20)
+              .textAlign(TextAlign.Center)
+              .borderRadius(4)
+              .onClick(() => { this.removeSkinById(sk.id); })
           }
         }
         .width('100%')
@@ -1830,10 +1863,6 @@ build() {
             this.hint = '皮肤 ' + sk.label;
             event.stopPropagation();
           }
-        })
-        .onClick(() => {
-          this.selectSkin(sk.id);
-          this.hint = '皮肤 ' + sk.label;
         })
       }, (sk: Skin) => sk.id)
     }
