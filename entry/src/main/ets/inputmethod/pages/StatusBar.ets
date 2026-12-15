@@ -23,7 +23,7 @@ import {
 } from '../../common/RimeEngine';
 import { loadSettings, RimeSettings } from '../../common/Settings';
 import { colorsOf, loadCustomSkins, loadSkinId, SkinColors } from '../../common/Skin';
-import { emitStatusDrag } from '../../common/StatusBarBus';
+import { emitStatusDrag, PointVp } from '../../common/StatusBarBus';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/StatusBar';
@@ -168,9 +168,17 @@ struct StatusBarPanel {
   /** 内容实测宽（vp），onAreaChange 回来后校准窗口宽 */
   @State measuredW: number = 0;
 
-  /** 拖动累加量：PanGesture 的 offsetX/offsetY 是相对起点的累计值，转成增量再上报 */
-  private dragAccX: number = 0;
-  private dragAccY: number = 0;
+  /**
+   * 拖动起点（屏幕坐标 vp）。上报量 = 当前屏幕坐标 − 起点屏幕坐标。
+   * 不能用 e.offsetX/offsetY：那是窗口局部坐标，而拖动本身在移动窗口，
+   * 窗口跟着指针走 → 局部坐标回落到 0 → 位移被自我抵消（不跟手/晃动）。
+   */
+  private dragStartSx: number = 0;
+  private dragStartSy: number = 0;
+  /** 最后一帧屏幕坐标，用于 onActionEnd 补发最后一次 move（避免结束位置丢帧） */
+  private dragLastSx: number = 0;
+  private dragLastSy: number = 0;
+  private dragHasLast: boolean = false;
   /** 已请求的宽度，避免同一宽度反复 resize */
   private reqW: number = 0;
   private timer: number = -1;
@@ -251,6 +259,48 @@ struct StatusBarPanel {
   /** 激活态（当前用于未选中的占位说明，保留给后续「开关型」chip） */
   private chipActive(): string {
     return this.dark ? CHIP_ACTIVE_DARK : CHIP_ACTIVE_LIGHT;
+  }
+
+  /** 取手指的屏幕坐标（vp）：优先 globalDisplayX/Y（API20+），再 globalX/Y，最后窗口局部 offset */
+  private dragPointOf(e: GestureEvent): PointVp {
+    const list: FingerInfo[] = e.fingerList;
+    if (list !== undefined && list.length > 0) {
+      const f: FingerInfo = list[0];
+      const gdx: number | undefined = f.globalDisplayX;
+      const gdy: number | undefined = f.globalDisplayY;
+      if (gdx !== undefined && gdy !== undefined && !Number.isNaN(gdx) && !Number.isNaN(gdy)) {
+        return { x: gdx, y: gdy } as PointVp;
+      }
+      return { x: f.globalX, y: f.globalY } as PointVp;
+    }
+    return { x: e.offsetX, y: e.offsetY } as PointVp;
+  }
+
+  private startStatusDrag(e: GestureEvent): void {
+    const p: PointVp = this.dragPointOf(e);
+    this.dragStartSx = p.x;
+    this.dragStartSy = p.y;
+    this.dragLastSx = p.x;
+    this.dragLastSy = p.y;
+    this.dragHasLast = false;
+    emitStatusDrag(0, 0, 'start');
+  }
+
+  private moveStatusDrag(e: GestureEvent): void {
+    const p: PointVp = this.dragPointOf(e);
+    this.dragLastSx = p.x;
+    this.dragLastSy = p.y;
+    this.dragHasLast = true;
+    emitStatusDrag(p.x - this.dragStartSx, p.y - this.dragStartSy, 'move');
+  }
+
+  /** 结束/取消：先补发最后一帧 move（保证落点准确），再发 end */
+  private finishStatusDrag(): void {
+    if (this.dragHasLast) {
+      emitStatusDrag(this.dragLastSx - this.dragStartSx, this.dragLastSy - this.dragStartSy, 'move');
+      this.dragHasLast = false;
+    }
+    emitStatusDrag(0, 0, 'end');
   }
 
   /**
@@ -614,17 +664,10 @@ struct StatusBarPanel {
     .gesture(
       GestureGroup(GestureMode.Parallel,
         PanGesture({ distance: 4 })
-          .onActionStart(() => {
-            emitStatusDrag(0, 0, 'start');
-          })
-          .onActionUpdate((e: GestureEvent) => {
-            // 上报相对起点的累计位移：让扩展用「起点 + 累计」算绝对位置，
-            // 避免增量累加在 moveTo 延迟下越拖越偏（不跟手的根因）
-            emitStatusDrag(e.offsetX, e.offsetY, 'move');
-          })
-          .onActionEnd(() => {
-            emitStatusDrag(0, 0, 'end');
-          }),
+          .onActionStart((e: GestureEvent) => this.startStatusDrag(e))
+          .onActionUpdate((e: GestureEvent) => this.moveStatusDrag(e))
+          .onActionEnd(() => this.finishStatusDrag())
+          .onActionCancel(() => this.finishStatusDrag()),
         TapGesture({ count: 2 })
           .onAction(() => {
             emitStatusDrag(0, 0, 'reset');
@@ -746,20 +789,10 @@ struct StatusBarPanel {
     .gesture(
       GestureGroup(GestureMode.Parallel,
         PanGesture({ distance: 4 })
-          .onActionStart(() => {
-            this.dragAccX = 0;
-            this.dragAccY = 0;
-          })
-          .onActionUpdate((e: GestureEvent) => {
-            const dx: number = e.offsetX - this.dragAccX;
-            const dy: number = e.offsetY - this.dragAccY;
-            this.dragAccX = e.offsetX;
-            this.dragAccY = e.offsetY;
-            emitStatusDrag(dx, dy, 'move');
-          })
-          .onActionEnd(() => {
-            emitStatusDrag(0, 0, 'end');
-          }),
+          .onActionStart((e: GestureEvent) => this.startStatusDrag(e))
+          .onActionUpdate((e: GestureEvent) => this.moveStatusDrag(e))
+          .onActionEnd(() => this.finishStatusDrag())
+          .onActionCancel(() => this.finishStatusDrag()),
         TapGesture({ count: 2 })
           .onAction(() => {
             emitStatusDrag(0, 0, 'reset');
