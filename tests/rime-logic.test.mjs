@@ -811,12 +811,13 @@ test('皮肤配色扩展：解析新键 + 8 位色保留 alpha + 回退链', () 
   assert.ok(skin.includes('Math.min(s.radius, 24)'), '候选窗圆角必须夹 24 上限');
 });
 
-test('面板渲染：chip/箭头/首选态/圆角/阴影都从皮肤取色', () => {
+test('面板渲染：箭头/首选态/圆角/内阴影仍从皮肤取色；chip 不再跟皮肤（只跟系统深浅）', () => {
   const panel = repoText('entry/src/main/ets/inputmethod/pages/Panel.ets');
-  for (const fn of ['chipBackColor()', 'prevPageColor()', 'nextPageColor()',
+  for (const fn of ['prevPageColor()', 'nextPageColor()',
     'hilitedLabelColor()', 'hilitedBorderColor()', 'candidateBackColor()', 'cornerRadiusVp(', 'innerShadowColor()']) {
     assert.ok(panel.includes(fn), `面板缺 ${fn}：该项仍会被硬编码`);
   }
+  assert.ok(!panel.includes('chipBackColor()'), 'chip 不能再从皮肤 divider 取色（2026-12-15 用户要求与皮肤解耦）');
   for (const hard of ["'#3C4043'", "'#F1F3F4'", "'#1A73E8'"]) {
     assert.ok(!panel.includes(hard), `面板仍有硬编码色 ${hard}`);
   }
@@ -850,15 +851,23 @@ test('同 id 但皮肤文件内容变了：按 mtime/size 重扫注册表（不�
     '面板必须定时检查皮肤文件变化，否则同 id 改内容永远不生效');
 });
 
-test('缺字段回退不等于硬编码常量：chip/描边/翻页都回退到本皮肤其它颜色', () => {
+test('缺字段回退不等于硬编码常量：描边/翻页/首选都回退到本皮肤其它颜色', () => {
   const panel = repoText('entry/src/main/ets/inputmethod/pages/Panel.ets');
   for (const line of ['return c.length > 0 ? c : this.hintColor();',
     'return c.length > 0 ? c : this.accentColor();',
     'return c.length > 0 ? c : this.highlightColor();']) {
     assert.ok(panel.includes(line), `回退链必须指向皮肤自身颜色：${line}`);
   }
-  assert.ok(!panel.includes("return '#F1F3F4'"), 'chip 底不能回退到硬编码常量');
-  assert.ok(!panel.includes("return '#3C4043'"), 'chip 底不能回退到硬编码常量');
+  // chip 是「只跟深浅」的固定两套，不能偷偷读皮肤色
+  const chipStart = panel.indexOf('private chipBack(');
+  const chipEnd = panel.indexOf('private logChipIfChanged(');
+  assert.ok(chipStart > 0 && chipEnd > chipStart, 'chip 取色函数段缺失');
+  const chipBlock = panel.slice(chipStart, chipEnd);
+  assert.ok(!chipBlock.includes('this.colors()'), 'chip 取名不能读皮肤（否则又和皮肤耦合）');
+  for (const c of ["'#FFFFFF'", "'#2E2E2E'", "'#007DFF'", "'#5EA0FF'", "'#1A000000'", "'#1AFFFFFF'",
+    "'#EBEBEB'", "'#2A2A2A'", "'#1F007DFF'", "'#1F5EA0FF'"]) {
+    assert.ok(chipBlock.includes(c), `chip 常量缺 ${c}（浅/深两套 + 按下 + 激活）`);
+  }
 });
 
 test('内置皮肤并入两组用户配色：id/名称/高亮值/顺序/配对都对', () => {
@@ -890,10 +899,55 @@ test('内置皮肤并入两组用户配色：id/名称/高亮值/顺序/配对�
     '缺 <base>_light → <base>_dark 命名配对：新皮肤深色模式不会跟随');
 });
 
+test('chip 只跟系统深浅：变时打 chip colors 日志（含 dark/back/glyph）', () => {
+  const panel = repoText('entry/src/main/ets/inputmethod/pages/Panel.ets');
+  assert.ok(panel.includes('chip colors dark=%{public}s back=%{public}s glyph=%{public}s'),
+    '缺 chip colors 取证行：无法确认 chip 跟的是系统深浅而不是皮肤');
+  assert.ok(panel.includes('this.logChipIfChanged();'), 'pull 里必须调用 chip 变化检查（只在变时打一行）');
+  const sig = panel.slice(panel.indexOf('private logChipIfChanged('), panel.indexOf('private logChipIfChanged(') + 500);
+  assert.ok(sig.includes('this.chipSig'), 'chip 日志必须去重（记忆上次指纹）');
+});
+
+test('候选窗外边框一律不画：根容器无 border，首选 1.5vp 描边保留（2026-12-15 用户要求）', () => {
+  const panel = repoText('entry/src/main/ets/inputmethod/pages/Panel.ets');
+  assert.ok(!panel.includes('.border({ width: this.isEmptyPanel()'),
+    '面板根容器不能再画外边框（所有皮肤都不显示候选窗外框）');
+  assert.ok(panel.includes('.shadow({'), '内阴影必须改用 shadow_color 柔光近似');
+  assert.ok(panel.includes('radius: this.isEmptyPanel() ? 0 : 6'), '内阴影半径缺失');
+  const hil = (panel.match(/width: idx === this\.highlighted \? 1\.5 : 0/g) || []).length;
+  assert.ok(hil >= 2, `首选候选 1.5vp 描边必须保留（属于高亮，不是外框），当前 ${hil} 处`);
+  // border_color 仍被解析但不再渲染成外框：Skin 侧键名保留
+  assert.ok(repoText('entry/src/main/ets/common/Skin.ets').includes('border_color'),
+    'border_color 必须继续被解析（自定义皮肤不因此失效），只是不画');
+});
+
+test('候选文字行盒固定 1.3em：lineHeight===height，上下留白对称（2026-12-15 真机反馈）', () => {
+  const panel = repoText('entry/src/main/ets/inputmethod/pages/Panel.ets');
+  assert.ok(panel.includes('const TEXT_BOX_RATIO = 1.3;'), '缺固定行盒比例');
+  const lh = (panel.match(/\.lineHeight\(this\.fontSize \* TEXT_BOX_RATIO\)/g) || []).length;
+  const hh = (panel.match(/\.height\(this\.fontSize \* TEXT_BOX_RATIO\)/g) || []).length;
+  assert.ok(lh >= 2 && hh >= 2, `横/竖两个排布都要固定行盒（lineHeight ${lh} 处 / height ${hh} 处）`);
+  assert.ok(panel.includes('.height(this.fontSize * TEXT_BOX_RATIO + 2)'), '竖排行高必须跟行盒同步（+上下各 1vp padding）');
+  assert.ok(panel.includes('Math.round(this.fontSize * TEXT_BOX_RATIO) + 2'),
+    '上报高度必须跟行盒同步，否则面板高度与实际不符');
+  // 探针：真机由 onAreaChange 打实测值，支撑「上面留白比下面多」的量化核查
+  assert.ok(panel.includes('cand item h=%{public}s'), '缺候选行实测高度探针');
+  assert.ok(panel.includes('cand text box=%{public}s'), '缺文字盒实测高度探针');
+});
+
+test('候选行高跟字号走：fontSize 20 时行高 31（文字盒 26 + item padding 2 + 底边 3），不再把首选块压扁', () => {
+  const panel = repoText('entry/src/main/ets/inputmethod/pages/Panel.ets');
+  assert.ok(panel.includes('const ROW2_MIN = 26;'), '缺行高下限');
+  assert.ok(panel.includes('private candidateRowH(): number'), '缺动态行高方法');
+  assert.ok(panel.includes('Math.max(ROW2_MIN, Math.ceil(this.fontSize * TEXT_BOX_RATIO) + 2 + 3)'),
+    '行高必须是 max(26, ceil(1.3*font)+5)：固定 26 在 fontSize 20 时首选块被压扁');
+  assert.ok(panel.includes('.height(this.candidateRowH())'), '横排候选行必须用它，否则实测 item 高度小于文字盒');
+});
+
 test('候选行底边空间 +3vp：两个排布都留出底边，上报高度同步 +3', () => {
   const panel = repoText('entry/src/main/ets/inputmethod/pages/Panel.ets');
   const pads = (panel.match(/\.padding\(\{ bottom: 3 \}\)/g) || []).length;
   assert.ok(pads >= 2, `候选行容器必须都补底边 3vp（当前 ${pads} 处）`);
-  assert.ok(panel.includes('ROW2_H + ROW1_H + 3 + 1 + 5 + 7'), '横排上报高度必须同步 +3');
+  assert.ok(panel.includes('this.candidateRowH() + ROW1_H + 3 + 1 + 5 + 7'), '横排上报高度必须走动态行高');
   assert.ok(panel.includes('n * itemH + 7'), '竖排上报高度必须同步 +3');
 });

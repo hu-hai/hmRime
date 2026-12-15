@@ -39,6 +39,11 @@ const ROW1_H = 22;
 const ROW2_H = 26;
 /** 竖排每一行候选的高度系数（字号 × 系数） */
 const ITEM_RATIO = 1.55;
+// 文字盒高：显式 lineHeight = height = 1.3em。默认行高由字体度量（ascent/descent）决定，
+// 汉字在行盒里会偏上（用户实测「首选块上部留白比下部多」）；固定行盒后上下行距各半。
+const TEXT_BOX_RATIO = 1.3;
+// 候选行高最小值：字号大时行高必须跟着长，否则首选块被压扁（真机「上部留白比下部多」的根因之一）
+const ROW2_MIN = 26;
 
 /**
  * 从 librime 的 context JSON 里取「本页可用的选择键」。
@@ -110,6 +115,11 @@ struct CandidatePanel {
   private colorsSig: string = '';
   private lastBack: string = '';
   @State colorsEpoch: number = 0;
+  /** chip 取色指纹：只跟系统深浅走，模式变了才打一行日志 */
+  private chipSig: string = '';
+  /** 候选行/文字盒实测高度（vp），用于核对上下留白是否对称，只在变时打 */
+  private itemHSig: string = '';
+  private textHSig: string = '';
 
   aboutToAppear(): void {
     try {
@@ -253,6 +263,7 @@ struct CandidatePanel {
       hilog.info(DOMAIN, TAG, 'panel mode=%{public}s dark=%{public}s skin=%{public}s',
         dark, String(this.dark), this.skinId);
     }
+    this.logChipIfChanged();
     this.preedit = p;
     this.candRaw = c;
     this.commentRaw = cmt;
@@ -531,10 +542,10 @@ struct CandidatePanel {
       return;
     }
     const n: number = Math.min(this.visibleCandidates().length, 9);
-    const itemH: number = Math.round(this.fontSize * ITEM_RATIO);
+    const itemH: number = Math.round(this.fontSize * TEXT_BOX_RATIO) + 2;
     const h: number = this.layout === 'vertical' && n > 0
       ? ROW1_H + 3 + 1 + 4 + n * itemH + 7
-      : ROW2_H + ROW1_H + 3 + 1 + 5 + 7;
+      : this.candidateRowH() + ROW1_H + 3 + 1 + 5 + 7;
     if (Math.abs(h - this.reportedHeight) < 4) {
       return;
     }
@@ -756,10 +767,44 @@ struct CandidatePanel {
     return c.length > 0 ? c : this.accentColor();
   }
 
-  /** chip 底：divider（weasel 的 border_color）比硬编码灰更贴皮肤 */
-  private chipBackColor(): string {
-    const c: string = this.colors().divider;
-    return c.length > 0 ? c : this.hintColor();
+  // ---- chip（设置面板里的小按钮）----
+  // 用户 2026-12-15 决定：chip 不再跟随皮肤，只做「系统深浅」两套；取值是鸿蒙 PC 控件基线。
+  private chipBack(): string {
+    return this.dark ? '#2E2E2E' : '#FFFFFF';
+  }
+
+  private chipGlyph(): string {
+    return this.dark ? '#5EA0FF' : '#007DFF';
+  }
+
+  private chipStroke(): string {
+    return this.dark ? '#1AFFFFFF' : '#1A000000';
+  }
+
+  /** 按下：底色再加深 8%（白 #FFFFFF→#EBEBEB，深 #2E2E2E→#2A2A2A） */
+  private chipBackPressed(): string {
+    return this.dark ? '#2A2A2A' : '#EBEBEB';
+  }
+
+  /** 激活：accent 12% 叠加在 chip 底色上（8 位 alpha：0x1F ≈ 12%） */
+  private chipActive(): string {
+    return this.dark ? '#1F5EA0FF' : '#1F007DFF';
+  }
+
+  /** chip 只跟随深浅：模式变了才打一行，用来确认跟的是系统模式而不是皮肤 */
+  private logChipIfChanged(): void {
+    const sig: string = `${this.dark}|${this.chipBack()}|${this.chipGlyph()}`;
+    if (sig === this.chipSig) {
+      return;
+    }
+    this.chipSig = sig;
+    hilog.info(DOMAIN, TAG, 'chip colors dark=%{public}s back=%{public}s glyph=%{public}s',
+      String(this.dark), this.chipBack(), this.chipGlyph());
+  }
+
+  /** 横排候选行高：条高 = 文字盒 + 上下 item padding 2 + 底边 3，且不小于 ROW2_MIN */
+  private candidateRowH(): number {
+    return Math.max(ROW2_MIN, Math.ceil(this.fontSize * TEXT_BOX_RATIO) + 2 + 3);
   }
 
   /** 圆角：皮肤 corner_radius 夹 0~24；皮肤没配时用小圆角 */
@@ -804,8 +849,14 @@ struct CandidatePanel {
     .height('100%')
     .backgroundColor(this.isEmptyPanel() ? Color.Transparent : this.bgColor())
     .borderRadius(this.isEmptyPanel() ? 0 : this.cornerRadiusVp(8))
-    // IME Kit 面板窗口会裁掉外阴影：用内缘 1.5vp 描边近似阴影（shadow_color 有值就用它）
-    .border({ width: this.isEmptyPanel() ? 0 : 1.5, color: this.innerShadowColor() })
+    // 外边框一律不画（2026-12-15 用户要求：所有皮肤都不显示候选窗外框）：
+    // 只保留背景、圆角与内阴影；首选候选的 1.5vp 描边属于「高亮」，仍画在候选块上。
+    .shadow({
+      radius: this.isEmptyPanel() ? 0 : 6,
+      color: this.isEmptyPanel() ? Color.Transparent : this.innerShadowColor(),
+      offsetX: 0,
+      offsetY: 0
+    })
   }
 
   @Builder
@@ -827,12 +878,18 @@ struct CandidatePanel {
         Text('候选数').fontSize(12).fontColor(this.hintColor()).width(64)
         Text('−')
           .fontSize(15)
-          .fontColor(this.mainColor())
+          .fontColor(this.chipGlyph())
           .width(24)
           .height(CHIP_H)
           .textAlign(TextAlign.Center)
-          .backgroundColor(this.chipBackColor())
+          .backgroundColor(this.chipBack())
           .borderRadius(4)
+          .border({ width: 0.5, color: this.chipStroke() })
+          .stateStyles({
+            pressed: {
+              .backgroundColor(this.chipBackPressed())
+            }
+          })
           .onClick(() => this.stepLimit(-2))
         Text(`${this.candLimit}`)
           .fontSize(13)
@@ -841,12 +898,18 @@ struct CandidatePanel {
           .textAlign(TextAlign.Center)
         Text('＋')
           .fontSize(15)
-          .fontColor(this.mainColor())
+          .fontColor(this.chipGlyph())
           .width(24)
           .height(CHIP_H)
           .textAlign(TextAlign.Center)
-          .backgroundColor(this.chipBackColor())
+          .backgroundColor(this.chipBack())
           .borderRadius(4)
+          .border({ width: 0.5, color: this.chipStroke() })
+          .stateStyles({
+            pressed: {
+              .backgroundColor(this.chipBackPressed())
+            }
+          })
           .onClick(() => this.stepLimit(2))
       }
       .width('100%')
@@ -860,12 +923,18 @@ struct CandidatePanel {
       Text('字号').fontSize(12).fontColor(this.hintColor()).width(64)
         Text('−')
           .fontSize(15)
-          .fontColor(this.mainColor())
+          .fontColor(this.chipGlyph())
           .width(24)
           .height(CHIP_H)
           .textAlign(TextAlign.Center)
-          .backgroundColor(this.chipBackColor())
+          .backgroundColor(this.chipBack())
           .borderRadius(4)
+          .border({ width: 0.5, color: this.chipStroke() })
+          .stateStyles({
+            pressed: {
+              .backgroundColor(this.chipBackPressed())
+            }
+          })
           .onClick(() => this.stepFont(-1))
         Text(`${this.fontSize}`)
           .fontSize(13)
@@ -874,12 +943,18 @@ struct CandidatePanel {
           .textAlign(TextAlign.Center)
         Text('＋')
           .fontSize(15)
-          .fontColor(this.mainColor())
+          .fontColor(this.chipGlyph())
           .width(24)
           .height(CHIP_H)
           .textAlign(TextAlign.Center)
-          .backgroundColor(this.chipBackColor())
+          .backgroundColor(this.chipBack())
           .borderRadius(4)
+          .border({ width: 0.5, color: this.chipStroke() })
+          .stateStyles({
+            pressed: {
+              .backgroundColor(this.chipBackPressed())
+            }
+          })
           .onClick(() => this.stepFont(1))
       }
       .width('100%')
@@ -953,8 +1028,14 @@ struct CandidatePanel {
   optChip(label: string, active: boolean, act: () => void) {
     Text(label)
       .fontSize(11)
-      .fontColor(active ? Color.White : this.mainColor())
-      .backgroundColor(active ? this.accentColor() : this.chipBackColor())
+      .fontColor(this.chipGlyph())
+      .backgroundColor(active ? this.chipActive() : this.chipBack())
+      .border({ width: 0.5, color: this.chipStroke() })
+      .stateStyles({
+        pressed: {
+          .backgroundColor(active ? this.chipActive() : this.chipBackPressed())
+        }
+      })
       .borderRadius(4)
       .height(CHIP_H)
       .padding({ left: 8, right: 8 })
@@ -969,8 +1050,14 @@ struct CandidatePanel {
   modeChip(label: string, mode: string) {
     Text(label)
       .fontSize(11)
-      .fontColor(this.darkMode === mode ? Color.White : this.mainColor())
-      .backgroundColor(this.darkMode === mode ? this.accentColor() : this.chipBackColor())
+      .fontColor(this.chipGlyph())
+      .backgroundColor(this.darkMode === mode ? this.chipActive() : this.chipBack())
+      .border({ width: 0.5, color: this.chipStroke() })
+      .stateStyles({
+        pressed: {
+          .backgroundColor(this.darkMode === mode ? this.chipActive() : this.chipBackPressed())
+        }
+      })
       .borderRadius(4)
       .height(CHIP_H)
       .padding({ left: 8, right: 8 })
@@ -1089,6 +1176,17 @@ struct CandidatePanel {
               .fontColor(this.mainColor())
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
+              // 固定行盒：lineHeight == height == 1.3em，上下行距各半（不再由字体度量决定）
+              .lineHeight(this.fontSize * TEXT_BOX_RATIO)
+              .height(this.fontSize * TEXT_BOX_RATIO)
+              .onAreaChange((oldA: Area, newA: Area) => {
+                const sig: string = `${newA.height}`;
+                if (sig !== this.textHSig) {
+                  this.textHSig = sig;
+                  hilog.info(DOMAIN, TAG, 'cand text box=%{public}s font=%{public}s ratio=%{public}s',
+                    sig, String(this.fontSize), String(TEXT_BOX_RATIO));
+                }
+              })
             if (this.showComment && this.commentAt(idx).length > 0) {
               Text(this.commentAt(idx))
                 .fontSize(Math.max(9, this.fontSize - 6))
@@ -1098,11 +1196,18 @@ struct CandidatePanel {
             Blank()
           }
           .width('100%')
-          .height(this.fontSize * ITEM_RATIO)
+          .height(this.fontSize * TEXT_BOX_RATIO + 2)
           .padding({ left: 6, right: 6 })
           .borderRadius(this.cornerRadiusVp(4))
           .backgroundColor(idx === this.highlighted ? this.highlightColor() : this.candidateBackColor())
           .border({ width: idx === this.highlighted ? 1.5 : 0, color: this.hilitedBorderColor() })
+          .onAreaChange((oldA: Area, newA: Area) => {
+            const sig: string = `${newA.height}`;
+            if (sig !== this.itemHSig) {
+              this.itemHSig = sig;
+              hilog.info(DOMAIN, TAG, 'cand item h=%{public}s idx=%{public}d hi=%{public}s', sig, idx, String(idx === this.highlighted));
+            }
+          })
           .onClick(() => this.pick(idx))
         }, (text: string, idx: number) => `v-${idx}-${text}-${this.commentAt(idx)}`)
       }
@@ -1125,7 +1230,20 @@ struct CandidatePanel {
         ForEach(this.visibleCandidates(), (text: string, idx: number) => {
           Row({ space: 3 }) {
             Text(this.selectKeyLabel(idx)).fontSize(9).fontColor(idx === this.highlighted ? this.hilitedLabelColor() : this.labelColor())
-            Text(text).fontSize(this.fontSize).fontColor(this.mainColor())
+            Text(text)
+              .fontSize(this.fontSize)
+              .fontColor(this.mainColor())
+              // 固定行盒：与竖排一致（lineHeight == height == 1.3em），上下留白对称
+              .lineHeight(this.fontSize * TEXT_BOX_RATIO)
+              .height(this.fontSize * TEXT_BOX_RATIO)
+              .onAreaChange((oldA: Area, newA: Area) => {
+                const sig: string = `${newA.height}`;
+                if (sig !== this.textHSig) {
+                  this.textHSig = sig;
+                  hilog.info(DOMAIN, TAG, 'cand text box=%{public}s font=%{public}s ratio=%{public}s',
+                    sig, String(this.fontSize), String(TEXT_BOX_RATIO));
+                }
+              })
             if (this.showComment && this.commentAt(idx).length > 0) {
               Text(this.commentAt(idx))
                 .fontSize(Math.max(9, this.fontSize - 6))
@@ -1137,13 +1255,20 @@ struct CandidatePanel {
           .borderRadius(this.cornerRadiusVp(4))
           .backgroundColor(idx === this.highlighted ? this.highlightColor() : this.candidateBackColor())
           .border({ width: idx === this.highlighted ? 1.5 : 0, color: this.hilitedBorderColor() })
+          .onAreaChange((oldA: Area, newA: Area) => {
+            const sig: string = `${newA.height}`;
+            if (sig !== this.itemHSig) {
+              this.itemHSig = sig;
+              hilog.info(DOMAIN, TAG, 'cand item h=%{public}s idx=%{public}d hi=%{public}s', sig, idx, String(idx === this.highlighted));
+            }
+          })
           .onClick(() => this.pick(idx))
         }, (text: string, idx: number) => `${idx}-${text}-${this.commentAt(idx)}`)
       }
       Blank()
     }
     .width('100%')
-    .height(ROW2_H)
+    .height(this.candidateRowH())
     .margin({ top: 5 })
     // 底边空间 +3vp（与竖排一致；reportHeight 已同步 +3）
     .padding({ bottom: 3 })
