@@ -431,3 +431,42 @@ if ($engSrc.IndexOf('方案「') -lt 0) { throw 'RimeEngine: failure message mus
 if ($engSrc -match 'try \{\s*fs\.accessSync\(this\.sharedDir \+') { throw 'RimeEngine: accessSync return value must not be dropped' }
 if (([regex]::Matches($engSrc, '= fs\.accessSync\(')).Count -lt 2) { throw 'RimeEngine: accessSync result must be captured' }
 Write-Host 'ALL SCHEMA RESTORE TESTS PASSED'
+# ---------------------------------------------------------------------------
+# 28) 待懒编译方案的保留口径（2026-12-15 1ab985f：别再被自愈逻辑抹回默认方案）
+# 这几条等价于 git grep -c：符号被搬走、调用点被删、判据被改写法，都会在这里先炸，
+# 而不是等真机「选笔画 -> 重启 -> 回全拼」再来查。
+# ---------------------------------------------------------------------------
+$commonSettings = Get-Content -Raw -Encoding UTF8 'entry/src/main/ets/common/Settings.ets'
+$persistCount = ([regex]::Matches($engSrc, 'persistWantedSchema')).Count
+if ($persistCount -ne 3) {
+  throw "RimeEngine.ets: persistWantedSchema 应出现 3 次（import + 2 处调用），实际 $persistCount"
+}
+$pendingCount = ([regex]::Matches($commonSettings, 'pendingLazySchema')).Count
+if ($pendingCount -lt 2) {
+  throw "Settings.ets: pendingLazySchema 应至少 2 次（定义 + loadSettings 调用），实际 $pendingCount"
+}
+$seenCount = ([regex]::Matches($commonSettings, 'seenContainerKeys')).Count
+if ($seenCount -lt 4) {
+  throw "Settings.ets: seenContainerKeys 应至少 4 次（声明/重置/记录/判空），实际 $seenCount"
+}
+# 判据表达式必须还在：随包探测 + 「有没有 32B 以上产物」。任一被改写法，这里提醒同步镜像测试。
+foreach ($needle in @('getRawFileContentSync(`rime/${id}.schema.yaml`)', '/build/${id}.schema.yaml', '.size >= 32')) {
+  if ($commonSettings.IndexOf($needle) -lt 0) {
+    throw "Settings.ets: 待懒编译判据「$needle」被改或搬走"
+  }
+}
+# 命中 pending 时必须跳过自愈写盘，并留一条 info 日志；两者缺一，真机复现路径就回来了。
+if ($commonSettings.IndexOf('restore schema %{public}s pending lazy (rawfile has it, no build artifact), heal skipped') -lt 0) {
+  throw 'Settings.ets: pending 分支必须记录 heal skipped 日志并跳过 persistSettings'
+}
+# pending 分支与自愈分支的先后：跳过自愈（heal skipped）必须在 persistSettings 之前，
+# 两者之间还得是同一个 if/else（`} else {`）。写反或被合成一个分支，这里就 FAIL。
+$skipIdx = $commonSettings.IndexOf('heal skipped')
+$persistIdx = $commonSettings.IndexOf('persistSettings(context, cache);')
+if ($skipIdx -lt 0 -or $persistIdx -lt 0 -or $skipIdx -gt $persistIdx) {
+  throw "Settings.ets: heal skipped(位置 $skipIdx) 必须早于 persistSettings(位置 $persistIdx)，pending 分支应优先于自愈"
+}
+if ($commonSettings.Substring($skipIdx, $persistIdx - $skipIdx).IndexOf('} else {') -lt 0) {
+  throw 'Settings.ets: heal skipped 与 persistSettings 之间缺少 `} else {`（pending 与自愈可能被并进同一分支）'
+}
+Write-Host 'ALL PENDING LAZY SCHEMA TESTS PASSED'
