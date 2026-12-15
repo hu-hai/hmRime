@@ -1543,20 +1543,27 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   }
 
   private loadStatusPos(): void {
+    let raw: string = '';
     try {
-      const raw: string = fs.readTextSync(this.statusPosFile()).trim();
-      const parts: string[] = raw.split(' ');
-      if (parts.length < 2) {
-        return;
-      }
-      const x: number = Number(parts[0]);
-      const y: number = Number(parts[1]);
-      if (!Number.isNaN(x) && !Number.isNaN(y)) {
-        this.statusPosVp = { x: x, y: y };
-      }
+      raw = fs.readTextSync(this.statusPosFile()).trim();
     } catch (e) {
-      hilog.warn(DOMAIN, TAG, 'status pos load failed');
+      const err: BusinessError = e as BusinessError;
+      // 13900002 = ENOENT：全新安装第一次启动没有这个文件，是正常状态，不是故障
+      if (err.code === 13900002) {
+        hilog.debug(DOMAIN, TAG, 'status pos: no record yet (first run)');
+      } else {
+        hilog.warn(DOMAIN, TAG, 'status pos load failed code=%{public}d msg=%{public}s', err.code, err.message);
+      }
+      return;
     }
+    const parts: string[] = raw.split(' ');
+    const x: number = parts.length >= 2 ? Number(parts[0]) : Number.NaN;
+    const y: number = parts.length >= 2 ? Number(parts[1]) : Number.NaN;
+    if (Number.isNaN(x) || Number.isNaN(y)) {
+      hilog.warn(DOMAIN, TAG, 'status pos parse failed raw=%{public}s', raw);
+      return;
+    }
+    this.statusPosVp = { x: x, y: y };
   }
 
   /** 纯文本落盘（"x y"，单位 vp）：避免 JSON 解析与多进程写 settings 的冲突 */
