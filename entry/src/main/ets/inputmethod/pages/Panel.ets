@@ -1157,11 +1157,11 @@ struct CandidatePanel {
         if (this.page > 0 || !this.lastPage) {
           Row({ space: 2 }) {
             Row() {
+              // 只给 fontSize，不给 width/height：SymbolGlyph 的墨迹在自己 16vp 盒里左偏约 4vp（真机实测），
+              // 由外层 Row(ARROW_W).justifyContent(Center) 居中，避免「数字偏右」
               SymbolGlyph($r('sys.symbol.chevron_left'))
                 .fontSize(16)
                 .fontColor([this.page > 0 ? this.prevPageColor() : this.dividerColor()])
-                .width(16)
-                .height(16)
             }
             .width(ARROW_W)
             .justifyContent(FlexAlign.Center)
@@ -1174,8 +1174,6 @@ struct CandidatePanel {
               SymbolGlyph($r('sys.symbol.chevron_right'))
                 .fontSize(16)
                 .fontColor([!this.lastPage ? this.nextPageColor() : this.dividerColor()])
-                .width(16)
-                .height(16)
             }
             .width(ARROW_W)
             .justifyContent(FlexAlign.Center)
