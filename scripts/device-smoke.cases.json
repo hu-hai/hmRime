@@ -152,5 +152,30 @@
       { "text": "随包方案" }
     ],
     "note": "纯文本驱动（无坐标）：点开「当前方案」的 Select 下拉后 dump，断言两个默认方案都出现在列表里；reject 断言随包辅码不在列表、且「随包方案」整块不存在（辅码改成单独导入包后，随包区应为空）。设备若导入过辅码包，下拉里会出现该方案——那不是随包，先在设置页「删除导入方案」再跑，否则漏判。若 dumpLayout 抓不到 Select 的下拉浮层（ArkUI 浮层可能在独立窗口），会报 missing: 明月拼音，此时要换断言手法而不是改产品。"
+  },
+  {
+    "name": "sandbox-root-private",
+    "desc": "共享沙箱 Phase 1 基线：没有 data-group-id 时 rime 根仍回退各进程私有根（source=private），App 进程皮肤目录 names=3",
+    "bundle": "org.hmrime.ime",
+    "ability": "EntryAbility",
+    "steps": [
+      "wait:1200",
+      "shell:aa force-stop com.huawei.hmos.hinotepad", "wait:800",
+      "shell:aa start -b com.huawei.hmos.hinotepad -a EntryAbility", "wait:2500",
+      "tapNodeOwn:Web=", "wait:1200",
+      "key:2017", "wait:400", "key:2018", "wait:400", "key:2019", "wait:1500"
+    ],
+    "expect": [
+      "rime root=",
+      "source=private",
+      "rime-user source=private",
+      "names=3"
+    ],
+    "reject": [
+      "group dir=",
+      "migrate private->group"
+    ],
+    "note": "Phase 2 落地前的守护用例（断言「还没切」）。为什么成立：DATA_GROUP_ID=''（SharedDir.ets:53）时 resolveSharedDir 在 SharedDir.ets:99 直接 return null，一次 getGroupDir 都不调，rimeRootDir 回退私有根 → RimeEngine.ets:869 打 rime root=<filesDir>/rime-user source=private。断言取舍：①rime root= 与 source=private 分开写只是「出现过」的宽松断言（两串可能落在不同行，假 PASS），所以额外加 rime-user source=private 把「私有根 + private」钉在同一行——私有根恒为 <rimeFilesRoot>/rime-user（RimeEngine.rimeUserDir）；已知 applyLiveSettings 也打 source=...（RimeEngine.ets:2708），但其取值只有 shared/user/artifact/none，不会污染 source=private；②names=3 只由 App 主进程输出（EntryAbility→设置页 reload→Skin.loadCustomSkinDir 的 Skin.ets:1993），扩展进程 names=0 是 2026-12-16 既有已知问题（同一虚拟路径两份物理沙箱），本用例不断言也不 reject 它，避免把既有问题当回归；③reject 的 group dir=（SharedDir.ets:111）与 migrate private->group（SharedDir.ets:195）是 Phase 2 真拿到 data-group-id 后才会出现的行——届时本用例必须 FAIL，这就是它的反向判据；Phase 2 上线时把本用例改成正向断言（source=group）另存一条，不要改这条的语义；④设备上 skin 目录实际有 3 个 yaml 是前置状态，增删自定义皮肤会让 names=3 失效，需同步改期望值；⑤载体流程与 schema-recover-boot 同源：脚本自身 hilog -r + force-stop org.hmrime.ime + 启 EntryAbility（拿 App 进程 skin 日志），再起记事本、点 Web 正文、打 abc（字母键 MMI 2017=a 起算）触发扩展进程 engine 日志；全程不走 bm uninstall。",
+    "status": "calibrated"
   }
 ]
