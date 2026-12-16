@@ -2578,10 +2578,11 @@ build() {
     Column() {
       Row({ space: $r('sys.float.padding_level2') }) {
         Row() {
-          // SDK 里没有可用的 BackButton 组件，用 SymbolGlyph 画返回箭头（与输入法面板一致）
+          // SDK 里没有可用的 BackButton 组件，用 SymbolGlyph 画返回箭头（与输入法面板一致）；实测 SymbolGlyph 的测量宽度只有 fontSize 的一半左右（px），所以必须显式给 .width()/.height()，否则上架检查判图标 <12vp
           SymbolGlyph($r('sys.symbol.chevron_left'))
             .fontSize(20)
             .fontColor([$r('sys.color.font_primary')])
+            .width(20).height(20)
         }
         .width(40)
         .height(36)
