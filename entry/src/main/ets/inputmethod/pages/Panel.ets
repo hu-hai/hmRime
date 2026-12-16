@@ -168,8 +168,8 @@ struct CandidatePanel {
       hilog.info(DOMAIN, TAG, 'panel skin id=%{public}s back=%{public}s', this.skinId, this.colors().back);
       // 编码区/首选注释/面板外框四处取色的最终落点（每次建面板一行，真机判定用）
       // codeBack（hilited_back_color）字段仍解析保留，但编码区一律不画底色（2026-12-16 用户要求），日志不再打它
-      hilog.info(DOMAIN, TAG, 'skin colors code=%{public}s comment=%{public}s border=%{public}s',
-        this.codeTextColor(), this.hilitedCommentColor(), this.panelBorderColor());
+      hilog.info(DOMAIN, TAG, 'skin colors code=%{public}s accent=%{public}s comment=%{public}s border=%{public}s',
+        this.codeTextColor(), this.accentColor(), this.hilitedCommentColor(), this.panelBorderColor());
       // 冷启动就把指纹种上：首帧颜色不算「变化」，避免每次出现面板都打一行
       this.colorsSig = colorsSignature(this.colors());
       this.lastBack = this.colors().back;
@@ -253,8 +253,8 @@ struct CandidatePanel {
       hilog.info(DOMAIN, TAG, 'panel skin id=%{public}s back=%{public}s', this.skinId, this.colors().back);
       // 编码区/首选注释/面板外框四处取色的最终落点（每次建面板一行，真机判定用）
       // codeBack（hilited_back_color）字段仍解析保留，但编码区一律不画底色（2026-12-16 用户要求），日志不再打它
-      hilog.info(DOMAIN, TAG, 'skin colors code=%{public}s comment=%{public}s border=%{public}s',
-        this.codeTextColor(), this.hilitedCommentColor(), this.panelBorderColor());
+      hilog.info(DOMAIN, TAG, 'skin colors code=%{public}s accent=%{public}s comment=%{public}s border=%{public}s',
+        this.codeTextColor(), this.accentColor(), this.hilitedCommentColor(), this.panelBorderColor());
     }
     const err: string = panelStorage.get<string>(KEY_ERROR) ?? '';
     // 皮肤文件内容变了（导入新版本、编辑后重导入）而 id 没变：定时按 mtime/size 重扫一次注册表。
@@ -1256,7 +1256,8 @@ struct CandidatePanel {
               .textAlign(TextAlign.End)
             Text(text)
               .fontSize(this.fontSize)
-              .fontColor(this.mainColor())
+              // 首选候选字色（hilited_candidate_text_color）：与预览 SkinPreview 一致，未选中仍用正文色
+              .fontColor(idx === this.highlighted ? this.accentColor() : this.mainColor())
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               // 固定行盒：lineHeight == height == 1.3em，上下行距各半（不再由字体度量决定）
@@ -1320,7 +1321,8 @@ struct CandidatePanel {
             Text(this.selectKeyLabel(idx)).fontSize(9).fontColor(idx === this.highlighted ? this.hilitedLabelColor() : this.labelColor())
             Text(text)
               .fontSize(this.fontSize)
-              .fontColor(this.mainColor())
+              // 首选候选字色（hilited_candidate_text_color）：与预览 SkinPreview 一致，未选中仍用正文色
+              .fontColor(idx === this.highlighted ? this.accentColor() : this.mainColor())
               // 固定行盒：与竖排一致（lineHeight == height == 1.3em），上下留白对称
               .lineHeight(this.fontSize * TEXT_BOX_RATIO)
               .height(this.fontSize * TEXT_BOX_RATIO)

@@ -1253,8 +1253,11 @@ test('四个新键的绘制落点与回退链：Panel 用 codeText/codeBack/hili
   assert.ok(panel.includes('idx === this.highlighted ? this.hilitedCommentColor() : this.hintColor()'),
     '首选候选的注释必须用 hilitedComment，其它候选仍用 comment');
   assert.ok(panel.includes('color: this.panelBorderColor()'), '面板外框描边必须用 panelBorder');
-  assert.ok(panel.includes('skin colors code=%{public}s comment=%{public}s border=%{public}s'),
-    '缺真机判定用的 skin colors 一行日志');
+  // 首选候选字色跟高亮走（hilited_candidate_text_color），横排/竖排各一处
+  const accentCand = panel.split('idx === this.highlighted ? this.accentColor() : this.mainColor()').length - 1;
+  assert.strictEqual(accentCand, 2, '横排/竖排候选字色必须都是 highlighted ? accentColor : mainColor');
+  assert.ok(panel.includes('skin colors code=%{public}s accent=%{public}s comment=%{public}s border=%{public}s'),
+    '缺真机判定用的 skin colors 一行日志（需带 accent，首选候选字色核对用）');
   assert.ok(!panel.includes('%{public}s codeBack=%{public}s'),
     'skin colors 日志不得再打 codeBack（编码区已不画底色，会误导判定）');
 });
