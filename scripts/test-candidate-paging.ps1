@@ -401,8 +401,19 @@ foreach ($needle in @('export function deleteCustomSkin(', 'export function rena
 if ($skinSrc.IndexOf('delete skin %{public}s: no own file') -lt 0) { throw 'Skin.ets: delete must refuse non-custom skins' }
 if ($skinSrc.IndexOf('next.label = name') -lt 0) { throw 'Skin.ets: rename must only change label' }
 if ($skinSrc.IndexOf('normalizeColor(c.back)') -lt 0) { throw 'Skin.ets: form save must validate colors' }
-foreach ($needle in @('this.saveSkinForm()', 'this.removeSkin()', 'this.finishRename()', 'this.fillForm(', 'this.formBack')) {
+foreach ($needle in @('this.removeSkin()', 'this.finishRename()')) {
   if ($settingsSrc.IndexOf($needle) -lt 0) { throw "Settings.ets: missing $needle" }
+}
+# 逐项表单已整段删除（ui 2026-12-16，-256 行）：右栏只剩预览 / 浅深 / 四按钮同行 / 重命名 / YAML / 保存并应用。
+foreach ($needle in @('Button(''保存并应用'')', 'private saveSkinYaml(', 'private removeSkinById(')) {
+  if ($settingsSrc.IndexOf($needle) -lt 0) { throw "Settings.ets: missing $needle" }
+}
+if (-not ($settingsSrc -match '(?s)private saveSkinYaml\(.*?this\.curSkin\(result\.id\)')) {
+  throw 'Settings.ets: saveSkinYaml must switch to the saved skin via this.curSkin(result.id)'
+}
+# 反向断言：旧表单残留任何一处都说明删除没做干净
+foreach ($gone in @('Text(''套用：'')', '保存表单', 'this.saveSkinForm()', 'this.fillForm(')) {
+  if ($settingsSrc.IndexOf($gone) -ge 0) { throw "Settings.ets: legacy skin form still referenced: $gone" }
 }
 # 表单保存后必须是「刷新列表 + 应用 + 回填表单」，否则界面会停在旧值
 if ($settingsSrc.IndexOf('this.apply(this.curSkin(id)') -lt 0) {

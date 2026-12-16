@@ -17,8 +17,7 @@ import {
 import { RimeEngine, SCHEMAS, ENABLED_SCHEMAS, SchemaInfo } from '../common/RimeEngine';
 import { allSkins, Skin, loadSkinId, saveSkinId, loadCustomSkins, skinById, colorsOf,
   parseSkinText, missingSkinFields, saveCustomSkin, copyAsCustom, skinText, saveSkinText,
-  SkinTextResult, rememberSkinColors, deleteCustomSkin, renameCustomSkin, saveSkinForm,
-  SkinColors } from '../common/Skin';
+  SkinTextResult, rememberSkinColors, deleteCustomSkin, renameCustomSkin } from '../common/Skin';
 import { loadPhrases, savePhrases, countPhrases } from '../common/Phrases';
 import { exportUserDict } from '../common/Backup';
 import { UserDictRequest, UserDictResult, writeRequest, readResult, saveImportText } from '../common/UserDict';
@@ -87,17 +86,6 @@ struct Settings {
   @State yamlError: string = '';
   /** 预览用深色还是浅色配色 */
   @State previewDark: boolean = false;
-  /** 表单：7 个颜色（底/文字/强调/分隔/选中/标签/注释）+ 圆角 + 字号 + 横排 */
-  @State formBack: string = '';
-  @State formText: string = '';
-  @State formAccent: string = '';
-  @State formDivider: string = '';
-  @State formHilite: string = '';
-  @State formLabel: string = '';
-  @State formComment: string = '';
-  @State formRadius: number = 6;
-  @State formFont: number = 0;
-  @State formHorizontal: boolean = true;
   /** 重命名：展开输入框的标记与草稿 */
   @State renameOpen: boolean = false;
   @State renameDraft: string = '';
@@ -605,57 +593,8 @@ struct Settings {
     }
     this.skinYaml = skinText(this.ctx, this.skinId);
     this.yamlError = '';
-    const s: Skin = skinById(this.skinId);
-    this.formBack = s.back;
-    this.formText = s.text;
-    this.formAccent = s.accent;
-    this.formDivider = s.divider;
-    this.formHilite = s.hilite;
-    this.formLabel = s.labelColor;
-    this.formComment = s.commentColor;
-    this.formRadius = s.radius;
-    this.formFont = s.fontPoint;
-    this.formHorizontal = s.horizontal;
     this.renameOpen = false;
     this.renameDraft = '';
-  }
-
-  /** 表单保存：7 色 + 圆角 + 字号 + 横排写回自定义皮肤并立即应用 */
-  private saveSkinForm(): void {
-    if (!this.isCustomSkin()) {
-      this.skinHint = '内置皮肤只读，先「复制为自定义」';
-      return;
-    }
-    const colors: SkinColors = {
-      back: this.formBack, text: this.formText, accent: this.formAccent,
-      divider: this.formDivider, hilite: this.formHilite, label: this.formLabel,
-      comment: this.formComment, radius: this.formRadius, fontPoint: this.formFont,
-      horizontal: this.formHorizontal
-    };
-    const id: string = saveSkinForm(this.ctx, this.skinId, colors);
-    if (id.length === 0) {
-      this.skinHint = '保存失败：颜色格式不对（用 0xBBGGRR 或 #RRGGBB）';
-      return;
-    }
-    this.reloadSkins();
-    this.apply(this.curSkin(id), '皮肤 ' + skinById(id).label);
-    this.refreshSkinText();
-    this.skinHint = `已保存样式：${skinById(id).label}`;
-  }
-
-  /** 一键套用内置配色到表单（不落盘，需再点保存） */
-  private fillForm(fromId: string): void {
-    const s: Skin = skinById(fromId);
-    this.formBack = s.back;
-    this.formText = s.text;
-    this.formAccent = s.accent;
-    this.formDivider = s.divider;
-    this.formHilite = s.hilite;
-    this.formLabel = s.labelColor;
-    this.formComment = s.commentColor;
-    this.formRadius = s.radius;
-    this.formFont = s.fontPoint;
-    this.formHorizontal = s.horizontal;
   }
 
   /**
@@ -1244,11 +1183,9 @@ struct Settings {
     return 0;
   }
 
-
   private currentSkinLabel(): string {
     return skinById(this.skinId).label;
   }
-
 
   private toggleSkins(): void {
     this.showSkins = !this.showSkins;
@@ -2231,198 +2168,6 @@ build() {
         }
         .width('100%')
       }
-      if (this.isCustomSkin()) {
-        Row({ space: 6 }) {
-          Text('套用：')
-            .fontSize($r('sys.float.ohos_id_text_size_caption'))
-            .fontColor($r('sys.color.font_secondary'))
-          ForEach(['light', 'dark', 'ink', 'sepia'], (sid: string) => {
-            Button(skinById(sid).label)
-              .fontSize($r('sys.float.ohos_id_text_size_caption'))
-              .height(28)
-              .backgroundColor(colorsOf(sid, false).back)
-              .fontColor(colorsOf(sid, false).text)
-              .onClick(() => { this.fillForm(sid); })
-          }, (sid: string) => sid)
-        }
-        .width('100%')
-
-        Row({ space: 8 }) {
-          Text('底色')
-            .fontSize($r('sys.float.ohos_id_text_size_caption'))
-            .fontColor($r('sys.color.font_secondary'))
-            .width(64)
-          TextInput({ text: this.formBack, placeholder: '0xBBGGRR' })
-            .layoutWeight(1)
-            .height(30)
-            .fontSize($r('sys.float.ohos_id_text_size_caption'))
-            .onChange((v: string) => { this.formBack = v; })
-          Column()
-            .width(20)
-            .height(20)
-            .borderRadius(4)
-            .border({ width: 1, color: $r('sys.color.comp_divider') })
-            .backgroundColor(this.formBack.length > 0 ? this.formBack : Color.Transparent)
-        }
-        .width('100%')
-
-        Row({ space: 8 }) {
-          Text('文字')
-            .fontSize($r('sys.float.ohos_id_text_size_caption'))
-            .fontColor($r('sys.color.font_secondary'))
-            .width(64)
-          TextInput({ text: this.formText, placeholder: '0xBBGGRR' })
-            .layoutWeight(1)
-            .height(30)
-            .fontSize($r('sys.float.ohos_id_text_size_caption'))
-            .onChange((v: string) => { this.formText = v; })
-          Column()
-            .width(20)
-            .height(20)
-            .borderRadius(4)
-            .border({ width: 1, color: $r('sys.color.comp_divider') })
-            .backgroundColor(this.formText.length > 0 ? this.formText : Color.Transparent)
-        }
-        .width('100%')
-
-        Row({ space: 8 }) {
-          Text('强调')
-            .fontSize($r('sys.float.ohos_id_text_size_caption'))
-            .fontColor($r('sys.color.font_secondary'))
-            .width(64)
-          TextInput({ text: this.formAccent, placeholder: '0xBBGGRR' })
-            .layoutWeight(1)
-            .height(30)
-            .fontSize($r('sys.float.ohos_id_text_size_caption'))
-            .onChange((v: string) => { this.formAccent = v; })
-          Column()
-            .width(20)
-            .height(20)
-            .borderRadius(4)
-            .border({ width: 1, color: $r('sys.color.comp_divider') })
-            .backgroundColor(this.formAccent.length > 0 ? this.formAccent : Color.Transparent)
-        }
-        .width('100%')
-
-        Row({ space: 8 }) {
-          Text('分隔线')
-            .fontSize($r('sys.float.ohos_id_text_size_caption'))
-            .fontColor($r('sys.color.font_secondary'))
-            .width(64)
-          TextInput({ text: this.formDivider, placeholder: '0xBBGGRR' })
-            .layoutWeight(1)
-            .height(30)
-            .fontSize($r('sys.float.ohos_id_text_size_caption'))
-            .onChange((v: string) => { this.formDivider = v; })
-          Column()
-            .width(20)
-            .height(20)
-            .borderRadius(4)
-            .border({ width: 1, color: $r('sys.color.comp_divider') })
-            .backgroundColor(this.formDivider.length > 0 ? this.formDivider : Color.Transparent)
-        }
-        .width('100%')
-
-        Row({ space: 8 }) {
-          Text('选中背景')
-            .fontSize($r('sys.float.ohos_id_text_size_caption'))
-            .fontColor($r('sys.color.font_secondary'))
-            .width(64)
-          TextInput({ text: this.formHilite, placeholder: '0xBBGGRR' })
-            .layoutWeight(1)
-            .height(30)
-            .fontSize($r('sys.float.ohos_id_text_size_caption'))
-            .onChange((v: string) => { this.formHilite = v; })
-          Column()
-            .width(20)
-            .height(20)
-            .borderRadius(4)
-            .border({ width: 1, color: $r('sys.color.comp_divider') })
-            .backgroundColor(this.formHilite.length > 0 ? this.formHilite : Color.Transparent)
-        }
-        .width('100%')
-
-        Row({ space: 8 }) {
-          Text('标签')
-            .fontSize($r('sys.float.ohos_id_text_size_caption'))
-            .fontColor($r('sys.color.font_secondary'))
-            .width(64)
-          TextInput({ text: this.formLabel, placeholder: '0xBBGGRR' })
-            .layoutWeight(1)
-            .height(30)
-            .fontSize($r('sys.float.ohos_id_text_size_caption'))
-            .onChange((v: string) => { this.formLabel = v; })
-          Column()
-            .width(20)
-            .height(20)
-            .borderRadius(4)
-            .border({ width: 1, color: $r('sys.color.comp_divider') })
-            .backgroundColor(this.formLabel.length > 0 ? this.formLabel : Color.Transparent)
-        }
-        .width('100%')
-
-        Row({ space: 8 }) {
-          Text('注释')
-            .fontSize($r('sys.float.ohos_id_text_size_caption'))
-            .fontColor($r('sys.color.font_secondary'))
-            .width(64)
-          TextInput({ text: this.formComment, placeholder: '0xBBGGRR' })
-            .layoutWeight(1)
-            .height(30)
-            .fontSize($r('sys.float.ohos_id_text_size_caption'))
-            .onChange((v: string) => { this.formComment = v; })
-          Column()
-            .width(20)
-            .height(20)
-            .borderRadius(4)
-            .border({ width: 1, color: $r('sys.color.comp_divider') })
-            .backgroundColor(this.formComment.length > 0 ? this.formComment : Color.Transparent)
-        }
-        .width('100%')
-
-        Row({ space: 8 }) {
-          Text('圆角')
-            .fontSize($r('sys.float.ohos_id_text_size_caption'))
-            .fontColor($r('sys.color.font_secondary'))
-            .width(64)
-          Slider({ value: this.formRadius, min: 0, max: 24, step: 1 })
-            .layoutWeight(1)
-            .onChange((v: number) => { this.formRadius = v; })
-          Text(`${this.formRadius}`)
-            .fontSize($r('sys.float.ohos_id_text_size_caption'))
-            .width(24)
-        }
-        .width('100%')
-
-        Row({ space: 8 }) {
-          Text('字号')
-            .fontSize($r('sys.float.ohos_id_text_size_caption'))
-            .fontColor($r('sys.color.font_secondary'))
-            .width(64)
-          Slider({ value: this.formFont, min: 0, max: 26, step: 1 })
-            .layoutWeight(1)
-            .onChange((v: number) => { this.formFont = v; })
-          Text(this.formFont > 0 ? `${this.formFont}` : '默认')
-            .fontSize($r('sys.float.ohos_id_text_size_caption'))
-            .width(32)
-        }
-        .width('100%')
-
-        Row({ space: 8 }) {
-          Text('横排候选')
-            .fontSize($r('sys.float.ohos_id_text_size_caption'))
-            .fontColor($r('sys.color.font_secondary'))
-          Toggle({ type: ToggleType.Switch, isOn: this.formHorizontal })
-            .onChange((on: boolean) => { this.formHorizontal = on; })
-          Blank()
-          Button('保存表单')
-            .fontSize($r('sys.float.ohos_id_text_size_body2'))
-            .height(32)
-            .onClick(() => { this.saveSkinForm(); })
-        }
-        .width('100%')
-      }
-
       Text('皮肤配置（与 weasel.custom.yaml 同构，颜色 0xBBGGRR）：')
         .fontSize($r('sys.float.ohos_id_text_size_caption'))
         .fontColor($r('sys.color.font_secondary'))
