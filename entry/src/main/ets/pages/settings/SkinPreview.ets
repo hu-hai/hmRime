@@ -24,7 +24,9 @@ export struct SkinPreview {
 
   build() {
     Column({ space: 6 }) {
-      // 编码区：文字色 codeText（缺省回退 accent）；皮肤配了 codeBack 才画一层内缩圆角底
+      // 编码区：只渲染文字色 codeText（缺省回退 accent）。
+      // 底色的 hilited_back_color 不再画——用户拍板「拼音行不应该有背景颜色」，
+      // 与候选窗一致；皮肤里的 codeBack 字段保留解析但不参与渲染。
       Column() {
         Row({ space: 2 }) {
           Text(PREVIEW_PREEDIT)
@@ -37,10 +39,6 @@ export struct SkinPreview {
         .width('100%')
       }
       .width('100%')
-      // 内缩 4vp：与面板外框留出距离，避免底色和外框描边黏在一起
-      .padding(this.hasCodeBack() ? 4 : 0)
-      .backgroundColor(this.hasCodeBack() ? this.codeBackColor() : Color.Transparent)
-      .borderRadius(this.hasCodeBack() ? this.codeBackRadius() : 0)
 
       // 候选行：第一个是选中态（高亮底 + 高亮字 + 首选注释色），其余普通
       Scroll() {
@@ -123,22 +121,6 @@ export struct SkinPreview {
   private codeTextColor(): string {
     const c: string = this.colors.codeText ?? '';
     return c.length > 0 ? c : this.colors.accent;
-  }
-
-  /** 编码区底色：'' = 不画（默认，老皮肤外观不变） */
-  private codeBackColor(): string {
-    return this.colors.codeBack ?? '';
-  }
-
-  private hasCodeBack(): boolean {
-    return this.codeBackColor().length > 0;
-  }
-
-  /** 编码区底色圆角：取面板圆角的一半左右（最小 2vp）；皮肤没配圆角时给 4vp */
-  private codeBackRadius(): number {
-    const r: number = this.colors.radius;
-    const half: number = r > 0 ? Math.round(r / 2) : 4;
-    return half < 2 ? 2 : half;
   }
 
   /** 首选候选注释色：hilitedComment，缺省回退 comment */

@@ -78,6 +78,15 @@ function withTimeoutValue<T>(p: Promise<T>, ms: number): Promise<T | undefined> 
   });
 }
 
+/** 编辑框真值校验轮询用的小延时 */
+function sleepMs(ms: number): Promise<void> {
+  return new Promise<void>((resolve: () => void) => {
+    setTimeout(() => {
+      resolve();
+    }, ms);
+  });
+}
+
 function withTimeout(p: Promise<void>, ms: number): Promise<boolean> {
   return new Promise<boolean>((resolve) => {
     let done: boolean = false;
@@ -219,6 +228,12 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   private recentResult: Map<number, boolean> = new Map();
   /** 已写进宿主编辑框的预上屏字符数（0 表示没有预上屏） */
   private preeditLen: number = 0;
+  /**
+   * 预上屏原文（与 preeditLen 并存）。
+   * 微信这类 Web 宿主的 getTextIndexAtCursor 恒回 0（不可信），删除/上屏只能靠
+   * getBackward(n) 取光标前的真实文本来比对；没有原文就判不出「到底删掉了几个字符」。
+   */
+  private preeditText: string = '';
   /** 编辑框是否支持预上屏（真实删除）；不支持就只在面板显示组合态 */
   private inlinePreedit: boolean = false;
   /**
@@ -343,6 +358,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
         this.controller = kbController;
         this.client = textClient;
         this.preeditLen = 0;
+        this.preeditText = '';
         this.shiftDownAt = 0;
         this.otherKeyDuringShift = false;
         // 诊断：扩展进程的 filesDir 到底是什么（app 与扩展可能不是同一个沙箱）
@@ -1342,37 +1358,66 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     });
   }
 
-  /** 上屏文本写入宿主编辑框（先把预上屏的拼音删掉） */
+  /**
+   * 上屏文本写入宿主编辑框（先把预上屏的拼音删掉）。
+   *
+   * 微信正文/浏览器地址栏这类 Web 编辑框的 insertTextSync 会「返回成功但不写入」，
+   * 而 getTextIndexAtCursor 在这些宿主里恒回 0（不可信）。所以上屏唯一的真值是
+   * getBackward(len) 回读：写后光标前正好是这段文字才算成功；不等就补一次异步
+   * insertText（走输入法框架的提交通道）再回读；仍不等才算真失败，提示用户重试。
+   * 接口本身不可用（抛异常）时降级回旧语义：同步接口不抛就算成功，不补异步以免双插。
+   */
   private insertAndClear(text: string): void {
     const client = this.client;
     if (client === undefined) {
       return;
     }
     this.enqueueEditorOp(async () => {
+      const preeditBefore: number = this.preeditText.length > 0 ? this.preeditText.length : this.preeditLen;
       await this.deletePreeditAsync(client);
-      // 先用同步接口；Web 类编辑框（浏览器地址栏）上同步接口会“返回成功但不写入”，
-      // 所以再补一次异步 insertText（走输入法框架的提交通道），两者都失败才算真失败。
-      let okText: string = '';
+      let via: string = '';
       try {
         client.insertTextSync(text);
-        okText = text;
-        hilog.debug(DOMAIN, TAG, 'insertTextSync len=%{public}d', text.length);
+        via = 'sync';
       } catch (e) {
         hilog.warn(DOMAIN, TAG, 'insertTextSync failed: %{public}s', (e as Error).message);
       }
-      if (okText.length === 0) {
-        try {
-          client.insertText(text, (err: Error) => {
-            if (err) {
-              hilog.error(DOMAIN, TAG, 'insertText async failed: %{public}s', JSON.stringify(err));
-            } else {
-              hilog.info(DOMAIN, TAG, 'insertText async ok len=%{public}d', text.length);
-            }
-          });
-        } catch (e) {
-          hilog.error(DOMAIN, TAG, 'insertText async threw: %{public}s', (e as Error).message);
+      // 先给同步接口一点落地时间（TextInput 类宿主是立即写入，Web 宿主是静默丢弃）
+      let verified: boolean = false;
+      const first: boolean | undefined = await this.waitBackwardEquals(client, text, 5, 40);
+      if (first === undefined) {
+        // getBackward 不可用：降级。同步接口没抛就信它，别补异步（补了可能双插）
+        if (via === 'sync') {
+          verified = true;
+        } else {
+          try {
+            await client.insertText(text);
+            via = 'async';
+            verified = true;
+          } catch (e) {
+            hilog.warn(DOMAIN, TAG, 'insertText async failed: %{public}s', (e as Error).message);
+          }
         }
+        hilog.warn(DOMAIN, TAG, 'commit verify degraded (getBackward unavailable) len=%{public}d', text.length);
+      } else if (first) {
+        verified = true;
+      } else {
+        try {
+          await client.insertText(text);
+          via = 'async';
+        } catch (e) {
+          hilog.warn(DOMAIN, TAG, 'insertText async failed: %{public}s', (e as Error).message);
+        }
+        verified = (await this.waitBackwardEquals(client, text, 8, 50)) === true;
       }
+      if (!verified) {
+        const tail: string | undefined = await this.readBackward(client, text.length);
+        hilog.error(DOMAIN, TAG, 'commit verify failed len=%{public}d tail=%{public}s',
+          text.length, tail === undefined ? '' : tail);
+        pushStatus('上屏失败，请重试');
+      }
+      hilog.info(DOMAIN, TAG, 'commit text len=%{public}d preeditBefore=%{public}d verified=%{public}s via=%{public}s',
+        text.length, preeditBefore, String(verified), via.length > 0 ? via : 'none');
       this.updatePanelVisibility();
     });
   }
@@ -1433,51 +1478,155 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
    * 鸿蒙 IME Kit 的方向命名与 Android 相反：deleteForward 删光标**前**、deleteBackward
    * 删光标**后**（官方中文文档：deleteForward「删除光标前固定长度的文本……实现退格键
    * 功能」）。12-14 真机上的「假删除」就是方向用反——光标在末尾时向后删没有内容，
-   * 接口返回成功但文本不变。这里统一走 forward，并用 getTextIndexAtCursor 前后差值
-   * 确认真的删掉了（TextInput/Search 的 sync 删除异步落地，需要轮询）；
-   * 轮询仍不动时才退回异步版一次。
+   * 接口返回成功但文本不变。
+   *
+   * 判定不再用 getTextIndexAtCursor（微信恒回 0，不可信），改用 getBackward 取真值：
+   * 删前用 getBackward(n+1) 取快照（锚点 + 被删的 n 个字符），算出「删掉后光标前应是
+   * 什么」（expected = 快照去掉末 n 个字符）；删后轮询回读，**只有回读值 === expected
+   * 才算真删掉**。注意未删掉时回读到的是被删串的末字符，不等于 expected——旧实现
+   * 判「回读值 ≠ 锚点」把这种情况当成了删除成功（恒真），已修正。
+   * 轮询仍不动时补一次异步 deleteForward；getBackward 抛异常则降级盲删一次。
    */
   private async deleteBeforeCursor(client: inputMethodEngine.InputClient, n: number): Promise<boolean> {
     if (n <= 0) {
       return true;
     }
-    const before: number = await this.readCursorIndex(client);
     // 一次退格只能删一次：sync 和 async 两条路**互斥**，谁先成功就停。
-    // 12-14 微信真机：sync 已删、但光标索引落地慢（>100ms），轮询判「没动」又补了一次
-    // async，结果一次 ⌫ 删 2 个字符（汉字/英文都中招）。
-    if (before <= 0) {
-      // 拿不到可信索引的宿主（微信恒回 0）只能盲删一次，且不再补刀（补了就是双删）
+    // 12-14 微信真机：sync 已删、但索引落地慢（>100ms），轮询判「没动」又补了一次
+    // async，结果一次 ⌫ 删 2 个字符（汉字/英文都中招）。这里改成回读真值后才补。
+    const ctxStr: string | undefined = await this.readBackward(client, n + 1);
+    if (ctxStr === undefined) {
+      // 拿不到可信文本的宿主只能盲删一次，且不再补刀（补了就是双删）
       try {
         client.deleteForwardSync(n);
       } catch (e) {
         hilog.warn(DOMAIN, TAG, 'deleteForwardSync failed: %{public}s', (e as Error).message);
       }
-      hilog.info(DOMAIN, TAG, 'deleteBeforeCursor n=%{public}d index-unreliable single attempt before=%{public}d',
-        n, before);
+      hilog.warn(DOMAIN, TAG, 'deleteBeforeCursor n=%{public}d degraded (getBackward unavailable), blind delete', n);
       return true;
+    }
+    const probeLen: number = Math.min(n, ctxStr.length);
+    const deleted: string = ctxStr.substring(ctxStr.length - probeLen);
+    // expected = 删除前快照去掉被删的 n 个字符（= 锚点那 1 个字符，或空串=光标会到文本开头）
+    let expected: string = ctxStr.substring(0, ctxStr.length - probeLen);
+    if (expected.length === 1 && expected.charCodeAt(0) >= 0xD800 && expected.charCodeAt(0) <= 0xDBFF) {
+      expected = ''; // 代理对的高位单独回读会对不上（宿主按整字符返回），退化为比内容
     }
     try {
       client.deleteForwardSync(n);
     } catch (e) {
       hilog.warn(DOMAIN, TAG, 'deleteForwardSync failed: %{public}s', (e as Error).message);
     }
-    // 微信这类宿主的索引落地慢：等足 300ms 再判定，避免误补第二次
-    let after: number = await this.waitCursorChange(client, before, 15, 20);
-    let deleted: number = before - after;
-    if (deleted <= 0) {
-      // sync 空操作：部分宿主的 deleteForwardSync 不生效，异步版可能有效（只补一次）
-      try {
-        const ok: boolean = await client.deleteForward(n);
-        hilog.info(DOMAIN, TAG, 'deleteForward async ok=%{public}s n=%{public}d', String(ok), n);
-      } catch (e) {
-        hilog.warn(DOMAIN, TAG, 'deleteForward async failed: %{public}s', (e as Error).message);
-      }
-      after = await this.waitCursorChange(client, before, 10, 20);
-      deleted = before - after;
+    // 微信这类宿主的删除落地慢：等足 240ms 再判定，避免误补第二次。
+    // 注意：**未删掉时回读 anchor 那一格会拿到被删串的末字符，不等于 expected**，
+    // 所以只有「回读值 === expected」才算删成（旧实现判「!== anchor」恒为真，BUG）。
+    let got: string | undefined = await this.waitDeleteVerified(client, deleted, expected, 6, 40);
+    if (got !== undefined && this.deleteLanded(deleted, expected, got)) {
+      hilog.info(DOMAIN, TAG, 'deleteBeforeCursor n=%{public}d expected=%{public}s got=%{public}s verified via=sync',
+        n, expected, got);
+      return true;
     }
-    hilog.info(DOMAIN, TAG, 'deleteBeforeCursor n=%{public}d before=%{public}d after=%{public}d deleted=%{public}d',
-      n, before, after, deleted);
-    return deleted > 0;
+    // sync 空操作：部分宿主的 deleteForwardSync 不生效，异步版可能有效（只补一次）
+    try {
+      const ok: boolean = await client.deleteForward(n);
+      hilog.info(DOMAIN, TAG, 'deleteForward async ok=%{public}s n=%{public}d', String(ok), n);
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'deleteForward async failed: %{public}s', (e as Error).message);
+    }
+    got = await this.waitDeleteVerified(client, deleted, expected, 6, 40);
+    if (got !== undefined && this.deleteLanded(deleted, expected, got)) {
+      hilog.info(DOMAIN, TAG, 'deleteBeforeCursor n=%{public}d expected=%{public}s got=%{public}s verified via=async',
+        n, expected, got);
+      return true;
+    }
+    hilog.warn(DOMAIN, TAG, 'deleteBeforeCursor n=%{public}d expected=%{public}s got=%{public}s unverified',
+      n, expected, got === undefined ? '<unavailable>' : got);
+    return false;
+  }
+
+  /** 删除是否落地：回读值 === 期望值（expected 为空时退化为「被删的那串已不在光标前」） */
+  private deleteLanded(deleted: string, expected: string, got: string): boolean {
+    if (deleted.length === 0) {
+      return true;
+    }
+    if (expected.length > 0) {
+      return got === expected;
+    }
+    return got !== deleted;
+  }
+
+  /**
+   * 删除真值校验：轮询回读，直到光标前文本等于 expected（删成了）或轮次用完。
+   * 返回最后一次回读值（调用方用 deleteLanded 判定），getBackward 不可用返回 undefined。
+   */
+  private async waitDeleteVerified(client: inputMethodEngine.InputClient, deleted: string,
+    expected: string, tries: number, intervalMs: number): Promise<string | undefined> {
+    if (deleted.length === 0) {
+      return '';
+    }
+    let got: string = '';
+    for (let i: number = 0; i < tries; i++) {
+      const s: string | undefined = await this.readBackward(client,
+        expected.length > 0 ? expected.length : deleted.length);
+      if (s === undefined) {
+        return undefined;
+      }
+      got = s;
+      if (this.deleteLanded(deleted, expected, got)) {
+        return got;
+      }
+      if (i < tries - 1) {
+        await sleepMs(intervalMs);
+      }
+    }
+    return got;
+  }
+
+  /**
+   * 插入/上屏真值校验：轮询 getBackward(text.length) 直到等于 text。
+   * 返回 true=相等，false=轮次用完仍不等，undefined=接口不可用（调用方降级）。
+   */
+  private async waitBackwardEquals(client: inputMethodEngine.InputClient, text: string,
+    tries: number, intervalMs: number): Promise<boolean | undefined> {
+    if (text.length === 0) {
+      return true;
+    }
+    for (let i: number = 0; i < tries; i++) {
+      const s: string | undefined = await this.readBackward(client, text.length);
+      if (s === undefined) {
+        return undefined;
+      }
+      if (s === text) {
+        return true;
+      }
+      if (i < tries - 1) {
+        await sleepMs(intervalMs);
+      }
+    }
+    return false;
+  }
+
+  /** 读光标前 n 个字符（真值校验用）；接口不可用/抛异常返回 undefined，调用方走降级 */
+  private async readBackward(client: inputMethodEngine.InputClient, n: number): Promise<string | undefined> {
+    if (n <= 0) {
+      return '';
+    }
+    try {
+      const s: string | undefined = await client.getBackward(n);
+      return s;
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'getBackward failed n=%{public}d: %{public}s', n, (e as Error).message);
+      return undefined;
+    }
+  }
+
+  /** 两串的最长公共后缀长度（预上屏被部分改动时，只删真正还在的那截） */
+  private commonSuffixLen(a: string, b: string): number {
+    let k: number = 0;
+    while (k < a.length && k < b.length && a.charCodeAt(a.length - 1 - k) === b.charCodeAt(b.length - 1 - k)) {
+      k++;
+    }
+    return k;
   }
 
   /** 轮询光标索引，直到变化或轮次用完；返回最后一次读到的值 */
@@ -1507,15 +1656,46 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   /**
    * 删除已写入的预上屏。返回 false 说明该编辑框不支持删除，
    * 此时退回“组合态只显示在面板里”。
+   *
+   * 不依赖 getTextIndexAtCursor（微信恒回 0）：用 getBackward 取光标前的真实文本，
+   * 与记录的 preeditText 比对——全等删 length；只共尾巴就删公共后缀长度；完全不共
+   * 说明宿主里已经没有我们的预上屏，不删（删了会吃掉用户正文）。**确认删掉了才清零**
+   * preeditLen/preeditText，否则残留的拼音再也没人删。
    */
   private async deletePreeditAsync(client: inputMethodEngine.InputClient): Promise<boolean> {
-    if (this.preeditLen === 0) {
+    const stored: string = this.preeditText;
+    const known: number = stored.length > 0 ? stored.length : this.preeditLen;
+    if (known === 0) {
       return true;
     }
-    const n: number = this.preeditLen;
-    this.preeditLen = 0;
+    let n: number = known;
+    if (stored.length > 0) {
+      const tail: string | undefined = await this.readBackward(client, stored.length);
+      if (tail === undefined) {
+        hilog.warn(DOMAIN, TAG, 'preedit delete degraded (getBackward unavailable) blind n=%{public}d', known);
+      } else if (tail === stored) {
+        n = stored.length;
+      } else {
+        n = this.commonSuffixLen(stored, tail);
+        if (n === 0) {
+          // 宿主里光标前不是我们的预上屏（被宿主清掉/换了编辑框）：不删，只把自己的状态清掉，
+          // 否则每次上屏都会卡在同一条 mismatch 上，拼音还可能被反复误删。
+          hilog.warn(DOMAIN, TAG, 'preedit mismatch stored=%{public}s tail=%{public}s', stored, tail);
+          this.preeditLen = 0;
+          this.preeditText = '';
+          return true;
+        }
+        hilog.info(DOMAIN, TAG, 'preedit partial match stored=%{public}s tail=%{public}s delete=%{public}d',
+          stored, tail, n);
+      }
+    }
     const ok: boolean = await this.deleteBeforeCursor(client, n);
-    if (!ok) {
+    if (ok) {
+      // 只有确认删成功（或接口不可用的降级盲删）才清零
+      this.preeditLen = 0;
+      this.preeditText = '';
+    } else {
+      // 删不掉：别清零（残留拼音必须留给下一次删），也别再往宿主里塞预上屏
       this.inlinePreedit = false;
       hilog.warn(DOMAIN, TAG, '编辑框不支持删除，组合态改在面板显示');
     }
@@ -1525,6 +1705,9 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   /**
    * 组合态回显：自己维护预上屏（insertText + deleteForward）。
    * 不用 setPreviewText——它的 range 是“被替换文本的范围”，各编辑框实现不一致。
+   *
+   * 写入同样要回读校验：Web 类编辑框（微信正文）的 insertTextSync 会静默丢弃，
+   * 不等就补一次异步 insertText；两次都写不进才放弃宿主回显、改面板显示。
    */
   private syncEditor(consumed: boolean): void {
     const client = this.client;
@@ -1540,13 +1723,41 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     }
     this.enqueueEditorOp(async () => {
       await this.deletePreeditAsync(client);
-      if (consumed && ctx.preedit.length > 0) {
+      if (!consumed || ctx.preedit.length === 0) {
+        return;
+      }
+      const preedit: string = ctx.preedit;
+      let wrote: boolean = false;
+      try {
+        client.insertTextSync(preedit);
+        wrote = true;
+      } catch (e) {
+        hilog.error(DOMAIN, TAG, 'insertText(preedit) failed: %{public}s', (e as Error).message);
+      }
+      let ok: boolean | undefined = await this.waitBackwardEquals(client, preedit, 3, 30);
+      if (ok === false) {
         try {
-          client.insertTextSync(ctx.preedit);
-          this.preeditLen = ctx.preedit.length;
+          await client.insertText(preedit);
+          wrote = true;
         } catch (e) {
-          hilog.error(DOMAIN, TAG, 'insertText(preedit) failed: %{public}s', (e as Error).message);
+          hilog.warn(DOMAIN, TAG, 'insertText(preedit) async failed: %{public}s', (e as Error).message);
         }
+        ok = await this.waitBackwardEquals(client, preedit, 4, 40);
+      }
+      if (ok === undefined) {
+        // getBackward 不可用：降级回旧语义（同步接口没抛就当写进去了）
+        hilog.warn(DOMAIN, TAG, 'preedit write degraded (getBackward unavailable) len=%{public}d', preedit.length);
+        ok = wrote;
+      }
+      if (ok) {
+        this.preeditLen = preedit.length;
+        this.preeditText = preedit;
+      } else {
+        // 写不进宿主：改回面板内显示，别再往宿主里塞预上屏
+        this.inlinePreedit = false;
+        this.preeditLen = 0;
+        this.preeditText = '';
+        hilog.warn(DOMAIN, TAG, 'preedit write unverified, fallback to panel display');
       }
     });
   }
@@ -2490,7 +2701,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     // = 已经干净，只剩清一下面板 storage 防闪旧内容。
     // 只对 keyboardHide 生效：inputStop 是平台正式回调，行为保持原样（每次都完整清理），
     // 免得改了它引入新问题。
-    const idle: boolean = this.preeditLen === 0 && !this.panelVisible &&
+    const idle: boolean = this.preeditLen === 0 && this.preeditText.length === 0 && !this.panelVisible &&
       !this.deployStatusPanel && this.shiftDownAt === 0;
     if (reason === 'keyboardHide' && idle) {
       hilog.debug(DOMAIN, TAG, 'session end skipped via=%{public}s (already clean)', reason);
@@ -2501,6 +2712,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     RimeEngine.clear();
     RimeEngine.clearPanelStorage();
     this.preeditLen = 0;
+    this.preeditText = '';
     // 会话结束时首装提示随面板一起作废，避免下次 inputStart 把 flag 带进来
     this.deployStatusPanel = false;
     this.keyboardHidePending = false;

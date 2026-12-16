@@ -1239,19 +1239,24 @@ test('四个新键的绘制落点与回退链：Panel 用 codeText/codeBack/hili
     'hilitedComment 缺省必须回退 comment');
   assert.ok(skinSrc.includes('panelBorder: dark ? (s.darkPanelBorder ?? s.darkShadow ?? s.darkHilite)'),
     'panelBorder 缺省必须回退 shadow_color（面板外框颜色原来取 shadow_color）');
-  // Panel 侧：编码区文字/底色、首选注释、外框
+  // Panel 侧：编码区文字/首选注释/外框
   assert.ok(panel.includes('private codeTextColor(): string'), 'Panel 缺 codeTextColor');
-  assert.ok(panel.includes('private codeBackColor(): string'), 'Panel 缺 codeBackColor');
+  assert.ok(panel.includes('private codeBackColor(): string'), 'Panel 缺 codeBackColor（字段保留解析）');
   assert.ok(panel.includes('private hilitedCommentColor(): string'), 'Panel 缺 hilitedCommentColor');
   assert.ok(panel.includes('private panelBorderColor(): string'), 'Panel 缺 panelBorderColor');
   assert.ok(panel.includes('.fontColor(this.codeTextColor())'), '编码区文字必须用 codeText');
-  assert.ok(panel.includes('.backgroundColor(this.codeBackColor().length > 0 ? this.codeBackColor() : Color.Transparent)'),
-    '编码区背景必须只在皮肤写了 hilited_back_color 时才画');
+  // 用户 2026-12-16 要求：编码区（拼音行）一律不画底色，hilited_back_color 只解析不渲染
+  assert.ok(!panel.includes('.backgroundColor(this.codeBackColor()'),
+    '编码区不得再用 codeBack 画底色');
+  assert.ok(!panel.includes('.borderRadius(this.codeBackColor()'),
+    '编码区的 borderRadius 只为底色层服务，必须一并删掉');
   assert.ok(panel.includes('idx === this.highlighted ? this.hilitedCommentColor() : this.hintColor()'),
     '首选候选的注释必须用 hilitedComment，其它候选仍用 comment');
   assert.ok(panel.includes('color: this.panelBorderColor()'), '面板外框描边必须用 panelBorder');
-  assert.ok(panel.includes('skin colors code=%{public}s codeBack=%{public}s comment=%{public}s border=%{public}s'),
+  assert.ok(panel.includes('skin colors code=%{public}s comment=%{public}s border=%{public}s'),
     '缺真机判定用的 skin colors 一行日志');
+  assert.ok(!panel.includes('%{public}s codeBack=%{public}s'),
+    'skin colors 日志不得再打 codeBack（编码区已不画底色，会误导判定）');
 });
 
 // ===================== 皮肤原文逐字节保留（2026-12-16 用户实测：贴小狼毫原文保存后内容丢了） =====================

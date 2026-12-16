@@ -167,9 +167,9 @@ struct CandidatePanel {
       this.skinId = loadSkinId(ctx);
       hilog.info(DOMAIN, TAG, 'panel skin id=%{public}s back=%{public}s', this.skinId, this.colors().back);
       // 编码区/首选注释/面板外框四处取色的最终落点（每次建面板一行，真机判定用）
-      hilog.info(DOMAIN, TAG, 'skin colors code=%{public}s codeBack=%{public}s comment=%{public}s border=%{public}s',
-        this.codeTextColor(), this.codeBackColor().length > 0 ? this.codeBackColor() : 'none',
-        this.hilitedCommentColor(), this.panelBorderColor());
+      // codeBack（hilited_back_color）字段仍解析保留，但编码区一律不画底色（2026-12-16 用户要求），日志不再打它
+      hilog.info(DOMAIN, TAG, 'skin colors code=%{public}s comment=%{public}s border=%{public}s',
+        this.codeTextColor(), this.hilitedCommentColor(), this.panelBorderColor());
       // 冷启动就把指纹种上：首帧颜色不算「变化」，避免每次出现面板都打一行
       this.colorsSig = colorsSignature(this.colors());
       this.lastBack = this.colors().back;
@@ -252,9 +252,9 @@ struct CandidatePanel {
       this.skinId = wanted;
       hilog.info(DOMAIN, TAG, 'panel skin id=%{public}s back=%{public}s', this.skinId, this.colors().back);
       // 编码区/首选注释/面板外框四处取色的最终落点（每次建面板一行，真机判定用）
-      hilog.info(DOMAIN, TAG, 'skin colors code=%{public}s codeBack=%{public}s comment=%{public}s border=%{public}s',
-        this.codeTextColor(), this.codeBackColor().length > 0 ? this.codeBackColor() : 'none',
-        this.hilitedCommentColor(), this.panelBorderColor());
+      // codeBack（hilited_back_color）字段仍解析保留，但编码区一律不画底色（2026-12-16 用户要求），日志不再打它
+      hilog.info(DOMAIN, TAG, 'skin colors code=%{public}s comment=%{public}s border=%{public}s',
+        this.codeTextColor(), this.hilitedCommentColor(), this.panelBorderColor());
     }
     const err: string = panelStorage.get<string>(KEY_ERROR) ?? '';
     // 皮肤文件内容变了（导入新版本、编辑后重导入）而 id 没变：定时按 mtime/size 重扫一次注册表。
@@ -832,7 +832,7 @@ struct CandidatePanel {
     return c.length > 0 ? c : this.accentColor();
   }
 
-  /** 编码区底色（hilited_back_color）：'' = 不画底色（默认，老皮肤外观不变） */
+  /** 编码区底色（hilited_back_color）：字段保留解析，但编码区不画底色（用户 2026-12-16 要求），本方法不参与绘制 */
   private codeBackColor(): string {
     return this.colors().codeBack ?? '';
   }
@@ -1218,12 +1218,7 @@ struct CandidatePanel {
       .width('100%')
       .height(ROW1_H)
       .alignItems(VerticalAlign.Center)
-      // 编码区底色（hilited_back_color）：皮肤写了才画一层圆角底，没写保持透明（老皮肤不变）
-      .backgroundColor(this.codeBackColor().length > 0 ? this.codeBackColor() : Color.Transparent)
-      .borderRadius(this.codeBackColor().length > 0 ? this.cornerRadiusVp(4) : 0)
-      .padding(this.codeBackColor().length > 0
-        ? { left: 6, right: 6, top: 2, bottom: 2 }
-        : { left: 0, right: 0, top: 0, bottom: 0 })
+      // 编码区不画底色：拼音行一律用面板底色，codeBack（hilited_back_color）只保留解析、不参与渲染
 
       Divider()
         .strokeWidth(1)
