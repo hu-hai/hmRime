@@ -410,7 +410,7 @@ function skinFilesStamp(context: common.Context): string {
   for (const p of customCandidates(context)) {
     parts.push(stampOf(p));
   }
-  const dir: string = `${rimeUserDir(context)}/skin`;
+  const dir: string = skinDir(context);
   try {
     for (const n of fs.listFileSync(dir).sort()) {
       parts.push(stampOf(`${dir}/${n}`));
@@ -1947,17 +1947,51 @@ export function updateCustomSkin(context: common.Context, id: string, back: stri
   return next;
 }
 
-/** 读 custom 目录里的每个文件，逐个注册（样式文件 + 导入的皮肤） */
+/** 诊断用：`fs.accessSync` 的可读结论；'err:<code>' 才是判定依据（旧代码只 catch、不说话） */
+function accessProbe(dir: string): string {
+  if (dir.length === 0) {
+    return 'nopath';
+  }
+  try {
+    return fs.accessSync(dir) ? 'yes' : 'no';
+  } catch (e) {
+    const err = e as BusinessError;
+    return err !== undefined && err !== null ? `err:${err.code}` : 'err:?';
+  }
+}
+
+/**
+ * 读自定义皮肤目录（`<rime-user>/skin`）里的每个文件，逐个注册（样式文件 + 导入的皮肤）。
+ *
+ * 只读**本进程自己的根**：2026-12-16 真机证明面板（扩展进程）与 App 的 `/data/storage/el2/base/files`
+ * 是同一路径字符串、两份物理沙箱（App `names=3` / 面板 `names=0`），跨根兜底不可能命中，已删除。
+ *
+ * 目录不存在/读不了**不再静默**：以前这里 `catch { return out }`，面板就表现为「皮肤目录贡献 0 套、
+ * 但日志里连一行原因都没有」——这两行 info/warn 是以后判断「面板到底看到什么」的唯一手段。
+ */
 function loadSkinDir(context: common.Context): Skin[] {
   const dir: string = skinDir(context);
-  ensureDir(dir);
   const out: Skin[] = [];
   let names: string[] = [];
   try {
     names = fs.listFileSync(dir);
   } catch (e) {
+    const err = e as BusinessError;
+    const code: string = err !== undefined && err !== null ? String(err.code) : '?';
+    const msg: string = err !== undefined && err !== null ? String(err.message) : String(e);
+    const acc: string = accessProbe(dir);
+    // 刻意不在读路径上 ensureDir：现建空目录会把「目录不存在」伪装成「目录是空的」，
+    // 那正是面板 0 套皮肤却查不出原因的歧义来源。建目录只发生在写盘前（saveCustomSkin）。
+    if (acc === 'no' || acc === 'err:13900002') {
+      hilog.info(DOMAIN, TAG, 'skin dir missing dir=%{public}s access=%{public}s (never created yet)', dir, acc);
+    } else {
+      hilog.warn(DOMAIN, TAG, 'skin dir read failed dir=%{public}s access=%{public}s err=%{public}s/%{public}s',
+        dir, acc, code, msg);
+    }
     return out;
   }
+  hilog.info(DOMAIN, TAG, 'skin dir dir=%{public}s access=%{public}s names=%{public}d',
+    dir, accessProbe(dir), names.length);
   for (const n of names) {
     const lower: string = n.toLowerCase();
     if (!(lower.endsWith('.yaml') || lower.endsWith('.yml') || lower.endsWith('.json'))) {
@@ -1978,15 +2012,28 @@ function loadSkinDir(context: common.Context): Skin[] {
         hilog.info(DOMAIN, TAG, 'skin file %{public}s declares rgb color_format', n);
       }
       const parsed: SkinParseResult = parseSkinText(text, true, !(legacyFormat || rgbFormat));
+      if (parsed.skins.length === 0) {
+        // 文件在、但一个方案都没解析出来：以前完全静默，看上去就像「目录里明明有文件，皮肤还是 0 套」
+        hilog.warn(DOMAIN, TAG, 'skin file %{public}s/%{public}s schemes=0 chars=%{public}d cause=%{public}s keys=%{public}d',
+          dir, n, text.length, parsed.error, flat.size);
+      } else {
+        hilog.info(DOMAIN, TAG, 'skin file %{public}s/%{public}s schemes=%{public}d', dir, n, parsed.skins.length);
+      }
       for (const s of parsed.skins) {
         out.push(s);
       }
     } catch (e) {
-      hilog.warn(DOMAIN, TAG, 'read skin file %{public}s failed', n);
+      const err = e as BusinessError;
+      const code: string = err !== undefined && err !== null ? String(err.code) : '?';
+      const msg: string = err !== undefined && err !== null ? String(err.message) : String(e);
+      hilog.warn(DOMAIN, TAG, 'read skin file %{public}s/%{public}s failed: %{public}s/%{public}s',
+        dir, n, code, msg);
     }
   }
   return out;
 }
+
+
 
 /**
  * 官方定制文件的候选路径（按优先级）：
@@ -2192,6 +2239,6 @@ export function loadCustomSkins(context: common.Context): number {
   }
   skinsStamp = skinFilesStamp(context);
   skinRevision++;
-  hilog.info(DOMAIN, TAG, 'custom skins loaded=%{public}d', customSkins.length);
+  hilog.info(DOMAIN, TAG, 'custom skins loaded=%{public}d skin-dir=%{public}s', customSkins.length, skinDir(context));
   return customSkins.length;
 }
