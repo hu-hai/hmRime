@@ -49,6 +49,161 @@ import {
   exportCustomZip as exportCustomZipApi
 } from '../common/CustomDir';
 
+/**
+ * 定制目录文件预览弹窗：列文件名，点哪个只读看哪个（等宽、可滚动、保留换行）。
+ *
+ * 读取走 customDirView() + 文件名；路径穿越在 safeName 里拦：只收 .yaml/.txt，
+ * 名称里出现 / \ .. 一律拒绝（弹窗不引入新依赖，直接用 fs 读）。
+ */
+@CustomDialog
+struct CustomDirFileDialog {
+  /** @CustomDialog 结构体必须声明 controller（由页面创建传进来；关闭走 onClose） */
+  controller?: CustomDialogController;
+  dirPath: string = '';
+  files: string[] = [];
+  totalCount: number = 0;
+  onClose: () => void = () => {};
+  @State viewing: string = '';
+  @State content: string = '';
+  @State note: string = '';
+  @State err: string = '';
+
+  /** 文件名白名单：只允许 .yaml/.txt，且不含路径分隔符/上跳 */
+  private safeName(name: string): boolean {
+    if (name.length === 0) {
+      return false;
+    }
+    if (name.indexOf('/') >= 0 || name.indexOf('\\') >= 0 || name.indexOf('..') >= 0) {
+      return false;
+    }
+    return name.endsWith('.yaml') || name.endsWith('.txt');
+  }
+
+  private backToList(): void {
+    this.viewing = '';
+    this.content = '';
+    this.note = '';
+    this.err = '';
+  }
+
+  private openFile(name: string): void {
+    this.viewing = name;
+    this.content = '';
+    this.note = '';
+    this.err = '';
+    if (!this.safeName(name)) {
+      this.err = '文件名不合法，已拒绝读取';
+      return;
+    }
+    const path: string = `${this.dirPath}/${name}`;
+    try {
+      const size: number = fs.statSync(path).size;
+      if (size === 0) {
+        this.note = '（空文件）';
+        return;
+      }
+      // 最多读 16KB；行数上限 200 行在下面裁
+      const cap: number = 16 * 1024;
+      const readLen: number = Math.min(size, cap);
+      const buf: ArrayBuffer = new ArrayBuffer(readLen);
+      const file: fs.File = fs.openSync(path, fs.OpenMode.READ_ONLY);
+      const got: number = fs.readSync(file.fd, buf);
+      fs.closeSync(file);
+      const decoder: util.TextDecoder = util.TextDecoder.create('utf-8', { fatal: false });
+      const text: string = decoder.decodeToString(new Uint8Array(buf.slice(0, got)));
+      const lines: string[] = text.split('\n');
+      this.content = lines.slice(0, 200).join('\n');
+      if (size > cap) {
+        this.note = `已截断，仅显示前 16KB（原文件 ${(size / 1024).toFixed(1)} KB）`;
+      } else if (lines.length > 200) {
+        this.note = `已截断，共 ${lines.length} 行（显示前 200 行）`;
+      } else {
+        this.note = `共 ${lines.length} 行`;
+      }
+    } catch (e) {
+      this.err = '读取失败：' + (e as Error).message;
+    }
+  }
+
+  build() {
+    Column({ space: 12 }) {
+      Row() {
+        Text(this.viewing.length > 0 ? this.viewing : '定制目录')
+          .fontSize(18)
+          .fontWeight(FontWeight.Medium)
+          .layoutWeight(1)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Button(this.viewing.length > 0 ? '返回' : '关闭')
+          .fontSize(14)
+          .height(32)
+          .onClick(() => {
+            if (this.viewing.length > 0) {
+              this.backToList();
+            } else {
+              this.onClose();
+            }
+          })
+      }
+      .width('100%')
+
+      if (this.viewing.length === 0) {
+        List({ space: 2 }) {
+          ForEach(this.files, (f: string) => {
+            ListItem() {
+              Row() {
+                Text(f).fontFamily('monospace').fontSize(14).layoutWeight(1)
+                Text('›').fontSize(16).fontColor($r('sys.color.font_secondary'))
+              }
+              .width('100%')
+              .padding({ top: 10, bottom: 10 })
+              .onClick(() => { this.openFile(f); })
+            }
+          }, (f: string) => f)
+        }
+        .width('100%')
+        .height(320)
+        if (this.totalCount > 10) {
+          Text(`共 ${this.totalCount} 个文件，仅列前 10 个`)
+            .fontSize(12)
+            .fontColor($r('sys.color.font_secondary'))
+            .width('100%')
+        }
+      } else {
+        if (this.err.length > 0) {
+          Text(this.err).fontSize(14).width('100%')
+        } else if (this.content.length === 0) {
+          Text(this.note.length > 0 ? this.note : '（空文件）')
+            .fontSize(14)
+            .fontColor($r('sys.color.font_secondary'))
+            .width('100%')
+        } else {
+          Scroll() {
+            Text(this.content)
+              .fontFamily('monospace')
+              .fontSize(13)
+              .width('100%')
+              .padding(8)
+          }
+          .width('100%')
+          .height(420)
+          .scrollBar(BarState.Auto)
+          .backgroundColor($r('sys.color.comp_background_primary'))
+          .borderRadius(8)
+          if (this.note.length > 0) {
+            Text(this.note)
+              .fontSize(12)
+              .fontColor($r('sys.color.font_secondary'))
+              .width('100%')
+          }
+        }
+      }
+    }
+    .width(680)
+    .padding(20)
+  }
+}
+
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/SettingsPage';
 const DARK_AUTO = 'auto';
@@ -102,6 +257,8 @@ struct Settings {
   @State schemaId: string = 'luna_pinyin';
   @State ascii: boolean = false;
   @State hint: string = '';
+  /** 定制目录文件预览弹窗（每次打开重建：builder 参数在创建时求值，复用会显示旧清单） */
+  private fileDialog: CustomDialogController | null = null;
   /** 候选注释（辅助码方案里显示编码）：原来是写死的 false，导致没有开关 */
   @State commentOn: boolean = false;
   /** 用户词学习开关（librime user_dict） */
@@ -693,7 +850,7 @@ struct Settings {
     }
   }
 
-  /** 查看定制目录下的文件（扩展视角清单；.yaml/.txt，名称升序） */
+  /** 查看定制目录下的文件：弹窗列表，点文件名只读预览内容（.yaml/.txt，名称升序） */
   private viewCustomFiles(): void {
     let names: string[] = [];
     try {
@@ -706,12 +863,18 @@ struct Settings {
       this.hint = '目录里还没有文件，可先点「生成示例」';
       return;
     }
-    const shown: string = names.slice(0, 10).join('\n');
-    AlertDialog.show({
-      title: `定制目录（${names.length} 个文件）`,
-      message: shown + (names.length > 10 ? '\n……' : '') + '\n\n改完点「重新部署」生效；覆盖错误会直接生效，请谨慎。',
-      primaryButton: { value: '关闭', action: () => {} }
+    this.fileDialog = new CustomDialogController({
+      builder: CustomDirFileDialog({
+        dirPath: this.customDirView(),
+        files: names.slice(0, 10),
+        totalCount: names.length,
+        onClose: (): void => {
+          this.fileDialog?.close();
+        }
+      }),
+      autoCancel: true
     });
+    this.fileDialog.open();
   }
 
   /** 导入：复用文档选择器，把 .yaml/.yml/.json 复制进定制目录（同名直接覆盖） */
