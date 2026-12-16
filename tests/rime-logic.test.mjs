@@ -934,8 +934,12 @@ test('内置 9 套 weasel 方案显式 border_width: 0；解析支持数字', ()
     assert.equal(schemes[id].border_width, 0, id + ' 必须显式 border_width: 0（默认看不出外框）');
   }
   const skin = repoText('entry/src/main/ets/common/Skin.ets');
-  assert.ok(skin.includes("bag.has('border_width') ? toNumber(bag.get('border_width')) : undefined"),
-    'border_width 必须按数字解析，缺省留 undefined 走渲染兜底');
+  assert.ok(skin.includes("bag.has('border_width')") && skin.includes("toNumber(bag.get('border_width'))"),
+    'border_width 必须按数字解析');
+  assert.ok(/bag\.has\('border_width'\)[\s\S]{0,80}: styleDefaults\.borderWidth/.test(skin),
+    '方案内没写 border_width 时回退 style/layout/border_width（再没有才是 undefined，走渲染兜底）');
+  assert.ok(skin.includes('styleDefaults.borderWidth = toNumber(bw)'),
+    'Weasel 官方位置 style/layout/border_width 必须落到 styleDefaults.borderWidth');
   assert.ok(skin.includes('"border_width":0'), '内嵌 WEASEL_FALLBACK 与 rawfile 保持一致，也要有 border_width');
 });
 

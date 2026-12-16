@@ -162,6 +162,8 @@ interface StyleDefaults {
   fontPoint: number;
   radius: number;
   horizontal: boolean;
+  /** style/layout/border_width 给的全局外框宽度；方案内 border_width 优先 */
+  borderWidth?: number;
 }
 
 /**
@@ -1004,10 +1006,15 @@ function schemesFromFlat(flat: Map<string, string>, custom: boolean, bgr: boolea
     const bag: Map<string, string> = bags.get(id) as Map<string, string>;
     const light: Palette = paletteOf(bag, bgr);
     const darkAuthored: boolean = toBool(bag.get('dark'), false);
+    // 圆角优先级：方案内 corner_radius > style/corner_radius > style/layout/round_corner > 默认 6
+    // （后两者已在 applyStyleDefaults 里并进 styleDefaults.radius）
     const radius: number = toNumber(bag.get('corner_radius'));
     const fontPoint: number = toNumber(bag.get('font_point'));
-    // 外框宽度：显式 0 = 不画；缺省 undefined → 渲染处用 DEFAULT_BORDER_WIDTH（老皮肤外观不变）
-    const borderWidth: number | undefined = bag.has('border_width') ? toNumber(bag.get('border_width')) : undefined;
+    // 外框宽度：方案内 border_width 优先，其次 style/layout/border_width；
+    // 显式 0 = 不画；都没有 → undefined → 渲染处用 DEFAULT_BORDER_WIDTH（老皮肤外观不变）
+    const borderWidth: number | undefined = bag.has('border_width')
+      ? toNumber(bag.get('border_width'))
+      : styleDefaults.borderWidth;
     const horizontal: boolean = toBool(bag.get('horizontal'), styleDefaults.horizontal);
     const label: string = rawString(bag.get('label')) || rawString(bag.get('name')) || id;
     hilog.info(DOMAIN, TAG, 'custom scheme %{public}s back=%{public}s text=%{public}s dark=%{public}s',
@@ -1202,17 +1209,37 @@ function cloneSkin(s: Skin): Skin {
 }
 
 /**
+ * 文件里有没有声明 `color_format`（Weasel 的 style/color_format，也认顶层/方案内同名键），
+ * 且值表示颜色是 RRGGBB 顺序（argb / rgba / 0xRRGGBB）——这时 0x 值不能再按 BGR 换位。
+ * 只认这几种写法，其余（abgr / 缺省）仍走「无 id: 就按 BGR」的老逻辑。
+ */
+function declaresRgbColorFormat(flat: Map<string, string>): boolean {
+  let hit: boolean = false;
+  flat.forEach((v: string, k: string) => {
+    if (hit || (k !== 'color_format' && !k.endsWith('/color_format'))) {
+      return;
+    }
+    const s: string = rawString(v).toLowerCase();
+    if (s === 'argb' || s === 'rgba' || s === '0xrrggbb') {
+      hit = true;
+    }
+  });
+  return hit;
+}
+
+/**
  * 解析一段皮肤定义（weasel/squirrel 风格 YAML/JSON，支持一个文件里多个方案）。
  * @param custom 解析结果是否算「用户自建」（设置页据此显示编辑入口）
  * @param bgr    true = 文件里的 0x 值按 Weasel 的 0xBBGGRR 解读；
- *               省略时自动判断：顶层有 id:（旧版本我们的写法）按 RRGGBB，否则按 BGR
+ *               省略时自动判断：顶层有 id:（旧版本我们的写法）或 color_format 声明了
+ *               argb/rgba/0xRRGGBB → 按 RRGGBB，否则按 Weasel 默认的 BGR
  */
 export function parseSkinText(text: string, custom: boolean = true, bgr?: boolean): SkinParseResult {
   const flat: Map<string, string> = flattenAny(text);
   if (flat.size === 0) {
     return { skins: [] as Skin[], error: '文件里没有可识别的 YAML/JSON 字段' } as SkinParseResult;
   }
-  const bgrMode: boolean = bgr === undefined ? !flat.has('id') : bgr;
+  const bgrMode: boolean = bgr === undefined ? (!flat.has('id') && !declaresRgbColorFormat(flat)) : bgr;
   const found: Skin[] = schemesFromFlat(flat, custom, bgrMode);
   if (found.length === 0) {
     return { skins: [] as Skin[], error: '缺少必填字段：back_color（背景色）、text_color（文字色）' } as SkinParseResult;
@@ -1269,6 +1296,457 @@ export function serializeSkin(s: Skin): string {
   lines.push(`    horizontal: ${s.horizontal}`);
   lines.push('    dark: false');
   return lines.join('\n') + '\n';
+}
+
+// ============================================================ 合并写：保住未知键
+//
+// 用户会把别的平台的 weasel.custom.yaml 整个拷进定制目录（40+ 键、明暗两套方案、
+// 大段注释）。serializeSkin 只写「我们认识的那几个键」，直接覆盖等于把用户文件剪成
+// 骨架：shadow_color / hilited_* / author / style/* / 第二个方案段全没了，深色方案
+// 还会被硬写 `dark: false` 写坏。所以对**已存在**的文件一律走文本级合并：
+//   只改目标方案段里 MERGE_KEYS 这几个键的**值**；其余行（未知键、注释、空行、
+//   别的方案段、style/ 段、dark: 行）逐字保留；换行风格跟随原文件；
+//   值没变时输出与上一次逐字节一致（幂等）。
+
+/** 合并写会读写的键：只替换这些行的值，块里没有才在段末追加；其它一律不动 */
+const MERGE_KEYS: string[] = [
+  'name', 'back_color', 'text_color', 'hilited_candidate_text_color',
+  'hilited_candidate_back_color', 'comment_text_color', 'label_color',
+  'border_color', 'corner_radius', 'border_width', 'font_point', 'horizontal'
+];
+/** 这些键在文件里是颜色：原值 0xBBGGRR 就继续写 0x，原值 #RRGGBB 就继续写 # */
+const MERGE_COLOR_KEYS: string[] = [
+  'back_color', 'text_color', 'hilited_candidate_text_color', 'hilited_candidate_back_color',
+  'comment_text_color', 'label_color', 'border_color'
+];
+/** 方案段可能出现的三种前缀（与 schemesFromFlat 的读入口径一致） */
+const SCHEME_PREFIXES: string[] = ['preset_color_schemes/', 'schemes/', 'skins/'];
+
+/** 缩进宽度：tab 记 2，与 flattenYaml 一致 */
+function indentWidth(line: string): number {
+  let n: number = 0;
+  while (n < line.length) {
+    const c: string = line.charAt(n);
+    if (c === ' ') {
+      n += 1;
+    } else if (c === '\t') {
+      n += 2;
+    } else {
+      break;
+    }
+  }
+  return n;
+}
+
+/** 行内第一个「不在引号里」的冒号位置；没有返回 -1（`"a:b": x` 里的冒号要跳过） */
+function keyColonAt(line: string): number {
+  let inS: boolean = false;
+  let inD: boolean = false;
+  for (let i = 0; i < line.length; i++) {
+    const c: string = line.charAt(i);
+    if (c === '\'' && !inD) {
+      inS = !inS;
+    } else if (c === '"' && !inS) {
+      inD = !inD;
+    } else if (c === ':' && !inS && !inD) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/** 行 → 键名（先剥行尾注释、再剥引号）；不是「key:」行返回空串 */
+function lineKey(line: string): string {
+  const body: string = stripComment(line);
+  const colon: number = keyColonAt(body);
+  if (colon <= 0) {
+    return '';
+  }
+  return unquote(body.substring(0, colon));
+}
+
+/** 行 → 值（剥注释、剥两端引号）；没有值返回空串 */
+function lineValue(line: string): string {
+  const body: string = stripComment(line);
+  const colon: number = keyColonAt(body);
+  if (colon <= 0) {
+    return '';
+  }
+  return unquote(body.substring(colon + 1));
+}
+
+function spaces(n: number): string {
+  let out: string = '';
+  for (let i = 0; i < n; i++) {
+    out += ' ';
+  }
+  return out;
+}
+
+/** 目标方案段在文件里的位置 */
+interface MergeBlock {
+  /** 段头行号；-1 = 顶层单方案文件（整个文件就是方案） */
+  start: number;
+  /** 段结束行号（不含） */
+  end: number;
+  /** 段头缩进 */
+  startIndent: number;
+  /** 子键缩进（段里还没有子键时 = 段头缩进 + 2） */
+  childIndent: number;
+  /** true = 顶层单方案文件，子键缩进 0 */
+  top: boolean;
+}
+
+/** 段头之后的区间：遇到第一个缩进 <= 段头 的实内容行就结束（空行/注释行不算结束） */
+function blockAfter(lines: string[], start: number, startIndent: number): MergeBlock {
+  let end: number = lines.length;
+  for (let j = start + 1; j < lines.length; j++) {
+    const body: string = stripComment(lines[j]);
+    if (body.trim().length === 0) {
+      continue;
+    }
+    if (indentWidth(body) <= startIndent) {
+      end = j;
+      break;
+    }
+  }
+  let childIndent: number = startIndent + 2;
+  for (let j = start + 1; j < end; j++) {
+    const body: string = stripComment(lines[j]);
+    if (body.trim().length === 0) {
+      continue;
+    }
+    childIndent = indentWidth(body);
+    break;
+  }
+  return { start, end, startIndent, childIndent, top: false } as MergeBlock;
+}
+
+/**
+ * 找「目标方案」的字段块：优先 preset_color_schemes/<id>（也认 patch/ 前缀、schemes/、skins/），
+ * 支持 `"preset_color_schemes/x":` 一行式与 `preset_color_schemes:` + `x:` 两段式两种写法。
+ */
+function findSchemeBlock(lines: string[], id: string): MergeBlock | null {
+  const stack: string[] = [];
+  const indents: number[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const body: string = stripComment(lines[i]);
+    if (body.trim().length === 0) {
+      continue;
+    }
+    const ind: number = indentWidth(body);
+    while (indents.length > 0 && ind <= indents[indents.length - 1]) {
+      indents.pop();
+      stack.pop();
+    }
+    const colon: number = keyColonAt(body);
+    if (colon <= 0) {
+      continue;
+    }
+    const key: string = unquote(body.substring(0, colon));
+    const value: string = unquote(body.substring(colon + 1));
+    let path: string = stack.length > 0 ? `${stack.join('/')}/${key}` : key;
+    if (path.startsWith('patch/')) {
+      path = path.substring(6);
+    }
+    if (value.length === 0) {
+      for (const p of SCHEME_PREFIXES) {
+        if (path === `${p}${id}`) {
+          return blockAfter(lines, i, ind);
+        }
+      }
+      stack.push(key);
+      indents.push(ind);
+    }
+  }
+  return null;
+}
+
+/** 兜底：单方案文件（顶层直接是 back_color/text_color/...） */
+function findTopLevelBlock(lines: string[]): MergeBlock | null {
+  let hits: number = 0;
+  for (const line of lines) {
+    const body: string = stripComment(line);
+    if (body.trim().length === 0 || indentWidth(body) !== 0) {
+      continue;
+    }
+    const k: string = lineKey(line);
+    if (k.length > 0 && MERGE_KEYS.indexOf(k) >= 0) {
+      hits++;
+    }
+  }
+  // 至少两个已知方案字段才敢认：避免把只有 patch:/style/ 的补丁文件当成方案覆盖
+  if (hits < 2) {
+    return null;
+  }
+  return { start: -1, end: lines.length, startIndent: 0, childIndent: 0, top: true } as MergeBlock;
+}
+
+/** 新值的中性写法（颜色是内部 #RRGGBB；空串 = 这个键本次不写） */
+function mergeValueOf(s: Skin, key: string): string {
+  switch (key) {
+    case 'name':
+      return s.label;
+    case 'back_color':
+      return s.back;
+    case 'text_color':
+      return s.text;
+    case 'hilited_candidate_text_color':
+      return s.accent;
+    case 'hilited_candidate_back_color':
+      return s.hilite;
+    case 'comment_text_color':
+      return s.commentColor;
+    case 'label_color':
+      return s.labelColor;
+    case 'border_color':
+      return s.divider;
+    case 'corner_radius':
+      return `${Math.round(s.radius)}`;
+    case 'border_width':
+      // undefined = 这套皮肤没写过外框宽度：不新增、也不删原有的行
+      return s.borderWidth === undefined ? '' : `${Math.round(s.borderWidth)}`;
+    case 'font_point':
+      return `${Math.round(s.fontPoint)}`;
+    case 'horizontal':
+      return s.horizontal ? 'true' : 'false';
+    default:
+      return '';
+  }
+}
+
+/** YAML 标量要不要加引号（只处理会破解析的那几种） */
+function yamlNeedsQuote(v: string): boolean {
+  if (v.length === 0) {
+    return true;
+  }
+  if (v !== v.trim()) {
+    return true;
+  }
+  return /[:#\[\]{}&*!|>%@`]/.test(v) || v.charAt(0) === '"' || v.charAt(0) === '\'';
+}
+
+/** 写进引号里的值：单引号按 YAML 规则翻倍，双引号转义反斜杠与引号 */
+function escapeForQuote(v: string, q: string): string {
+  if (q === '\'') {
+    return v.replace(/'/g, '\'\'');
+  }
+  return v.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+/** 按目标键的写法产出最终值字符串（颜色：跟原值风格；name：必要时加引号） */
+function formatMergeValue(key: string, neutral: string, origRaw: string, hex0x: boolean): string {
+  if (MERGE_COLOR_KEYS.indexOf(key) < 0) {
+    if (key === 'name' && yamlNeedsQuote(neutral)) {
+      return `"${escapeForQuote(neutral, '"')}"`;
+    }
+    return neutral;
+  }
+  const orig: string = unquote(origRaw).trim();
+  let use0x: boolean = hex0x;
+  if (orig.startsWith('0x') || orig.startsWith('0X')) {
+    use0x = true;
+  } else if (orig.startsWith('#')) {
+    use0x = false;
+  }
+  if (!use0x) {
+    return normalizeColor(neutral);
+  }
+  // 0xAABBGGRR 风格：原值带 alpha（8 位）就继续带，skin 自己带 alpha 时用 skin 的
+  const hx: string = toHex0x(neutral);
+  let alpha: string = '';
+  const norm: string = normalizeColor(neutral);
+  if (norm.length === 9) {
+    alpha = norm.substring(1, 3);
+  } else if (/^0[xX][0-9a-fA-F]{8}$/.test(orig)) {
+    alpha = orig.substring(2, 4).toUpperCase();
+  }
+  return alpha.length === 2 ? `0x${alpha}${hx.substring(2)}` : hx;
+}
+
+/** 只替换一行里的值：保留缩进、原引号风格、冒号后的空格、行尾注释 */
+function rewriteLineValue(line: string, newValue: string): string {
+  const bodyLen: number = stripComment(line).length;
+  const body: string = line.substring(0, bodyLen);
+  const comment: string = line.substring(bodyLen);
+  const colon: number = keyColonAt(body);
+  if (colon <= 0) {
+    return line;
+  }
+  const prefix: string = body.substring(0, colon + 1);
+  const rest: string = body.substring(colon + 1);
+  let lead: string = '';
+  let k: number = 0;
+  while (k < rest.length && (rest.charAt(k) === ' ' || rest.charAt(k) === '\t')) {
+    lead += rest.charAt(k);
+    k += 1;
+  }
+  let val: string = rest.substring(k);
+  let trail: string = '';
+  while (val.length > 0) {
+    const c: string = val.charAt(val.length - 1);
+    if (c !== ' ' && c !== '\t') {
+      break;
+    }
+    trail = c + trail;
+    val = val.substring(0, val.length - 1);
+  }
+  let q: string = '';
+  if (val.length >= 2) {
+    const a: string = val.charAt(0);
+    if ((a === '"' || a === '\'') && val.charAt(val.length - 1) === a) {
+      q = a;
+    }
+  }
+  let outVal: string = newValue;
+  if (q.length > 0) {
+    outVal = `${q}${escapeForQuote(newValue, q)}${q}`;
+  } else if (yamlNeedsQuote(newValue)) {
+    outVal = `"${escapeForQuote(newValue, '"')}"`;
+  }
+  // 行尾注释和值之间必须有空白，否则 `1# c` 不是注释而是标量的一部分
+  const gap: string = trail.length > 0 || comment.trim().length === 0 ? trail : ' ';
+  return `${prefix}${lead}${outVal}${gap}${comment}`;
+}
+
+/** 段里颜色写成 0x 还是 #（平手按 Weasel 惯例写 0x；追加新键时用它定风格） */
+function blockUsesHex0x(lines: string[], b: MergeBlock): boolean {
+  let hex: number = 0;
+  let hash: number = 0;
+  for (let j = b.top ? 0 : b.start + 1; j < b.end; j++) {
+    if (MERGE_COLOR_KEYS.indexOf(lineKey(lines[j])) < 0) {
+      continue;
+    }
+    const v: string = unquote(lineValue(lines[j]));
+    if (v.startsWith('0x') || v.startsWith('0X')) {
+      hex += 1;
+    } else if (v.startsWith('#')) {
+      hash += 1;
+    }
+  }
+  return hex >= hash;
+}
+
+/** 追加新键的位置：段里最后一个实内容行之后（后面的空行/注释留给下一个段） */
+function blockInsertIndex(lines: string[], b: MergeBlock): number {
+  let last: number = b.top ? -1 : b.start;
+  for (let j = b.top ? 0 : b.start + 1; j < b.end; j++) {
+    if (stripComment(lines[j]).trim().length > 0) {
+      last = j;
+    }
+  }
+  return last + 1;
+}
+
+/**
+ * 纯文本级合并：以 existingText 为底，只改目标方案段里 MERGE_KEYS 的值。
+ * 找不到目标方案段时返回空串（调用方回退 serializeSkin 骨架写）。
+ *
+ * 不依赖任何 ArkTS 类型/文件 IO，只用字符串 —— tests/skin-merge.test.mjs 里有同算法的 JS 对照。
+ */
+export function mergeSkinYaml(existingText: string, s: Skin): string {
+  const nl: string = existingText.indexOf('\r\n') >= 0 ? '\r\n' : '\n';
+  const rawLines: string[] = existingText.split('\n');
+  const lines: string[] = [];
+  for (const r of rawLines) {
+    lines.push(r.endsWith('\r') ? r.substring(0, r.length - 1) : r);
+  }
+  while (lines.length > 0 && lines[lines.length - 1].trim().length === 0) {
+    lines.pop();
+  }
+  if (lines.length === 0) {
+    return '';
+  }
+  let block: MergeBlock | null = findSchemeBlock(lines, s.id);
+  if (block === null) {
+    block = findTopLevelBlock(lines);
+  }
+  if (block === null) {
+    return '';
+  }
+  const hex0x: boolean = blockUsesHex0x(lines, block);
+  const out: string[] = [];
+  for (const line of lines) {
+    out.push(line);
+  }
+  const append: string[] = [];
+  const from: number = block.top ? 0 : block.start + 1;
+  for (const key of MERGE_KEYS) {
+    const neutral: string = mergeValueOf(s, key);
+    if (neutral.length === 0) {
+      continue;
+    }
+    let found: boolean = false;
+    for (let j = from; j < block.end; j++) {
+      const body: string = stripComment(lines[j]);
+      if (body.trim().length === 0) {
+        continue;
+      }
+      const ind: number = indentWidth(body);
+      if (block.top ? ind !== 0 : ind <= block.startIndent) {
+        continue;
+      }
+      if (lineKey(lines[j]) !== key) {
+        continue;
+      }
+      const written: string = formatMergeValue(key, neutral, lineValue(lines[j]), hex0x);
+      out[j] = rewriteLineValue(lines[j], written);
+      found = true;
+    }
+    if (!found) {
+      const pad: string = spaces(block.childIndent);
+      append.push(`${pad}${key}: ${formatMergeValue(key, neutral, '', hex0x)}`);
+    }
+  }
+  if (append.length > 0) {
+    const at: number = blockInsertIndex(lines, block);
+    const merged: string[] = [];
+    for (let i = 0; i < out.length; i++) {
+      if (i === at) {
+        for (const a of append) {
+          merged.push(a);
+        }
+      }
+      merged.push(out[i]);
+    }
+    if (at >= out.length) {
+      for (const a of append) {
+        merged.push(a);
+      }
+    }
+    return merged.join(nl) + nl;
+  }
+  return out.join(nl) + nl;
+}
+
+/**
+ * 写皮肤文件（合并写）：目标文件已存在 → 以 existingText 为底做文本级合并，
+ * 未知键/注释/其它方案段原样保留；不存在（existingText 为空）→ 用 serializeSkin 骨架新建。
+ *
+ * @returns true = 已落盘
+ */
+export function writeSkinMerged(path: string, skin: Skin, existingText: string): boolean {
+  let text: string = '';
+  if (existingText.trim().length > 0) {
+    text = mergeSkinYaml(existingText, skin);
+    if (text.length === 0) {
+      hilog.warn(DOMAIN, TAG,
+        'merge skin %{public}s: 文件里没有可定位的方案段，退回骨架写（该文件里的未知字段会丢）', path);
+      text = serializeSkin(skin);
+    }
+  } else {
+    text = serializeSkin(skin);
+  }
+  try {
+    const file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+    fs.writeSync(file.fd, text);
+    fs.fsyncSync(file.fd);
+    fs.closeSync(file);
+  } catch (e) {
+    hilog.error(DOMAIN, TAG, 'write skin %{public}s failed: %{public}s', path, (e as BusinessError).message);
+    return false;
+  }
+  return true;
 }
 
 /** 取某个皮肤的可编辑文本（与写盘格式一致，可直接贴回 Weasel/Squirrel） */
@@ -1331,7 +1809,13 @@ function safeId(id: string): string {
   return out.length > 0 ? out : 'skin';
 }
 
-/** 写一个方案到 custom 目录，返回最终 id（与内置 id 冲突时加 u_ 前缀） */
+/**
+ * 写一个方案到 custom 目录，返回最终 id（与内置 id 冲突时加 u_ 前缀）。
+ *
+ * 目标文件已经存在时走**合并写**（writeSkinMerged）：用户从 Weasel 拷来的文件里
+ * 我们不认识的键（shadow_color / hilited_* / author / style/* …）、注释、别的方案段
+ * 全部原样保留，只更新目标方案段里我们管得着的键。文件不存在时仍用 serializeSkin 骨架新建。
+ */
 export function saveCustomSkin(context: common.Context, skin: Skin): string {
   const dir: string = skinDir(context);
   ensureDir(dir);
@@ -1342,16 +1826,20 @@ export function saveCustomSkin(context: common.Context, skin: Skin): string {
   const path: string = `${dir}/${id}.yaml`;
   const tags: Skin = cloneSkin(skin);
   tags.id = id;
+  let existing: string = '';
   try {
-    const file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
-    fs.writeSync(file.fd, serializeSkin(tags));
-    fs.fsyncSync(file.fd);
-    fs.closeSync(file);
-    hilog.info(DOMAIN, TAG, 'saved custom skin %{public}s', id);
+    if (fs.accessSync(path)) {
+      existing = fs.readTextSync(path);
+    }
   } catch (e) {
-    hilog.error(DOMAIN, TAG, 'save custom skin failed: %{public}s', (e as BusinessError).message);
+    existing = '';
+  }
+  if (!writeSkinMerged(path, tags, existing)) {
+    hilog.error(DOMAIN, TAG, 'save custom skin failed: %{public}s', id);
     return '';
   }
+  hilog.info(DOMAIN, TAG, 'saved custom skin %{public}s (%{public}s)',
+    id, existing.length > 0 ? 'merged' : 'new');
   return id;
 }
 
@@ -1479,12 +1967,17 @@ function loadSkinDir(context: common.Context): Skin[] {
       const text: string = fs.readTextSync(`${dir}/${n}`);
       // 我们新写出的文件带 source 标记、颜色是 0xBBGGRR；Weasel/Squirrel 拷来的文件同样是 0xBBGGRR；
       // 旧版本我们写的是「顶层 id: + 0xRRGGBB」，按旧格式读，避免升级后红蓝互换。
+      const flat: Map<string, string> = flattenYaml(text);
       const writtenByUs: boolean = text.indexOf(MARKER_LINE) >= 0;
-      const legacyFormat: boolean = !writtenByUs && flattenYaml(text).has('id');
+      const legacyFormat: boolean = !writtenByUs && flat.has('id');
+      // color_format: argb/rgba 的文件例外：它声明了自己的 0x 顺序，不能再按 BGR 换位
+      const rgbFormat: boolean = !legacyFormat && declaresRgbColorFormat(flat);
       if (legacyFormat) {
         hilog.info(DOMAIN, TAG, 'legacy skin file %{public}s (0xRRGGBB) read as legacy', n);
+      } else if (rgbFormat) {
+        hilog.info(DOMAIN, TAG, 'skin file %{public}s declares rgb color_format', n);
       }
-      const parsed: SkinParseResult = parseSkinText(text, true, !legacyFormat);
+      const parsed: SkinParseResult = parseSkinText(text, true, !(legacyFormat || rgbFormat));
       for (const s of parsed.skins) {
         out.push(s);
       }
@@ -1536,9 +2029,20 @@ function applyStyleDefaults(flat: Map<string, string>): void {
   if (fp > 0) {
     styleDefaults.fontPoint = fp;
   }
+  // 圆角缺省链：style/corner_radius > style/layout/round_corner（Weasel 官方位置）> 默认 6
   const r: number = toNumber(get('style/corner_radius'));
   if (r > 0) {
     styleDefaults.radius = r;
+  } else {
+    const rr: number = toNumber(get('style/layout/round_corner'));
+    if (rr > 0) {
+      styleDefaults.radius = rr;
+    }
+  }
+  // 外框宽度：Weasel 官方位置是 style/layout/border_width；方案内 border_width 优先（见 schemesFromFlat）
+  const bw: string | undefined = get('style/layout/border_width');
+  if (bw !== undefined && rawString(bw).length > 0) {
+    styleDefaults.borderWidth = toNumber(bw);
   }
   const h: string | undefined = get('style/horizontal');
   if (h !== undefined && rawString(h).length > 0) {
