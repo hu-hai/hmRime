@@ -1,11 +1,19 @@
 /**
- * 用户设置（候选数 / 字号 / 深浅色 / 注释）。
+ * 用户设置（候选数 / 字号 / 深浅色 / 注释 / 方案 / 皮肤 id / 维护请求序号）。
  *
- * 存储：`<应用级 filesDir>/rime-user/default.custom.yaml` —— **就是 librime 官方的补丁文件**
- * （CustomizationGuide.md「在用戶目錄建立文檔 default.custom.yaml」）。这样用户从
- * Rime 其它平台拷过来的 `default.custom.yaml` 原样放进去就能用，我们只是额外往里写
- * `hmrime/*` 私有键（librime 不读，给面板用），所有写盘都走 RimeConfigWriter 的合并式
- * 原子写，不会冲掉用户自己的补丁与注释。
+ * 存储分两份，职责不混（契约见 `docs/配置键表.md`）：
+ *
+ *  1. `<应用级 filesDir>/rime-user/hmrime.custom.yaml` —— **本文件**，我们自有的键
+ *     （`hmrime/input/*`、`hmrime/look/*`、`hmrime/req/*`，见 `HmrimeConfig.ets`）。
+ *     名字符合官方 `<name>.custom.yaml` 规范（补随包的 `hmrime.yaml`），所以既是
+ *     「我们唯一的一份设置」也是 librime 眼里合法但不解释的补丁。
+ *  2. `<应用级 filesDir>/rime-user/default.custom.yaml` —— librime 官方补丁，用户手写。
+ *     我们只写**引擎键**：`menu/page_size`、`schema_list`、`style/color_scheme(_dark)`；
+ *     另有一版镜像（`MIRROR_V1_KEYS`）把老位置的 `hmrime/*` / `style/hmrime_*` 继续
+ *     写着，供降级/老扩展进程读。所有写盘都走 RimeConfigWriter 的合并式原子写，
+ *     不会冲掉用户自己的补丁与注释。
+ *
+ * 读顺序：新文件 → 老键兜底（`default.custom.yaml` 里残留的 `hmrime/*`）→ DEFAULT_SETTINGS。
  *
  * 为什么不用 preferences：鸿蒙的 preferences 是按进程缓存的，设置页（UIAbility 进程）
  * 写进去的值，输入法扩展进程（另一个进程）读不到——真机实测扩展侧一直读到默认值
@@ -14,12 +22,15 @@
  * 两个进程的 `context.filesDir` 在真机上并不相同（扩展是 .../haps/entry/files，
  * 应用级是 .../base/files），直接用它就是两份账。
  *
- * 兼容：老版本把设置写在 `<filesDir>/hmrime.custom.yaml`（不是 librime 认识的名字），
- * 首次读取时做一次迁移：合并 shared 版 patch 与旧文件 patch（旧值优先）写进新文件，
- * 旧文件改名 `.migrated` 留档（不删，便于回滚）。
+ * 兼容：更老的版本把设置写在 `<filesDir>/hmrime.custom.yaml`（自造文件名、没有同名 base），
+ * 首次读取时做一次迁移：合并 shared 版 patch 与旧文件 patch（旧值优先）写进
+ * `default.custom.yaml`，旧文件改名 `.migrated` 留档（不删，便于回滚）。
  *
- * 生效：扩展每 2s 轮询一次 loadSettings()，面板每次 tick 读内存缓存 + 版本号，
- * 文件一变版本号就 +1，面板随即重绘。
+ * 生效（2026-12-15 之后**不再轮询**，别再引入）：扩展进程 `loadSettings()` 读一次 +
+ * `requestSettings()` 冷启动兜底；此后只由公共事件 `SETTINGS_EVENT` 触发 apply
+ * （`InputMethodExtAbility.startSettingsPolling` 名字没改，但内部只读一次）。
+ * 面板每次 tick 读内存缓存 + `settingsVersion()` 版本号，文件一变版本号就 +1，随即重绘。
+ * 轮询会把设置页刚推过来的值又覆盖回文件里的旧值（真机踩过），不要为任何新文件恢复轮询。
  */
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { commonEventManager } from '@kit.BasicServicesKit';
@@ -29,6 +40,10 @@ import { BUILTIN_SCHEMA_IDS, DEFAULT_CUSTOM, PatchBlock, atomicWriteText, ensure
   patchUserDefault, readPatchBlocks, rimeFilesRoot, stripComment, unquote, userDefaultCustomPath,
   rimeUserDir, rimeSharedDir, readTextOrEmpty } from './RimeConfigWriter';
 import { DEFAULT_SKIN_ID, pairedDarkIdOf, skinPayload } from './Skin';
+import { HMRIME_VERSION, HmrimeField, HmrimeRaw, KEY_ASCII, KEY_CANDIDATE_LIMIT, KEY_CLEAR_SEQ, KEY_COMMENT,
+  KEY_DARK_MODE, KEY_DEPLOY_SEQ, KEY_FONT_POINT, KEY_FUZZY, KEY_LAYOUT, KEY_LEARN, KEY_PUNCT, KEY_RESET_SEQ,
+  KEY_SCHEMA, KEY_SIMPLIFIED, KEY_SKIN_DARK, KEY_SKIN_LIGHT, hmrimeCustomPath, readHmrimeRaw,
+  writeHmrime } from './HmrimeConfig';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/Settings';
@@ -36,6 +51,16 @@ const TAG = 'HmRime/Settings';
 const FILE_NAME = DEFAULT_CUSTOM;
 /** 老版本的自造文件名，只用于迁移 */
 const LEGACY_FILE_NAME = 'hmrime.custom.yaml';
+
+/**
+ * 镜像双写开关（`docs/配置键表.md` §6.7）：true 期间除新文件外，还把等价的老键写回
+ * `default.custom.yaml`（`menu/page_size`、`style/color_scheme(_dark)`、`style/hmrime_*`、
+ * `hmrime/*`），保证「回退到旧版本 HAP」或「老扩展进程还没升级」时设置不丢。
+ *
+ * 什么时候可以改成 false：新版本发出去一个发布周期（用户覆盖面过了），且
+ * `docs/配置键表.md` 里老键小节删掉之后。改成 false 后**只读**老键，绝不删用户文件里的老键。
+ */
+export const MIRROR_V1_KEYS: boolean = true;
 
 /** 新建设置文件时写在最前面的说明注释（用户看得见，也说明这是官方补丁文件） */
 const HEADER_LINES: string[] = [
@@ -344,78 +369,109 @@ function indentOfLine(line: string): number {
   return n;
 }
 
-/** 把一个键值写进设置；key 已去掉 `patch/` 前缀（如 `menu/page_size`） */
+/**
+ * 把一个键值写进设置；key 已去掉 `patch/` 前缀（如 `menu/page_size`）。
+ *
+ * 同时认三种口径（保证「新文件 → 老键兜底」这条读链只需要一个解析器）：
+ *  - v2 键：`hmrime/input/*`、`hmrime/look/*`、`hmrime/req/*`（见 HmrimeConfig.ets）；
+ *  - 当前代码在写的 key（`hmrime/*`、`style/hmrime_*`、`menu/page_size`、`style/color_scheme`）；
+ *  - 更老的历史键名（`hmrime/font`、`hmrime/skin`、`hmrime/dark_mode`），不读用户就丢设置。
+ */
 function applySettingValue(out: RimeSettings, key: string, value: string): void {
-  if (key === 'hmrime/candidate_limit') {
-    // 显示层上限（真正的用户设置）。1–9，与官方 menu/page_size 的取值范围一致
+  if (key === KEY_CANDIDATE_LIMIT || key === 'hmrime/candidate_limit' || key === 'menu/page_size') {
+    // 三个写法是同一个值：显示页 = 引擎页（翻页走引擎 page_next/page_prev）。
+    // 老配置只有 menu/page_size 也能读进来；1–9 与官方取值范围一致。
     out.candidateLimit = clampInt(Number(value), 1, 9, DEFAULT_SETTINGS.candidateLimit);
-  } else if (key === 'menu/page_size') {
-    // menu/page_size 与 hmrime/candidate_limit 是同一个值的两个写法：引擎页 = 显示页
-    // （翻页走引擎），写文件时两键都写、值相同。老配置只有 menu/page_size 也能读进来。
-    out.candidateLimit = clampInt(Number(value), 1, 9, DEFAULT_SETTINGS.candidateLimit);
-  } else if (key === 'style/hmrime_font_point') {
+  } else if (key === KEY_FONT_POINT || key === 'style/hmrime_font_point' || key === 'hmrime/font') {
     out.fontSize = clampInt(Number(value), 12, 24, DEFAULT_SETTINGS.fontSize);
-  } else if (key === 'style/hmrime_dark_mode') {
+  } else if (key === KEY_DARK_MODE || key === 'style/hmrime_dark_mode' || key === 'hmrime/dark_mode') {
     out.darkMode = normalize(value);
-  } else if (key === 'style/hmrime_layout') {
+  } else if (key === KEY_LAYOUT || key === 'style/hmrime_layout' || key === 'hmrime/layout') {
     out.layout = value === LAYOUT_VERTICAL ? LAYOUT_VERTICAL : LAYOUT_HORIZONTAL;
-  } else if (key === 'style/color_scheme') {
+  } else if (key === KEY_SKIN_LIGHT || key === 'hmrime/skin') {
+    // 皮肤**只存 id**，方案本体在皮肤库（Skin.customCandidates）。
+    // 注意：老键 `hmrime/skin_light` / `hmrime/skin_dark` 存的是 base64 调色板快照，
+    // 不是 id，不映射到这两个键（见下一条分支）。
     if (value.length > 0) {
       out.skin = value;
     }
-  } else if (key === 'hmrime/simplified') {
+  } else if (key === KEY_SKIN_DARK) {
+    // 配对深色皮肤 id：**空串/缺失 = 按命名约定自动推导**（pairedDarkIdOf(skin_light)），
+    // 非空 = 用户显式指定的独立深色皮肤。本轮没有对应的设置项：面板配色仍按 skin 推导，
+    // 写盘时空串不覆盖用户手写的非空值（HmrimeConfig 里那条规则），所以这里读到只做兼容忽略。
+  } else if (key === 'style/color_scheme') {
+    // 「用户声明」：仅当新键 hmrime/look/skin_light 缺失时才生效——解析顺序是
+    // 老文件先、新文件后覆盖，所以这里照读、新键出现时自然被覆盖掉。
+    if (value.length > 0) {
+      out.skin = value;
+    }
+  } else if (key === 'hmrime/simplified' || key === KEY_SIMPLIFIED) {
     out.simplified = value === 'true';
-  } else if (key === 'hmrime/punct') {
+  } else if (key === 'hmrime/punct' || key === KEY_PUNCT) {
     out.punct = value === 'true';
-  } else if (key === 'hmrime/ascii') {
+  } else if (key === 'hmrime/ascii' || key === KEY_ASCII) {
     out.ascii = value === 'true';
-  } else if (key === 'hmrime/comment') {
+  } else if (key === 'hmrime/comment' || key === KEY_COMMENT) {
     out.showComment = value === 'true';
-  } else if (key === 'hmrime/learn') {
+  } else if (key === 'hmrime/learn' || key === KEY_LEARN) {
     out.learn = value === 'true';
-  } else if (key === 'hmrime/fuzzy') {
+  } else if (key === 'hmrime/fuzzy' || key === KEY_FUZZY) {
     out.fuzzy = value === 'true';
-  } else if (key === 'hmrime/schema') {
+  } else if (key === 'hmrime/schema' || key === KEY_SCHEMA) {
     if (value.length > 0) {
       out.schema = value;
     }
   } else if (key === 'hmrime/skin_light') {
+    // 老方案的 base64 调色板（跨进程通道）。不是 id，**不迁移到 hmrime/look/skin_light**；
+    // 读到仍按旧语义收下（老文件里的面板配色还要能还原），但本轮不再写它。
     out.skinLight = value;
   } else if (key === 'hmrime/skin_dark') {
     out.skinDark = value;
-  } else if (key === 'hmrime/deploy_seq') {
+  } else if (key === 'hmrime/deploy_seq' || key === KEY_DEPLOY_SEQ) {
     out.deploySeq = Number(value) || 0;
-  } else if (key === 'hmrime/reset_seq') {
+  } else if (key === 'hmrime/reset_seq' || key === KEY_RESET_SEQ) {
     out.resetSeq = Number(value) || 0;
-  } else if (key === 'hmrime/clear_seq') {
+  } else if (key === 'hmrime/clear_seq' || key === KEY_CLEAR_SEQ) {
     out.clearSeq = Number(value) || 0;
   }
 }
 
+/** 一次解析的完整结果（设置 + 本次出现的叶子键 + 容器键） */
+interface ParsedPatch {
+  settings: RimeSettings;
+  /** 本次解析到过的叶子键（`patch/` 已剥），写回时判断「文件里有没有这个键」 */
+  keys: string[];
+  /** 本次解析到过的容器键（`schema_list:` 这类），自愈分支用它判断文件里到底有没有 */
+  containers: string[];
+}
+
 /**
- * 解析 `rime-user/default.custom.yaml`（官方补丁文件）里我们关心的键。
+ * 解析一份补丁文本（`default.custom.yaml` 与新文件 `hmrime.custom.yaml` 共用）。
  *
  * 格式固定成 rime 的 patch 风格，只支持本项目用到的子集，目的是让「设置窗口」和
  * 「配置文件」是同一份真相：用户手改这个文件，下次打开设置窗口 / 下次重新部署都按文件走。
  *
- * 两种常见写法都要认（用户从其它平台拷来的文件两种都有）：
+ * 两种常见写法都要认（用户从其它平台拷来的文件两种都有），v2 的键还能是嵌套写法：
  *
  *   # 扁平写法（本应用自己写出来的）
  *   patch:
  *     menu/page_size: 7
- *     style/hmrime_layout: vertical
+ *     hmrime/input/layout: vertical
  *
  *   # 嵌套写法（Rime 官方示例/手动编辑常见）
  *   patch:
  *     menu:
  *       page_size: 7
- *     style:
- *       hmrime_layout: vertical
+ *     hmrime:
+ *       input:
+ *         layout: vertical
+ *
+ * 返回的 keys/containers 不再是模块级变量，避免「解析 A 文件把 B 文件的 seenKeys 冲掉」
+ * （双文件后这个坑必须堵上：writeSettings 要同时知道两份文件各自有哪些键）。
  */
-function parse(text: string): RimeSettings {
-  // 本次解析到过哪些「叶子键」（patch/ 前缀已剥掉），写回时用来判断哪些键文件里根本没有
-  seenKeys = [];
-  seenContainerKeys = [];
+function parseDetailed(text: string): ParsedPatch {
+  const keys: string[] = [];
+  const containers: string[] = [];
   const out: RimeSettings = {
     candidateLimit: DEFAULT_SETTINGS.candidateLimit,
     fontSize: DEFAULT_SETTINGS.fontSize,
@@ -461,11 +517,11 @@ function parse(text: string): RimeSettings {
       stack.push(key);
       indents.push(ind);
       // schema_list 的子项全是 `- schema: x` 列表项，循环里被当「不是键」跳过，
-      // 所以叶子键里永远看不到 schema_list（见上面 431 行的 continue）。单独记一份容器键：
+      // 所以叶子键里永远看不到 schema_list。单独记一份容器键：
       // 否则「列表写法、内容完全正常」的补丁会被 loadSettings 当成缺 schema_list，
       // 每次冷启动都用内存默认值重写一遍（2026-12-15 真机：选笔画→重启→回全拼）。
-      if (seenContainerKeys.indexOf(key) < 0) {
-        seenContainerKeys.push(key);
+      if (containers.indexOf(key) < 0) {
+        containers.push(key);
       }
       continue;
     }
@@ -474,10 +530,18 @@ function parse(text: string): RimeSettings {
     if (path.startsWith('patch/')) {
       path = path.substring(6);
     }
-    seenKeys.push(path);
+    keys.push(path);
     applySettingValue(out, path, value);
   }
-  return out;
+  return { settings: out, keys: keys, containers: containers } as ParsedPatch;
+}
+
+/** 解析并把「本次出现过的键」记到模块状态里（loadSettings 的自愈/写回要用） */
+function parse(text: string): RimeSettings {
+  const parsed: ParsedPatch = parseDetailed(text);
+  seenKeys = parsed.keys;
+  seenContainerKeys = parsed.containers;
+  return parsed.settings;
 }
 
 
@@ -512,18 +576,32 @@ export function loadSettings(context: common.Context, force: boolean = false): R
       return cache;
     }
   }
+  // 自有配置（v2）：另一份文件，读不到/读坏了都不影响这里继续兜底
+  const raw: HmrimeRaw = readHmrimeRaw(context);
   // 用「文件内容」而不是 mtime/size 判断变化：文件只有百来字节，
   // 而 mtime 只到秒、size 又常常相同，连续改动会被判成“没变”而读到旧缓存。
-  if (text === lastText) {
+  // 两份文件都要盖住：只比 default.custom.yaml 的话，hmrime.custom.yaml 里的改动
+  // （另一进程写的、或用户手改的）会被当成「没变」而一直读旧缓存。
+  const combined: string = text + '\u0000' + raw.text;
+  if (combined === lastText) {
     return cache;
   }
   try {
-    lastText = text;
-    cache = parse(text);
+    lastText = combined;
+    const parsed: ParsedPatch = parseDetailed(text);
+    seenKeys = parsed.keys;
+    seenContainerKeys = parsed.containers;
+    cache = parsed.settings;
+    // 读顺序（Q4「保留一个兜底版本」）：新文件 → 老键（default.custom.yaml）→ DEFAULT_SETTINGS。
+    // 老键已经由上面的 parse 填进 cache，这里只用新文件里**真的写着**的键覆盖，
+    // 所以新文件缺失的键自动回落到老键，老键也没有就保持默认值。
+    applyHmrimeEntries(cache, raw.entries);
     stamp = fileStamp(path);
     version++;
-    hilog.info(DOMAIN, TAG, 'loaded limit=%{public}d size=%{public}d dark=%{public}s comment=%{public}s schema=%{public}s',
-      cache.candidateLimit, cache.fontSize, cache.darkMode, String(cache.showComment), cache.schema);
+    hilog.info(DOMAIN, TAG,
+      'loaded limit=%{public}d size=%{public}d dark=%{public}s comment=%{public}s schema=%{public}s hmrime=%{public}s',
+      cache.candidateLimit, cache.fontSize, cache.darkMode, String(cache.showComment), cache.schema,
+      raw.exists ? ('v' + raw.version) : 'missing');
     // 自愈：用户目录的 default.custom.yaml 遮蔽了 shared 版，一旦它没有 schema_list，
     // librime 就回落到上游 default.yaml（bopomofo/cangjie5/…）→ `missing input schema`。
     // 只落盘不广播（persistSettings），避免「写盘→广播→再进来」的自我循环。
@@ -535,7 +613,7 @@ export function loadSettings(context: common.Context, force: boolean = false): R
       // 「随包但未部署」≠「配置坏了」：用户刚在设置页选了随包方案（如 stroke），它按设计
       // 就不在 schema_list 里，等引擎首次懒编译。此时若按自愈逻辑用内存值重写，会把
       // hmrime/schema 一并抹成默认 double_pinyin（2026-12-15 真机：选笔画→重启→回全拼）。
-      const pending: string = pendingLazySchema(context, text);
+      const pending: string = pendingLazySchema(context, text + '\n' + raw.text);
       if (pending.length > 0) {
         hilog.info(DOMAIN, TAG,
           'restore schema %{public}s pending lazy (rawfile has it, no build artifact), heal skipped (keys=%{public}s)',
@@ -566,10 +644,50 @@ export function loadSettings(context: common.Context, force: boolean = false): R
         stamp = fileStamp(path);
       }
     }
+    // v2 迁移：首次读到老格式（新文件缺失或 version<2）时，把内存里的设置落一份 v2 到
+    // hmrime.custom.yaml（并镜像老键）。每进程最多一次；写规则本身幂等（写第二次不产生
+    // diff、不碰文件），所以不会退回「每 5 秒重写导致部署指纹变化」的老 bug。
+    migrateHmrimeOnce(context, raw);
   } catch (e) {
     hilog.warn(DOMAIN, TAG, 'read failed: %{public}s', String(e));
   }
   return cache;
+}
+
+/** 把 v2 文件里出现的键值套到设置上（只套**出现过的**键，缺失的保留老位置的值） */
+function applyHmrimeEntries(out: RimeSettings, entries: HmrimeField[]): void {
+  for (const e of entries) {
+    applySettingValue(out, e.key, e.value);
+  }
+}
+
+/**
+ * 本进程是否已经做过 v2 迁移（只做一次：真机教训——重复写盘会让部署指纹一直变）。
+ */
+let hmrimeMigrated: boolean = false;
+
+/**
+ * v1 → v2 迁移：把当前内存里的设置按 v2 键结构落盘（新文件 + 老键镜像）。
+ *
+ * 幂等性由两层保证：① 每进程只跑一次；② `writeHmrime` 只写值有变化的键（full 走全量，
+ * 但第二次读到的已经是 version 2，不会进 full）。所以第二次启动不会再动文件。
+ */
+function migrateHmrimeOnce(context: common.Context, raw: HmrimeRaw): void {
+  if (hmrimeMigrated) {
+    return;
+  }
+  hmrimeMigrated = true;
+  if (raw.exists && raw.version >= HMRIME_VERSION && !raw.broken) {
+    return;
+  }
+  if (raw.broken) {
+    // 坏文件已经在 readHmrimeRaw 里改名 `.bak` 并 warn 过：这里只把新值写回去，
+    // 让设置页能接着用（用户原文件在 .bak 里，没有静默丢弃）。
+    hilog.warn(DOMAIN, TAG, 'hmrime custom broken, backup kept, rewriting with defaults+legacy keys');
+  }
+  const ok: boolean = persistSettings(context, cache);
+  hilog.info(DOMAIN, TAG, 'hmrime custom migrated to v%{public}d (ok=%{public}s existed=%{public}s old_v=%{public}d)',
+    HMRIME_VERSION, String(ok), String(raw.exists), raw.version);
 }
 
 /**
@@ -750,11 +868,29 @@ export function persistSettings(context: common.Context, next: RimeSettings): bo
   return writeSettings(context, next, false);
 }
 
-/** 把设置拆成 patch 块（每块 = 一行键 + 它的值，缩进两格） */
-function settingsBlocks(s: RimeSettings): PatchBlock[] {
+/**
+ * 引擎键：**永远**写在 `default.custom.yaml` 里（librime 直接读，跟我们的配置文件无关）。
+ *
+ * 目前只有 `menu/page_size`：它和 `hmrime/input/candidate_limit` 是同一个值的两种写法
+ * （引擎页 = 显示页，翻页走引擎 page_next/page_prev），改候选数时两边一起对齐。
+ */
+function engineBlocks(s: RimeSettings): PatchBlock[] {
   const out: PatchBlock[] = [
-    // 引擎页 = 显示页（翻页走引擎 page_next/page_prev）：两个键写同一个值，后者是用户设置
-    { key: 'menu/page_size', lines: ['  menu/page_size: ' + s.candidateLimit] } as PatchBlock,
+    { key: 'menu/page_size', lines: ['  menu/page_size: ' + s.candidateLimit] } as PatchBlock
+  ];
+  return out;
+}
+
+/**
+ * 镜像老键：`MIRROR_V1_KEYS` 期间跟着写进 `default.custom.yaml`，保证回退到旧版本 HAP
+ * （或老扩展进程还没升级）时设置不丢。置 false 后这些键**只读不写**，绝不删除用户文件里
+ * 已有的老键（让用户自己清理）。
+ *
+ * 其中 `style/color_scheme(_dark)` 是 librime/Weasel 口径的皮肤声明；新文件里的
+ * `hmrime/look/skin_light` 才是权威设置，镜像只为老读法不失效。
+ */
+function mirrorBlocks(s: RimeSettings): PatchBlock[] {
+  const out: PatchBlock[] = [
     { key: 'hmrime/candidate_limit', lines: ['  hmrime/candidate_limit: ' + s.candidateLimit] } as PatchBlock,
     { key: 'style/color_scheme', lines: ['  style/color_scheme: ' + s.skin] } as PatchBlock,
     { key: 'style/hmrime_font_point', lines: ['  style/hmrime_font_point: ' + s.fontSize] } as PatchBlock,
@@ -765,8 +901,9 @@ function settingsBlocks(s: RimeSettings): PatchBlock[] {
     { key: 'hmrime/ascii', lines: ['  hmrime/ascii: ' + String(s.ascii)] } as PatchBlock,
     { key: 'hmrime/comment', lines: ['  hmrime/comment: ' + String(s.showComment)] } as PatchBlock,
     { key: 'hmrime/learn', lines: ['  hmrime/learn: ' + String(s.learn)] } as PatchBlock,
-    { key: 'hmrime/fuzzy', lines: ['  hmrime/fuzzy: ' + String(s.fuzzy)] } as PatchBlock,
+    { key: 'hmrime/fuzzy', lines: ['  hmrime/fuzzy: ' + String(s.fuzzy === true)] } as PatchBlock,
     { key: 'hmrime/schema', lines: ['  hmrime/schema: ' + s.schema] } as PatchBlock,
+    // base64 调色板快照：跨进程通道的老载体（Q2 探测结论出来前保持原样，别删也别新增键）
     { key: 'hmrime/skin_light', lines: ['  hmrime/skin_light: ' + (s.skinLight ?? '')] } as PatchBlock,
     { key: 'hmrime/skin_dark', lines: ['  hmrime/skin_dark: ' + (s.skinDark ?? '')] } as PatchBlock,
     { key: 'hmrime/deploy_seq', lines: ['  hmrime/deploy_seq: ' + (s.deploySeq ?? 0)] } as PatchBlock,
@@ -780,6 +917,34 @@ function settingsBlocks(s: RimeSettings): PatchBlock[] {
     out.push({ key: 'style/color_scheme_dark', lines: ['  style/color_scheme_dark: ' + darkId] } as PatchBlock);
   }
   return out;
+}
+
+/**
+ * 新文件（`rime-user/hmrime.custom.yaml`）里的键值，顺序 = 写盘顺序。
+ *
+ * `hmrime/look/skin_dark` 写空串 = 「按命名约定自动推导」（等于 `pairedDarkIdOf(skin)`）；
+ * 用户手写了非空值表示显式指定独立深色皮肤，写盘时**不覆盖**（HmrimeConfig 的
+ * 「空串不盖非空」规则），本轮也不参与推导（面板仍按 skin 推导，保持行为不变）。
+ */
+function hmrimeFieldsOf(s: RimeSettings): HmrimeField[] {
+  return [
+    { key: KEY_CANDIDATE_LIMIT, value: String(s.candidateLimit) } as HmrimeField,
+    { key: KEY_LAYOUT, value: s.layout } as HmrimeField,
+    { key: KEY_ASCII, value: String(s.ascii) } as HmrimeField,
+    { key: KEY_SIMPLIFIED, value: String(s.simplified) } as HmrimeField,
+    { key: KEY_PUNCT, value: String(s.punct) } as HmrimeField,
+    { key: KEY_LEARN, value: String(s.learn) } as HmrimeField,
+    { key: KEY_FUZZY, value: String(s.fuzzy === true) } as HmrimeField,
+    { key: KEY_COMMENT, value: String(s.showComment) } as HmrimeField,
+    { key: KEY_SCHEMA, value: s.schema } as HmrimeField,
+    { key: KEY_FONT_POINT, value: String(s.fontSize) } as HmrimeField,
+    { key: KEY_DARK_MODE, value: s.darkMode } as HmrimeField,
+    { key: KEY_SKIN_LIGHT, value: s.skin } as HmrimeField,
+    { key: KEY_SKIN_DARK, value: '' } as HmrimeField,
+    { key: KEY_DEPLOY_SEQ, value: String(s.deploySeq ?? 0) } as HmrimeField,
+    { key: KEY_RESET_SEQ, value: String(s.resetSeq ?? 0) } as HmrimeField,
+    { key: KEY_CLEAR_SEQ, value: String(s.clearSeq ?? 0) } as HmrimeField
+  ];
 }
 
 /**
@@ -899,8 +1064,8 @@ function writeSettings(context: common.Context, next: RimeSettings, broadcast: b
     clearSeq: next.clearSeq ?? 0
   };
   const path: string = userDefaultCustomPath(context);
+  const hmPath: string = hmrimeCustomPath(context);
   const exists: boolean = fileExists(path);
-  const all: PatchBlock[] = settingsBlocks(clean);
   // 文件里压根没有的键要补上：导入的 default.custom.yaml 可能只带 menu/page_size，
   // 而 hmrime/* 默认值（简繁、标点…）只存在于文件里，缺了就会变成「界面显示简体、
   // 输出繁体」。只补缺键，不动文件里已有的值。
@@ -924,8 +1089,9 @@ function writeSettings(context: common.Context, next: RimeSettings, broadcast: b
   if (exists) {
     try {
       const text: string = fs.readTextSync(path);
-      onDisk = parse(text);
-      present = seenKeys;
+      const parsed: ParsedPatch = parseDetailed(text);
+      onDisk = parsed.settings;
+      present = parsed.keys;
       hasListOnDisk = /(^|\n)[ \t]*schema_list:/.test(text);
       const pageSize: string = numericValueAfter(text, 'menu/page_size');
       const limitKey: string = numericValueAfter(text, 'hmrime/candidate_limit');
@@ -941,6 +1107,11 @@ function writeSettings(context: common.Context, next: RimeSettings, broadcast: b
   const base: RimeSettings = onDisk !== null ? onDisk : cache;
   cache = clean;
   version++;
+  // 默认补丁文件只放两类键：引擎键（永远）+ 老键镜像（MIRROR_V1_KEYS 期间）。
+  // 我们的自有设置已经搬到 hmrime.custom.yaml，这里不再新增 hmrime 语义键。
+  const all: PatchBlock[] = MIRROR_V1_KEYS
+    ? engineBlocks(clean).concat(mirrorBlocks(clean))
+    : engineBlocks(clean);
   // 文件不存在时全量写（首启就要有全部键，否则面板/librime 各用各的默认值）；
   // 文件存在时只写变化的键 + 文件里缺的键，其余键（含用户自己写的页面之外的补丁）原样保留。
   const items: PatchBlock[] = exists
@@ -970,9 +1141,16 @@ function writeSettings(context: common.Context, next: RimeSettings, broadcast: b
     hilog.error(DOMAIN, TAG, 'save failed: %{public}s', path);
     return false;
   }
+  // 自有配置（唯一权威副本）：原子写 + 只写变化的键；文件缺失/老格式时整份落盘。
+  // 失败不回滚默认补丁（镜像/引擎键已经写进去了，下次保存会再试），但要打出来：
+  // 设置页读的是这份文件，写失败意味着「面板看得到、设置页看不到」。
+  const hmOk: boolean = writeHmrime(context, hmrimeFieldsOf(clean), hmrimeFieldsOf(DEFAULT_SETTINGS));
+  if (!hmOk) {
+    hilog.error(DOMAIN, TAG, 'hmrime custom save failed: %{public}s', hmPath);
+  }
   stamp = fileStamp(path);
   try {
-    lastText = fs.readTextSync(path);
+    lastText = fs.readTextSync(path) + '\u0000' + readTextOrEmpty(hmPath);
   } catch (e) {
     lastText = '';
   }
@@ -980,13 +1158,13 @@ function writeSettings(context: common.Context, next: RimeSettings, broadcast: b
   if (lastText.length > 0) {
     hilog.info(DOMAIN, TAG, 'schema_list now=[%{public}s]', schemaIdsInUserPatch(lastText).join(','));
   }
-  hilog.info(DOMAIN, TAG, 'saved limit=%{public}d size=%{public}d dark=%{public}s schema=%{public}s keys=%{public}s',
+  hilog.info(DOMAIN, TAG, 'saved limit=%{public}d size=%{public}d dark=%{public}s schema=%{public}s keys=%{public}s hmrime_ok=%{public}s',
     clean.candidateLimit, clean.fontSize, clean.darkMode, clean.schema,
-    items.map((b: PatchBlock) => b.key).join(','));
+    items.map((b: PatchBlock) => b.key).join(','), String(hmOk));
   if (broadcast) {
     publishSettings(clean);
   }
-  return true;
+  return ok && hmOk;
 }
 
 /** 恢复默认（设置页「恢复默认」按钮） */

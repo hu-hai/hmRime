@@ -423,13 +423,15 @@ test('随包 default.yaml / default.custom.yaml 的 schema_list 不含 fuzhu', (
   }
 });
 
-test('EngineData DATA_VERSION=43、与 MANIFEST dataVersion 同源，files=16 / prebuild 仍 7 项', () => {
+test('EngineData DATA_VERSION=43、与 MANIFEST dataVersion 同源，files=17 / prebuild 仍 7 项', () => {
   const eng = repoText(ETS_COMMON + 'EngineData.ets');
   assert.ok(/const DATA_VERSION = '43';/.test(eng), "EngineData.ets 的 DATA_VERSION 应为 '43'");
   const man = JSON.parse(repoText(RIME + 'MANIFEST.json'));
-  assert.equal(man.dataVersion, 'd817863c4084a', 'MANIFEST.dataVersion 变了就要同步确认 EngineData 的兜底');
-  // 2026-12-15 B 方案：fuzhu 的 schema/dict 移出随包，files 18→16。
-  assert.equal(man.files.length, 16, `MANIFEST.files 应为 16 项（fuzhu 两个 yaml 已移出），实际 ${man.files.length}`);
+  // 2026-12-16 E1：新增 hmrime.yaml（自有配置的 base），files 16→17，数据指纹随之变化。
+  assert.equal(man.dataVersion, 'd727159abc06b', 'MANIFEST.dataVersion 变了就要同步确认 EngineData 的兜底');
+  // 2026-12-15 B 方案：fuzhu 的 schema/dict 移出随包，files 18→16；E1 又加回 hmrime.yaml → 17。
+  assert.equal(man.files.length, 17, `MANIFEST.files 应为 17 项（fuzhu 移出 + hmrime.yaml），实际 ${man.files.length}`);
+  assert.equal(man.files.includes('hmrime.yaml'), true, 'MANIFEST.files 必须收录 hmrime.yaml（否则部署缺 base 会告警）');
   assert.equal(man.files.some((f) => f.indexOf('double_pinyin_fuzhu') >= 0), false,
     'MANIFEST.files 不能再列 fuzhu（随包已无该方案）');
   // gen-manifest --bump 的派生关系：dataVersion = 'd' + dataHash 前 12 位。
@@ -517,6 +519,20 @@ const ARKTS_HARNESS_DIR = (() => {
     idsLiteral[0],
     SKIN_HARNESS_RCW_STUBS,
   ].join('\n'));
+  // HmrimeConfig：键常量从真实源码抠（防漂移），读写函数给惰性桩——本组只验皮肤/设置默认值，
+  // 不碰配置文件；桩缺了 Settings.ets 会在模块链接期 MODULE_NOT_FOUND（2026-12-16 踩过）。
+  const hcfg = repoText(ETS_COMMON + 'HmrimeConfig.ets');
+  const keyConsts = [...hcfg.matchAll(/^export const (?:HMRIME_VERSION|KEY_[A-Z_]+) = [^\n]*$/gm)]
+    .map((m) => m[0]);
+  assert.ok(keyConsts.length >= 16, `HmrimeConfig.ets 键常量不足（harness 需要真实导出），实际 ${keyConsts.length}`);
+  writeFileSync(join(dir, 'HmrimeConfig.mts'), [
+    ...keyConsts,
+    'export class HmrimeField {}',
+    'export class HmrimeRaw {}',
+    'export function hmrimeCustomPath(): string { throw new Error("stub"); }',
+    'export function readHmrimeRaw(): unknown { return { exists: false, broken: false, version: 0, entries: [], text: "" }; }',
+    'export function writeHmrime(): boolean { return true; }',
+  ].join('\n'));
   const rewrites = [
     [/from '@kit\.CoreFileKit'/g, "from './kit.mts'"],
     [/from '@kit\.BasicServicesKit'/g, "from './kit.mts'"],
@@ -525,6 +541,7 @@ const ARKTS_HARNESS_DIR = (() => {
     [/from '@kit\.ArkTS'/g, "from './kit.mts'"],
     [/from '\.\/RimeConfigWriter'/g, "from './RimeConfigWriter.mts'"],
     [/from '\.\/Skin'/g, "from './Skin.mts'"],
+    [/from '\.\/HmrimeConfig'/g, "from './HmrimeConfig.mts'"],
   ];
   for (const [srcRel, outName] of [['Skin.ets', 'Skin.mts'], ['Settings.ets', 'Settings.mts']]) {
     let src = repoText(ETS_COMMON + srcRel);

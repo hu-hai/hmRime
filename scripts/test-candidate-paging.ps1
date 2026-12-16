@@ -580,7 +580,7 @@ if ($rawFuzhu.Count -gt 0) { throw "rawfile/rime 仍有 fuzhu 源：$($rawFuzhu.
 $man = Get-Content -Raw -Encoding UTF8 'entry/src/main/resources/rawfile/rime/MANIFEST.json' | ConvertFrom-Json
 $manFiles = @($man.files)
 if (@($manFiles | Where-Object { $_ -match 'fuzhu' }).Count -gt 0) { throw 'MANIFEST.files 仍列 fuzhu（生成器把删掉的文件又拷回来了）' }
-if ($manFiles.Count -ne 16) { throw "MANIFEST.files 应为 16 项（fuzhu 两 yaml 移出后），实际 $($manFiles.Count)" }
+if ($manFiles.Count -ne 17) { throw "MANIFEST.files 应为 17 项（fuzhu 两 yaml 移出 + hmrime.yaml），实际 $($manFiles.Count)" }
 Write-Host 'ALL LAZY FUZHU REGISTRATION TESTS PASSED'
 # ---------------------------------------------------------------------------
 # 30) 默认成对皮肤口径（2026-12-15 882ff9d）：鸿蒙墨韵·浅是默认方案，深色方案只作配对

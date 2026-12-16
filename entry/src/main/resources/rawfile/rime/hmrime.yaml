@@ -1,0 +1,3 @@
+# hmrime 自有配置的 base：只为让 hmrime.custom.yaml 成为合法补丁（librime 部署会把
+# <name>.custom.yaml 当 <name>.yaml 的补丁）；引擎不读这里的键，键值由本应用解析。
+hmrime: {}
