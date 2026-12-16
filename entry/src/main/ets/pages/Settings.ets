@@ -720,7 +720,7 @@ struct Settings {
           return;
         }
       }
-      this.hint = '已在文件管理器中打开定制目录；改完 yaml 后回来点「重新部署」才生效';
+      this.hint = '已导出到「下载/hmRime」并打开；改完点「导入」把文件搬回定制目录，再点「重新部署」才生效';
     } catch (e) {
       hilog.warn(DOMAIN, TAG, 'open custom dir failed: %{public}s', (e as Error).message);
       this.hint = '打开文件管理器失败';
