@@ -174,6 +174,10 @@ const BUILTIN: Skin[] = [
 let customSkins: Skin[] = [];
 /** 随包内置的 weasel 配色（rawfile/skin/weasel.json），启动时读入 */
 let bundledSkins: Skin[] = [];
+/** 随包方案的 id 快照：writableSkinId / 影子文件判定要在「没跑过 loadBundledSkins」时也认得出内置 id */
+let builtinSkinIds: string[] = [];
+/** 皮肤目录（`<rime-user>/skin`）里出现过的文件名 id（不含扩展名）：历史自定义皮肤没有 u_ 前缀也不算内置 */
+let skinFileIds: string[] = [];
 /** style/ 里的全局默认（custom 文件没写方案时也生效） */
 let styleDefaults: StyleDefaults = { fontPoint: 0, radius: 6, horizontal: true };
 
@@ -223,6 +227,11 @@ export function loadBundledSkins(context: common.Context): number {
     const parsed: SkinParseResult = parseSkinText(text, false);
     if (parsed.skins.length > 0) {
       bundledSkins = parsed.skins;
+      const ids: string[] = [];
+      for (const s of bundledSkins) {
+        ids.push(s.id);
+      }
+      registerBuiltinSkinIds(ids);
       hilog.info(DOMAIN, TAG, 'bundled weasel skins=%{public}d', parsed.skins.length);
       return parsed.skins.length;
     }
@@ -231,6 +240,11 @@ export function loadBundledSkins(context: common.Context): number {
     hilog.warn(DOMAIN, TAG, 'rawfile weasel.json unavailable, use fallback');
   }
   bundledSkins = parseSkinText(WEASEL_FALLBACK, false).skins;
+  const fbIds: string[] = [];
+  for (const s of bundledSkins) {
+    fbIds.push(s.id);
+  }
+  registerBuiltinSkinIds(fbIds);
   return bundledSkins.length;
 }
 
@@ -1884,6 +1898,240 @@ export function carrySchemeText(existingText: string, fromId: string, toId: stri
 }
 
 /**
+ * 「原文即真值」的纯文本层校验（2026-12-16 用户要求：编辑框内容逐字节落盘）。
+ *
+ * 只判断「能不能被我们解析出至少一个配色方案」，**不** trim、不改行尾、不重写任何字节。
+ * 文本里的 scheme id 与文件名 id 不一致是合法的（用户贴的是小狼毫原文），由 rawSkinIdentitySkin 处理。
+ *
+ * @returns '' = 可以写；否则是给设置页直接显示的原因
+ */
+export function skinRawValidate(text: string): string {
+  if (text.length === 0) {
+    return '内容为空';
+  }
+  const parsed: SkinParseResult = parseSkinText(text, true);
+  if (parsed.error.length > 0) {
+    return parsed.error;
+  }
+  if (parsed.skins.length === 0) {
+    return '没有解析到配色方案：需要在 patch: 下有 preset_color_schemes/<方案名>: 段（或顶层 back_color 等字段）';
+  }
+  return '';
+}
+
+/**
+ * 原文的身份归一：解析结果的 id 一律改成**文件名 id**，文本一个字节都不动。
+ * 用户把小狼毫原文（scheme id 是 weasel_apathy 之类）贴进编辑框时就是这种不一致，属正常情况。
+ *
+ * @returns null = 文本解析不出方案
+ */
+export function rawSkinIdentitySkin(text: string, fileId: string): Skin | null {
+  const parsed: SkinParseResult = parseSkinText(text, true);
+  if (parsed.error.length > 0 || parsed.skins.length === 0) {
+    return null;
+  }
+  const out: Skin = cloneSkin(parsed.skins[0]);
+  const cleanId: string = safeId(fileId);
+  if (cleanId.length > 0) {
+    out.id = cleanId;
+  }
+  return out;
+}
+
+/**
+ * 逐字节保留的「换身份」：只改两处 —— 方案 key 行里的 id 路径、`name:` 的值。
+ * 注释、未知键、键顺序、缩进、行尾（LF/CRLF 混排）全部原样不动（复制 / 重命名共用）。
+ *
+ * @returns '' = 文本里定位不到该方案段
+ */
+export function reidentifySchemeText(text: string, fromId: string, toId: string, label: string): string {
+  const parts: string[] = text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  if (parts.length === 0) {
+    return '';
+  }
+  const bare: string[] = [];
+  for (const p of parts) {
+    if (p.endsWith('\r\n')) {
+      bare.push(p.substring(0, p.length - 2));
+    } else if (p.endsWith('\n')) {
+      bare.push(p.substring(0, p.length - 1));
+    } else {
+      bare.push(p);
+    }
+  }
+  const block: MergeBlock | null = findSchemeBlock(bare, fromId);
+  if (block === null) {
+    return '';
+  }
+  const out: string[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    let line: string = bare[i];
+    if (i === block.start) {
+      line = replaceIdToken(line, fromId, toId);
+    } else if (i > block.start && i < block.end && lineKey(line) === 'name') {
+      if (nameValueOf(line) !== label) {
+        line = replaceNameScalar(line, label);
+      }
+    }
+    out.push(line + parts[i].substring(bare[i].length));
+  }
+  return out.join('');
+}
+
+/** 只替换 key 行里的 id token（带边界匹配，避免 u_a 命中 u_ab） */
+function replaceIdToken(line: string, fromId: string, toId: string): string {
+  let at: number = -1;
+  let idx: number = line.indexOf(fromId);
+  while (idx >= 0) {
+    const before: string = idx > 0 ? line.charAt(idx - 1) : '';
+    const after: string = line.charAt(idx + fromId.length);
+    const okBefore: boolean = before === '' || before === '/' || before === '"' || before === '\'' || before === ' ';
+    const okAfter: boolean = after === '' || after === '"' || after === '\'' || after === ':' || after === ' ';
+    if (okBefore && okAfter) {
+      at = idx;
+      break;
+    }
+    idx = line.indexOf(fromId, idx + 1);
+  }
+  if (at < 0) {
+    return line;
+  }
+  return line.substring(0, at) + toId + line.substring(at + fromId.length);
+}
+
+/** 读 `name:` 行当前的值（引号/行尾注释都不算进去）；自映射时用它判断「其实没变」 */
+function nameValueOf(line: string): string {
+  const colon: number = line.indexOf(':');
+  if (colon < 0) {
+    return '';
+  }
+  const v: string = line.substring(colon + 1).trim();
+  if (v.length === 0) {
+    return '';
+  }
+  const q: string = v.charAt(0);
+  if (q === '"' || q === '\'') {
+    const end: number = v.indexOf(q, 1);
+    if (end > 0) {
+      return v.substring(1, end);
+    }
+  }
+  const hash: number = v.indexOf(' #');
+  return unquote(hash >= 0 ? v.substring(0, hash).trim() : v);
+}
+
+/** 只替换 `name:` 的值，保留原引号风格与行尾注释 */
+function replaceNameScalar(line: string, value: string): string {
+  const colon: number = line.indexOf(':');
+  if (colon < 0) {
+    return line;
+  }
+  const head: string = line.substring(0, colon + 1);
+  const rest: string = line.substring(colon + 1);
+  const trimmed: string = rest.trim();
+  const quoted: boolean = trimmed.length > 0 && (trimmed.charAt(0) === '"' || trimmed.charAt(0) === '\'');
+  const q: string = quoted ? trimmed.charAt(0) : '';
+  let tail: string = '';
+  if (!quoted) {
+    const hash: number = trimmed.indexOf(' #');
+    if (hash >= 0) {
+      tail = trimmed.substring(hash);
+    }
+  }
+  return `${head} ${q}${value}${q}${tail}`;
+}
+
+/** 原子替换写：先写 `<path>.tmp-<ts>` 再 rename；失败清理临时文件、目标文件保持原状 */
+function writeSkinFileAtomic(path: string, text: string): string {
+  const tmp: string = `${path}.tmp-${Date.now()}`;
+  try {
+    const file = fs.openSync(tmp, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+    fs.writeSync(file.fd, text);
+    fs.fsyncSync(file.fd);
+    fs.closeSync(file);
+    try {
+      fs.renameSync(tmp, path);
+    } catch (e) {
+      // 某些实现 rename 不覆盖已存在目标：退一步先删目标再 rename
+      if (fs.accessSync(path)) {
+        fs.unlinkSync(path);
+      }
+      fs.renameSync(tmp, path);
+    }
+  } catch (e) {
+    try {
+      if (fs.accessSync(tmp)) {
+        fs.unlinkSync(tmp);
+      }
+    } catch (e2) {
+      // 临时文件清不掉也不影响目标文件：它从未被写过
+    }
+    return `写入皮肤文件失败：${(e as BusinessError).message}`;
+  }
+  return '';
+}
+
+/** 读某个自定义皮肤自己的文件原文（没有 = ''） */
+function readOwnSkinText(context: common.Context, id: string): string {
+  const path: string = `${skinDir(context)}/${safeId(id)}.yaml`;
+  try {
+    if (fs.accessSync(path)) {
+      return fs.readTextSync(path);
+    }
+  } catch (e) {
+    return '';
+  }
+  return '';
+}
+
+/**
+ * **原样写入口**（ui 设置了「保存并应用」直接调这个）：
+ * 逐字节写入编辑框里的 `text`（不 trim、不改行尾、不重排、不增删注释、不重写引号），
+ * 只做解析校验；落盘 `<userDir>/skin/<id>.yaml`，原子替换，失败回滚且不留半截。
+ *
+ * 文本里的 scheme id 与文件名 id 不一致时**不改文本**，只让解析结果的 identity 跟随文件名。
+ *
+ * @returns '' = 成功；非空 = 给设置页直接显示的失败原因
+ */
+export function writeSkinRaw(context: common.Context, id: string, text: string): string {
+  // 兜底归一：即使调用方传了内置 id（harmony_ink_light / weasel_apathy …），也绝不能写出
+  // 没有 u_ 前缀的影子文件（否则以后加载会跟内置方案重名冲突）
+  const cleanId: string = writableSkinId(id);
+  if (cleanId.length === 0) {
+    return '缺少皮肤 id';
+  }
+  const bad: string = skinRawValidate(text);
+  if (bad.length > 0) {
+    return bad;
+  }
+  const dir: string = skinDir(context);
+  ensureDir(dir);
+  const failed: string = writeSkinFileAtomic(`${dir}/${rawSkinFileName(cleanId)}`, text);
+  if (failed.length > 0) {
+    hilog.error(DOMAIN, TAG, 'write raw skin %{public}s failed: %{public}s', cleanId, failed);
+    return failed;
+  }
+  if (skinFileIds.indexOf(cleanId) < 0) {
+    skinFileIds.push(cleanId);
+  }
+  const identity: Skin | null = rawSkinIdentitySkin(text, cleanId);
+  if (identity !== null) {
+    let found: boolean = false;
+    for (const s of customSkins) {
+      if (s.id === cleanId) {
+        s.label = identity.label;
+        found = true;
+      }
+    }
+    if (!found) {
+      customSkins.push(identity);
+    }
+  }
+  hilog.info(DOMAIN, TAG, 'wrote raw skin %{public}s verbatim (%{public}d bytes)', cleanId, text.length);
+  return '';
+}
+
+/**
  * 写皮肤文件（合并写）：目标文件已存在 → 以 existingText 为底做文本级合并，
  * 未知键/注释/其它方案段原样保留；不存在（existingText 为空）→ 用 serializeSkin 骨架新建。
  *
@@ -1913,9 +2161,13 @@ export function writeSkinMerged(path: string, skin: Skin, existingText: string):
   return true;
 }
 
-/** 取某个皮肤的可编辑文本（与写盘格式一致，可直接贴回 Weasel/Squirrel） */
+/**
+ * 取某个皮肤的可编辑文本：自定义皮肤有自己的文件时**返回文件原文**（编辑框 = 唯一真值，
+ * 打开编辑器不改写用户的注释/键顺序）；没有文件的（内置方案）才按内部模型序列化。
+ */
 export function skinText(context: common.Context, id: string): string {
-  return serializeSkin(skinById(id));
+  const own: string = readOwnSkinText(context, id);
+  return own.length > 0 ? own : serializeSkin(skinById(id));
 }
 
 export interface SkinTextResult {
@@ -1926,43 +2178,39 @@ export interface SkinTextResult {
 }
 
 /**
- * 保存用户贴进来的 YAML/JSON 文本。
+ * 保存用户贴进来的 YAML/JSON 文本 —— **原文逐字节落盘**（2026-12-16 用户要求）。
  *
- * - 解析不出方案、缺必需字段、颜色不合法时不落盘，把原因交给设置页显示；
- * - editingId 是当前正在编辑的自定义皮肤时沿用它的 id，避免同一个皮肤改两次变成两个；
- * - 其它情况按文本里的 id 新建（saveCustomSkin 会补 u_ 前缀）。
+ * 以前这里是「解析 → 用内部颜色模型重新序列化」，用户的注释、键顺序、未识别的键全被洗掉；
+ * 现在文本就是唯一真值：只校验能解析出方案，然后 writeSkinRaw 原样写。
+ *
+ * - editingId 是当前正在编辑的自定义皮肤时沿用它的 id（同一个皮肤改两次不会变两个）；
+ * - 否则按文本里的第一个方案 id 新建（补 u_ 前缀）；
+ * - 文本里的 id 与最终文件名 id 不一致时不改文本（小狼毫原文贴进来就是这种）。
  */
 export function saveSkinText(context: common.Context, text: string, editingId: string): SkinTextResult {
-  const missing: string = missingSkinFields(text);
-  if (missing.length > 0) {
-    return { id: '', error: `缺少必需字段：${missing}` };
+  const bad: string = skinRawValidate(text);
+  if (bad.length > 0) {
+    return { id: '', error: bad };
   }
   const parsed: SkinParseResult = parseSkinText(text, true);
-  if (parsed.error.length > 0) {
-    return { id: '', error: parsed.error };
-  }
-  if (parsed.skins.length === 0) {
-    return { id: '', error: '没有解析到方案：需要有 preset_color_schemes/<方案名>: 段，或顶层 back_color 等字段' };
-  }
-  const next: Skin = cloneSkin(parsed.skins[0]);
   const editing: Skin = skinById(editingId);
-  if (editing.custom && next.id.length === 0) {
-    next.id = editing.id;
+  let id: string = '';
+  if (editing.custom && editing.id.length > 0) {
+    id = safeId(editing.id);
+  } else {
+    const want: string = parsed.skins.length > 0 && parsed.skins[0].id.length > 0 ? parsed.skins[0].id : 'custom';
+    const base: string = safeId(want);
+    id = base.startsWith('u_') ? base : `u_${base}`;
   }
-  if (editing.custom && safeId(next.id) === safeId(editing.id)) {
-    next.id = editing.id;
+  const failed: string = writeSkinRaw(context, id, text);
+  if (failed.length > 0) {
+    return { id: '', error: failed };
   }
-  if (next.label.length === 0) {
-    next.label = '自定义皮肤';
-  }
-  const saved: string = saveCustomSkin(context, next);
-  if (saved.length === 0) {
-    return { id: '', error: '写入皮肤文件失败' };
-  }
-  return { id: saved, error: '' };
+  return { id, error: '' };
 }
 
-function safeId(id: string): string {
+/** 只保留 id 合法字符；全非法/空串返回 ''（调用方自己决定怎么兜底） */
+function safeIdOrEmpty(id: string): string {
   let out: string = '';
   for (let i = 0; i < id.length; i++) {
     const ch: string = id.charAt(i);
@@ -1970,7 +2218,94 @@ function safeId(id: string): string {
       out += ch;
     }
   }
+  return out;
+}
+
+function safeId(id: string): string {
+  const out: string = safeIdOrEmpty(id);
   return out.length > 0 ? out : 'skin';
+}
+
+/**
+ * 是否「内置/随包」方案 id（内置 4 套 + rawfile/skin/weasel.json 里的方案）。
+ * 用来区分「用户自定义皮肤」和「内置皮肤」——前者原样当 id，后者必须加 u_ 前缀才允许落盘。
+ */
+export function isBuiltinSkinId(id: string): boolean {
+  const clean: string = safeIdOrEmpty(id);
+  if (clean.length === 0) {
+    return false;
+  }
+  for (const s of BUILTIN) {
+    if (s.id === clean) {
+      return true;
+    }
+  }
+  for (const bid of builtinSkinIds) {
+    if (bid === clean) {
+      return true;
+    }
+  }
+  for (const s of bundledSkins) {
+    if (s.id === clean) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** 随包方案加载完后注册 id 快照（loadBundledSkins 调用；测试也用它模拟随包方案） */
+export function registerBuiltinSkinIds(ids: string[]): void {
+  builtinSkinIds = ids.slice();
+}
+
+/**
+ * **可写 id 归一**（ui 保存前调它）：
+ * - 自定义皮肤（`u_` 前缀，或皮肤目录里已有同名文件）→ 原样返回；
+ * - 内置/随包皮肤（`light`、`harmony_ink_light`、`weasel_apathy` …）→ `u_` + id。
+ *
+ * 幂等：`u_` 开头的 id 永远不会被叠成 `u__u_xx`。
+ * 空/非法 id 返回 ''。
+ */
+export function writableSkinId(id: string): string {
+  const clean: string = safeIdOrEmpty(id);
+  if (clean.length === 0) {
+    return '';
+  }
+  if (clean.startsWith('u_')) {
+    return clean;
+  }
+  if (isBuiltinSkinId(clean)) {
+    return `u_${clean}`;
+  }
+  for (const f of skinFileIds) {
+    if (f === clean) {
+      return clean;
+    }
+  }
+  return clean;
+}
+
+/** 原样写盘的最终文件名（`u_<id>.yaml` 归一后的结果；测试直接断言它） */
+export function rawSkinFileName(id: string): string {
+  const clean: string = writableSkinId(id);
+  return clean.length === 0 ? '' : `${clean}.yaml`;
+}
+
+/**
+ * 历史影子文件判定：皮肤目录里**没有 `u_` 前缀**、且文本里的方案 id 命中内置/随包方案 → 加载时忽略。
+ * （旧 bug 允许把内置皮肤原文存成 `harmony_ink_light.yaml`，不忽略就会跟内置方案重名打架。）
+ */
+export function isShadowSkinFile(fileName: string, schemeIds: string[]): boolean {
+  const base: string = safeIdOrEmpty(fileName.replace(/\.(yaml|yml|json)$/i, ''));
+  if (base.length === 0 || base.startsWith('u_')) {
+    return false;
+  }
+  for (const id of schemeIds) {
+    if (isBuiltinSkinId(id)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -2026,22 +2361,16 @@ export function copyAsCustom(context: common.Context, fromId: string): string {
     ownText = '';
   }
   if (ownText.length > 0) {
-    const carried: string = carrySchemeText(ownText, src.id, copy.id, copy.label);
+    // 逐字节搬运：只改方案 id 路径与 name 值；注释 / 未知键 / 键顺序 / 行尾全留
+    const carried: string = reidentifySchemeText(ownText, src.id, copy.id, copy.label);
     if (carried.length > 0) {
-      const dstPath: string = `${dir}/${safeId(copy.id)}.yaml`;
-      try {
-        const file = fs.openSync(dstPath, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
-        fs.writeSync(file.fd, carried);
-        fs.fsyncSync(file.fd);
-        fs.closeSync(file);
-        hilog.info(DOMAIN, TAG, 'copied skin %{public}s -> %{public}s (carried, unknown keys kept)',
-          src.id, copy.id);
-        return copy.id;
-      } catch (e) {
-        hilog.error(DOMAIN, TAG, 'copy skin %{public}s failed: %{public}s',
-          copy.id, (e as BusinessError).message);
+      const failed: string = writeSkinFileAtomic(`${dir}/${safeId(copy.id)}.yaml`, carried);
+      if (failed.length > 0) {
+        hilog.error(DOMAIN, TAG, 'copy skin %{public}s failed: %{public}s', copy.id, failed);
         return '';
       }
+      hilog.info(DOMAIN, TAG, 'copied skin %{public}s -> %{public}s (verbatim except id+name)', src.id, copy.id);
+      return copy.id;
     }
   }
   return saveCustomSkin(context, copy);
@@ -2075,16 +2404,41 @@ export function deleteCustomSkin(context: common.Context, id: string): boolean {
   return true;
 }
 
-/** 重命名自定义皮肤：只改 name，id 不变（已写进设置的 color_scheme 继续有效） */
+/**
+ * 重命名自定义皮肤：只改 name，id 不变（已写进设置的 color_scheme 继续有效）。
+ *
+ * 走**逐字节保留**路径：读原文 → 只替换 `name:` 的值 → 原子写回；
+ * 不再「重新序列化」（否则注释/未知键/键顺序会丢，2026-12-16 用户实测反馈）。
+ */
 export function renameCustomSkin(context: common.Context, id: string, label: string): string {
   const cur: Skin = skinById(id);
   const name: string = label.trim();
   if (!cur.custom || name.length === 0) {
     return '';
   }
-  const next: Skin = cloneSkin(cur);
-  next.label = name;
-  const saved: string = saveCustomSkin(context, next);
+  const own: string = readOwnSkinText(context, id);
+  if (own.length > 0) {
+    const next: string = reidentifySchemeText(own, id, id, name);
+    if (next.length === 0) {
+      hilog.warn(DOMAIN, TAG, 'rename skin %{public}s: 文件里定位不到方案段', id);
+      return '';
+    }
+    const failed: string = writeSkinFileAtomic(`${skinDir(context)}/${safeId(id)}.yaml`, next);
+    if (failed.length > 0) {
+      hilog.error(DOMAIN, TAG, 'rename skin %{public}s failed: %{public}s', id, failed);
+      return '';
+    }
+    for (const s of customSkins) {
+      if (s.id === id) {
+        s.label = name;
+      }
+    }
+    hilog.info(DOMAIN, TAG, 'renamed skin %{public}s -> %{public}s (verbatim except name)', id, name);
+    return name;
+  }
+  const nextSkin: Skin = cloneSkin(cur);
+  nextSkin.label = name;
+  const saved: string = saveCustomSkin(context, nextSkin);
   if (saved.length === 0) {
     return '';
   }
@@ -2192,6 +2546,11 @@ function loadSkinDir(context: common.Context): Skin[] {
     if (!(lower.endsWith('.yaml') || lower.endsWith('.yml') || lower.endsWith('.json'))) {
       continue;
     }
+    // 记住目录里出现过的文件 id：历史自定义皮肤没有 u_ 前缀，writableSkinId 不能把它误判成内置
+    const base: string = safeIdOrEmpty(n.replace(/\.(yaml|yml|json)$/i, ''));
+    if (base.length > 0 && skinFileIds.indexOf(base) < 0) {
+      skinFileIds.push(base);
+    }
     try {
       const text: string = fs.readTextSync(`${dir}/${n}`);
       // 我们新写出的文件带 source 标记、颜色是 0xBBGGRR；Weasel/Squirrel 拷来的文件同样是 0xBBGGRR；
@@ -2215,6 +2574,12 @@ function loadSkinDir(context: common.Context): Skin[] {
         hilog.info(DOMAIN, TAG, 'skin file %{public}s/%{public}s schemes=%{public}d', dir, n, parsed.skins.length);
       }
       for (const s of parsed.skins) {
+        // 历史 bug 可能把内置皮肤存成 `<内置id>.yaml`（无 u_ 前缀）：不忽略就会跟内置方案同 id 打架
+        if (isShadowSkinFile(n, [s.id])) {
+          hilog.warn(DOMAIN, TAG,
+            'ignored shadow skin file %{public}s (builtin id=%{public}s without u_ prefix)', n, s.id);
+          continue;
+        }
         out.push(s);
       }
     } catch (e) {

@@ -1253,3 +1253,143 @@ test('四个新键的绘制落点与回退链：Panel 用 codeText/codeBack/hili
   assert.ok(panel.includes('skin colors code=%{public}s codeBack=%{public}s comment=%{public}s border=%{public}s'),
     '缺真机判定用的 skin colors 一行日志');
 });
+
+// ===================== 皮肤原文逐字节保留（2026-12-16 用户实测：贴小狼毫原文保存后内容丢了） =====================
+const RAW_SKIN_MIXED = [
+  '# 我从 Weasel 拷来的皮肤\r',
+  '# 第二行注释',
+  'patch:',
+  '  "preset_color_schemes/weasel_apathy":',
+  '    name: 我的皮肤   # 行尾注释',
+  '    author: someone-on-github',
+  '    back_color: "#F0F0F0"',
+  '    text_color: 0x202020',
+  '    unknown_key: keep-me',
+  '    style/layout/margin_x: 3',
+  '',
+  '  # 段间空行与注释',
+  '  "preset_color_schemes/other":',
+  '    name: 别的方案',
+  '    back_color: "#FFFFFF"',
+  '',
+].join('\n');
+
+test('原文即真值 a：混排 CRLF/LF + 注释 + 未知键，校验与自映射都不改一个字节', () => {
+  const src = RAW_SKIN_MIXED;
+  assert.ok(src.includes('\r\n'), '用例本身必须包含 CRLF 行');
+  assert.equal(skinSource.skinRawValidate(src), '', '含注释与未知键的 Weasel 原文必须能过校验');
+  assert.equal(skinSource.reidentifySchemeText(src, 'weasel_apathy', 'weasel_apathy', '我的皮肤'), src,
+    'id 与 name 自映射必须逐字节恒等（证明没有 trim/重排/改行尾/重写引号）');
+  const sk = skinSource.rawSkinIdentitySkin(src, 'u_mine');
+  assert.ok(sk, '原文必须能归一出一套皮肤');
+  assert.equal(sk.id, 'u_mine', 'identity 必须跟随文件名 id（文本里的 weasel_apathy 不改）');
+  assert.equal(sk.label, '我的皮肤', '显示名跟随解析结果');
+  assert.ok(skinSource.skinRawValidate('# 只有注释\n') !== '', '解析不出方案时必须拒绝');
+  const rawFn = extractFunctionSource(repoText('entry/src/main/ets/common/Skin.ets'), 'export function writeSkinRaw');
+  assert.ok(rawFn.includes('`${dir}/${rawSkinFileName(cleanId)}`'),
+    'writeSkinRaw 必须写 <userDir>/skin/<归一后的文件名 id>.yaml（内置 id 归一成 u_<id>）');
+  assert.ok(rawFn.includes('writeSkinFileAtomic('), 'writeSkinRaw 必须原子替换写');
+  assert.ok(!rawFn.includes('serializeSkin') && !rawFn.includes('mergeSkinYaml'), 'writeSkinRaw 不得重新序列化/合并');
+});
+
+test('原文即真值 b：复制只差「id 路径」与「name 值」两行，其余字节（含 CRLF/注释/未知键）全留', () => {
+  const src = RAW_SKIN_MIXED;
+  const out = skinSource.reidentifySchemeText(src, 'weasel_apathy', 'u_weasel_apathy_copy', '我的皮肤 副本');
+  assert.ok(out.length > 0, '定位不到方案段 = 复制会退回骨架，未知键全丢');
+  const a = src.split('\n');
+  const b = out.split('\n');
+  assert.equal(b.length, a.length, '复制不得增删行');
+  const diff = [];
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) {
+      diff.push(i);
+    }
+  }
+  assert.equal(diff.length, 2, '复制只允许两行不同，实际差异行：' + JSON.stringify(diff));
+  assert.ok(b[diff[0]].includes('preset_color_schemes/u_weasel_apathy_copy'), '第一处差异必须是方案 id 路径');
+  assert.ok(b[diff[0]].includes('weasel_apathy_copy') && !b[diff[0]].includes('/weasel_apathy"'), 'id 必须整体替换');
+  assert.ok(b[diff[1]].includes('name: 我的皮肤 副本'), '第二处差异必须是 name 的值');
+  assert.ok(out.includes('author: someone-on-github'), '未知键 author 必须保留');
+  assert.ok(out.includes('unknown_key: keep-me'), '未知键必须保留');
+  assert.ok(out.includes('text_color: 0x202020'), '0x 颜色写法必须原样保留');
+  assert.ok(out.includes('# 我从 Weasel 拷来的皮肤\r'), 'CRLF 行尾必须原样');
+  assert.ok(out.includes('# 行尾注释'), '行尾注释必须保留');
+});
+
+test('原文即真值 c：重命名只差 name 一行，id 与其它字节不动', () => {
+  const src = RAW_SKIN_MIXED;
+  const out = skinSource.reidentifySchemeText(src, 'weasel_apathy', 'weasel_apathy', '改名了');
+  const a = src.split('\n');
+  const b = out.split('\n');
+  assert.equal(b.length, a.length, '重命名不得增删行');
+  const diff = [];
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) {
+      diff.push(i);
+    }
+  }
+  assert.equal(diff.length, 1, '重命名只允许 name 一行不同，实际：' + JSON.stringify(diff));
+  assert.ok(b[diff[0]].includes('name: 改名了'), 'diff 行必须是 name');
+  assert.ok(out.includes('"preset_color_schemes/weasel_apathy"'), 'id 路径不得变');
+  assert.ok(out.includes('# 我从 Weasel 拷来的皮肤\r'), '注释与 CRLF 不得变');
+});
+
+test('保存/复制/重命名三条路径不再重新序列化：保存走 writeSkinRaw，复制与重命名走 reidentifySchemeText', () => {
+  const src = repoText('entry/src/main/ets/common/Skin.ets');
+  for (const fn of ['export function writeSkinRaw', 'export function saveSkinText', 'export function copyAsCustom',
+    'export function renameCustomSkin']) {
+    const body = extractFunctionSource(src, fn);
+    assert.ok(body.length > 0, '缺函数 ' + fn);
+    assert.ok(!/mergeSkinYaml|serializeSkin|writeSkinMerged/.test(body), fn + ' 不得重新序列化/合并（编辑框原文才是真值）');
+  }
+  assert.ok(extractFunctionSource(src, 'export function saveSkinText').includes('writeSkinRaw('),
+    '「保存并应用」必须逐字节写');
+  assert.ok(extractFunctionSource(src, 'export function copyAsCustom').includes('reidentifySchemeText('),
+    '复制必须逐字节保留');
+  assert.ok(extractFunctionSource(src, 'export function renameCustomSkin').includes('reidentifySchemeText('),
+    '重命名必须逐字节保留');
+  // 编辑框回填也必须是原文（否则「保存并应用」前就已经被我们的格式覆盖）
+  assert.ok(extractFunctionSource(src, 'export function skinText').includes('readOwnSkinText('),
+    'skinText 必须优先返回自定义皮肤文件原文');
+});
+
+// ===================== 内置皮肤保存 → 必须落成 u_<id>.yaml（影子文件防护，2026-12-16） =====================
+test('可写 id 归一：内置/随包皮肤必须落成 u_<id>.yaml，u_ 开头永不叠前缀', () => {
+  skinSource.registerBuiltinSkinIds(['harmony_ink_light', 'harmony_ink_dark', 'weasel_apathy']);
+  assert.equal(skinSource.writableSkinId('u_foo'), 'u_foo', '自定义皮肤（u_ 前缀）原样返回');
+  assert.equal(skinSource.writableSkinId('weasel_apathy'), 'u_weasel_apathy', '随包皮肤必须加 u_');
+  assert.equal(skinSource.writableSkinId('harmony_ink_light'), 'u_harmony_ink_light', '内置皮肤必须加 u_');
+  assert.equal(skinSource.writableSkinId('ink'), 'u_ink', '内置 4 套也要加 u_');
+  assert.equal(skinSource.writableSkinId('u_weasel_apathy'), 'u_weasel_apathy', '幂等');
+  assert.equal(skinSource.writableSkinId('u_u_weasel_apathy'), 'u_u_weasel_apathy', 'u_ 开头永不叠加、不生成 u__u_');
+  assert.equal(skinSource.writableSkinId(''), '', '空 id 返回空串（调用方报错）');
+  assert.equal(skinSource.writableSkinId('my_own_skin'), 'my_own_skin', '非内置自定义 id 原样');
+  assert.equal(skinSource.rawSkinFileName('weasel_apathy'), 'u_weasel_apathy.yaml', '落盘文件名必须带 u_');
+  assert.equal(skinSource.rawSkinFileName('u_weasel_apathy'), 'u_weasel_apathy.yaml', '同名 u_ 文件已存在时直接覆盖，不叠前缀');
+
+  // 写盘路径必须真的走这套归一（源码级，fs 不在 node 测试里）
+  const src = repoText('entry/src/main/ets/common/Skin.ets');
+  const fn = extractFunctionSource(src, 'export function writeSkinRaw');
+  assert.ok(fn.includes('const cleanId: string = writableSkinId(id);'), 'writeSkinRaw 必须先归一再落盘');
+  assert.ok(fn.includes('rawSkinFileName(cleanId)'), 'writeSkinRaw 的文件名必须由 rawSkinFileName 决定');
+  assert.ok(!fn.includes('safeId(id)'), 'writeSkinRaw 不得直接写未归一的 safeId(id)（会出影子文件）');
+  assert.ok(fn.includes('writeSkinFileAtomic('), '仍必须走原子写');
+  // 原始文本零改写：写盘参数就是 text 本身
+  assert.ok(fn.includes('writeSkinFileAtomic(`${dir}/${rawSkinFileName(cleanId)}`, text)'),
+    '写盘实参必须是 text 原文（不 trim/不重新序列化）');
+});
+
+test('历史影子文件（无 u_ 前缀且与内置重名）加载时忽略，自定义无前缀文件不受影响', () => {
+  skinSource.registerBuiltinSkinIds(['harmony_ink_light', 'harmony_ink_dark', 'weasel_apathy']);
+  assert.equal(skinSource.isShadowSkinFile('harmony_ink_light.yaml', ['harmony_ink_light']), true);
+  assert.equal(skinSource.isShadowSkinFile('weasel_apathy.yml', ['weasel_apathy']), true);
+  assert.equal(skinSource.isShadowSkinFile('light.yaml', ['light']), true, '内置 4 套重名也算影子');
+  assert.equal(skinSource.isShadowSkinFile('u_harmony_ink_light.yaml', ['u_harmony_ink_light']), false,
+    'u_ 前缀不是影子文件');
+  assert.equal(skinSource.isShadowSkinFile('my_own_skin.yaml', ['my_own_skin']), false, '自定义 id 不算影子');
+  assert.equal(skinSource.isShadowSkinFile('', ['ink']), false, '空文件名不判定');
+  const src = repoText('entry/src/main/ets/common/Skin.ets');
+  assert.ok(src.includes('if (isShadowSkinFile(n, [s.id]))'), 'loadSkinDir 必须对每个解析出的方案做影子判定');
+  assert.ok(src.includes('ignored shadow skin file'), '忽略影子文件必须留判定日志');
+  assert.ok(src.includes('skinFileIds.push(base)'), 'loadSkinDir 必须记录目录里的文件 id（供 writableSkinId 判定历史自定义）');
+});
