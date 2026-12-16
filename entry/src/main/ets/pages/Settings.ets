@@ -16,8 +16,8 @@ import {
   RimeSettings, LAYOUT_HORIZONTAL, LAYOUT_VERTICAL } from '../common/Settings';
 import { RimeEngine, SCHEMAS, ENABLED_SCHEMAS, SchemaInfo } from '../common/RimeEngine';
 import { allSkins, Skin, loadSkinId, saveSkinId, loadCustomSkins, skinById, colorsOf,
-  parseSkinText, missingSkinFields, saveCustomSkin, copyAsCustom, skinText, saveSkinText,
-  SkinTextResult, rememberSkinColors, deleteCustomSkin, renameCustomSkin } from '../common/Skin';
+  parseSkinText, missingSkinFields, saveCustomSkin, copyAsCustom, skinText, writeSkinRaw,
+  writableSkinId, rememberSkinColors, deleteCustomSkin, renameCustomSkin } from '../common/Skin';
 import { loadPhrases, savePhrases, countPhrases } from '../common/Phrases';
 import { exportUserDict } from '../common/Backup';
 import { UserDictRequest, UserDictResult, writeRequest, readResult, saveImportText } from '../common/UserDict';
@@ -987,21 +987,44 @@ struct Settings {
     this.selectSkin(id);
   }
 
-  /** 保存右侧 YAML 文本：校验通过才落盘，成功后立刻应用到候选窗并刷新预览 */
+  /**
+   * 保存右侧 YAML 文本。
+   *
+   * 编辑框里的文本就是真值：原样逐字写盘（不 trim、不重新序列化），我们解析得出来的键
+   * 负责生效，解析不出来/不认识的键、注释原样留在文件里（weasel 同构文件里那些
+   * shadow_color / style/* 之类不会被我们的模型吃掉）。
+   */
   private saveSkinYaml(): void {
-    const result: SkinTextResult = saveSkinText(this.ctx, this.skinYaml, this.skinId);
-    if (result.error.length > 0) {
-      this.yamlError = result.error;
-      this.skinHint = '未保存：' + result.error;
+    const raw: string = this.skinYaml;
+    // 内置皮肤不能直接落盘：写出与本内置 id 同名的文件会变成「影子皮肤」。
+    // 统一映射到可写 id（内置 → u_<id>，自定义原样），前缀规则由 Skin.ets 唯一持有。
+    const targetId: string = writableSkinId(this.skinId);
+    const renamed: boolean = targetId !== this.skinId;
+    const error: string = writeSkinRaw(this.ctx, targetId, raw);
+    if (error.length > 0) {
+      // 失败原样显示在编辑框下方：不清空编辑框、不回写文件，用户还能接着改
+      this.yamlError = error;
+      this.skinHint = '未保存：' + error;
       return;
     }
     this.yamlError = '';
+    if (renamed) {
+      this.skinId = targetId;
+    }
+    const id: string = this.skinId;
     this.reloadSkins();
-    const saved: Skin = skinById(result.id);
-    this.skinId = result.id;
-    this.apply(this.curSkin(result.id), '皮肤 ' + saved.label);
-    this.refreshSkinText();
-    this.skinHint = `已保存 ${saved.label}（${saved.id}），候选窗下次显示即生效`;
+    const saved: Skin = skinById(id);
+    if (saved === undefined) {
+      // 不该发生：写成功却解析不出当前 id。退回文件原文，避免编辑框显示错乱
+      this.refreshSkinText();
+      this.skinHint = '已写入文件，但当前皮肤解析不到，请重新选择';
+      return;
+    }
+    this.skinId = id;
+    this.apply(this.curSkin(id), '皮肤 ' + saved.label);
+    this.skinHint = renamed
+      ? `已另存为自定义皮肤 ${saved.label}（${saved.id}），候选窗下次显示即生效`
+      : `已保存 ${saved.label}（${saved.id}），候选窗下次显示即生效`;
   }
 
   private cur(simplified: boolean, punct: boolean): RimeSettings {

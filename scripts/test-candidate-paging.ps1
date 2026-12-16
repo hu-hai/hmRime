@@ -384,12 +384,15 @@ $skinSrc = Get-Content -Raw -Encoding UTF8 'entry/src/main/ets/common/Skin.ets'
 $previewSrc = Get-Content -Raw -Encoding UTF8 'entry/src/main/ets/pages/settings/SkinPreview.ets'
 $settingsSrc = Get-Content -Raw -Encoding UTF8 'entry/src/main/ets/pages/Settings.ets'
 if ($skinSrc.IndexOf('export function saveSkinText(') -lt 0) { throw 'Skin.ets: saveSkinText missing' }
+if ($skinSrc.IndexOf('export function writeSkinRaw(') -lt 0) { throw 'Skin.ets: writeSkinRaw missing' }
 if ($skinSrc.IndexOf('export function skinText(') -lt 0) { throw 'Skin.ets: skinText missing' }
 if ($previewSrc.IndexOf('@Prop colors: SkinColors') -lt 0) { throw 'SkinPreview: colors prop missing' }
 if ($previewSrc.IndexOf('colors.hilite') -lt 0) { throw 'SkinPreview: selected candidate must use hilite color' }
-foreach ($needle in @('.width(fullWidth ? ''100%'' : 248)', 'SkinPreview({', 'saveSkinText(this.ctx', 'refreshSkinText()')) {
+foreach ($needle in @('.width(fullWidth ? ''100%'' : 248)', 'SkinPreview({', 'writeSkinRaw(this.ctx', 'refreshSkinText()')) {
   if ($settingsSrc.IndexOf($needle) -lt 0) { throw "Settings.ets: missing $needle" }
 }
+# 反向断言：皮肤保存必须原样写盘（writeSkinRaw），出现 saveSkinText(this.ctx 说明又改回序列化
+if ($settingsSrc.IndexOf('saveSkinText(this.ctx') -ge 0) { throw 'Settings.ets: skin save must write raw YAML, not saveSkinText(this.ctx' }
 # 旧的内置皮肤 4 色输入框必须已经退场（改由 YAML 文本承担）
 if ($settingsSrc.IndexOf('this.editBack') -ge 0) { throw 'Settings.ets: legacy color inputs still referenced' }
 
@@ -399,7 +402,8 @@ foreach ($needle in @('export function deleteCustomSkin(', 'export function rena
 }
 # 只删自己目录里的文件，内置皮肤不能被删；重命名只改 name、id 保持不变
 if ($skinSrc.IndexOf('delete skin %{public}s: no own file') -lt 0) { throw 'Skin.ets: delete must refuse non-custom skins' }
-if ($skinSrc.IndexOf('next.label = name') -lt 0) { throw 'Skin.ets: rename must only change label' }
+# 重命名只改 label、id 不变：现实现走 reidentifySchemeText(own, id, id, name)，第 2/3 个参数都是 id → id 原样保留。
+if ($skinSrc.IndexOf('reidentifySchemeText(own, id, id, name)') -lt 0) { throw 'Skin.ets: rename must only change label' }
 if ($skinSrc.IndexOf('normalizeColor(c.back)') -lt 0) { throw 'Skin.ets: form save must validate colors' }
 foreach ($needle in @('this.removeSkin()', 'this.finishRename()')) {
   if ($settingsSrc.IndexOf($needle) -lt 0) { throw "Settings.ets: missing $needle" }
@@ -408,8 +412,8 @@ foreach ($needle in @('this.removeSkin()', 'this.finishRename()')) {
 foreach ($needle in @('Button(''保存并应用'')', 'private saveSkinYaml(', 'private removeSkinById(')) {
   if ($settingsSrc.IndexOf($needle) -lt 0) { throw "Settings.ets: missing $needle" }
 }
-if (-not ($settingsSrc -match '(?s)private saveSkinYaml\(.*?this\.curSkin\(result\.id\)')) {
-  throw 'Settings.ets: saveSkinYaml must switch to the saved skin via this.curSkin(result.id)'
+if (-not ($settingsSrc -match '(?s)private saveSkinYaml\(.*?writeSkinRaw\(this\.ctx, targetId, raw\).*?this\.apply\(this\.curSkin\(id\)')) {
+  throw 'Settings.ets: saveSkinYaml must write raw YAML then apply this.curSkin(id)'
 }
 # 反向断言：旧表单残留任何一处都说明删除没做干净
 foreach ($gone in @('Text(''套用：'')', '保存表单', 'this.saveSkinForm()', 'this.fillForm(')) {
