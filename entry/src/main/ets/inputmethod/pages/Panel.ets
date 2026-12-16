@@ -166,6 +166,10 @@ struct CandidatePanel {
       // 必须在 adopt 之后：loadSkinId 优先返回事件里带来的 id（本进程 skin.txt 可能是旧副本）
       this.skinId = loadSkinId(ctx);
       hilog.info(DOMAIN, TAG, 'panel skin id=%{public}s back=%{public}s', this.skinId, this.colors().back);
+      // 编码区/首选注释/面板外框四处取色的最终落点（每次建面板一行，真机判定用）
+      hilog.info(DOMAIN, TAG, 'skin colors code=%{public}s codeBack=%{public}s comment=%{public}s border=%{public}s',
+        this.codeTextColor(), this.codeBackColor().length > 0 ? this.codeBackColor() : 'none',
+        this.hilitedCommentColor(), this.panelBorderColor());
       // 冷启动就把指纹种上：首帧颜色不算「变化」，避免每次出现面板都打一行
       this.colorsSig = colorsSignature(this.colors());
       this.lastBack = this.colors().back;
@@ -247,6 +251,10 @@ struct CandidatePanel {
       }
       this.skinId = wanted;
       hilog.info(DOMAIN, TAG, 'panel skin id=%{public}s back=%{public}s', this.skinId, this.colors().back);
+      // 编码区/首选注释/面板外框四处取色的最终落点（每次建面板一行，真机判定用）
+      hilog.info(DOMAIN, TAG, 'skin colors code=%{public}s codeBack=%{public}s comment=%{public}s border=%{public}s',
+        this.codeTextColor(), this.codeBackColor().length > 0 ? this.codeBackColor() : 'none',
+        this.hilitedCommentColor(), this.panelBorderColor());
     }
     const err: string = panelStorage.get<string>(KEY_ERROR) ?? '';
     // 皮肤文件内容变了（导入新版本、编辑后重导入）而 id 没变：定时按 mtime/size 重扫一次注册表。
@@ -818,6 +826,29 @@ struct CandidatePanel {
     return c.length > 0 ? c : this.accentColor();
   }
 
+  /** 编码区文字色（hilited_text_color），缺省回退 accent（= 上一版表现） */
+  private codeTextColor(): string {
+    const c: string = this.colors().codeText ?? '';
+    return c.length > 0 ? c : this.accentColor();
+  }
+
+  /** 编码区底色（hilited_back_color）：'' = 不画底色（默认，老皮肤外观不变） */
+  private codeBackColor(): string {
+    return this.colors().codeBack ?? '';
+  }
+
+  /** 首选候选右侧注释色（hilited_comment_text_color），缺省回退 comment */
+  private hilitedCommentColor(): string {
+    const c: string = this.colors().hilitedComment ?? '';
+    return c.length > 0 ? c : this.hintColor();
+  }
+
+  /** 面板外框描边色（border_color 优先，缺省回退 shadow_color = 上一版表现） */
+  private panelBorderColor(): string {
+    const c: string = this.colors().panelBorder ?? '';
+    return c.length > 0 ? c : this.innerShadowColor();
+  }
+
   // ---- chip（设置面板里的小按钮）----
   // 用户 2026-12-15 决定：chip 不再跟随皮肤，只做「系统深浅」两套；取值是鸿蒙 PC 控件基线。
   private chipBack(): string {
@@ -902,9 +933,10 @@ struct CandidatePanel {
     .height('100%')
     .backgroundColor(this.isEmptyPanel() ? Color.Transparent : this.bgColor())
     .borderRadius(this.isEmptyPanel() ? 0 : this.cornerRadiusVp(8))
-    // 外框：恢复原有逻辑（内缘描边近似阴影），宽度由皮肤 border_width 决定：
-    // 0 = 不画（内置方案默认全为 0，所以默认看不出外框）；没写则沿用旧的 1.5vp（老自定义皮肤外观不变）。
-    .border({ width: this.isEmptyPanel() ? 0 : this.windowBorderWidth(), color: this.innerShadowColor() })
+    // 外框：颜色取皮肤的 border_color（缺省回退 shadow_color = 上一版表现），
+    // 宽度由皮肤 border_width 决定：0 = 不画（内置方案默认全为 0，所以默认看不出外框）；
+    // 没写则沿用旧的 1.5vp（老自定义皮肤外观不变）。
+    .border({ width: this.isEmptyPanel() ? 0 : this.windowBorderWidth(), color: this.panelBorderColor() })
     .shadow({
       radius: this.isEmptyPanel() ? 0 : 6,
       color: this.isEmptyPanel() ? Color.Transparent : this.innerShadowColor(),
@@ -1141,7 +1173,7 @@ struct CandidatePanel {
         } else if (this.preedit.length > 0) {
           Text(this.preeditWithCaret())
             .fontSize(this.fontSize)
-            .fontColor(this.accentColor())
+            .fontColor(this.codeTextColor())
             .maxLines(1)
             .layoutWeight(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -1186,6 +1218,12 @@ struct CandidatePanel {
       .width('100%')
       .height(ROW1_H)
       .alignItems(VerticalAlign.Center)
+      // 编码区底色（hilited_back_color）：皮肤写了才画一层圆角底，没写保持透明（老皮肤不变）
+      .backgroundColor(this.codeBackColor().length > 0 ? this.codeBackColor() : Color.Transparent)
+      .borderRadius(this.codeBackColor().length > 0 ? this.cornerRadiusVp(4) : 0)
+      .padding(this.codeBackColor().length > 0
+        ? { left: 6, right: 6, top: 2, bottom: 2 }
+        : { left: 0, right: 0, top: 0, bottom: 0 })
 
       Divider()
         .strokeWidth(1)
@@ -1242,7 +1280,8 @@ struct CandidatePanel {
             if (this.showComment && this.commentAt(idx).length > 0) {
               Text(this.commentAt(idx))
                 .fontSize(Math.max(9, this.fontSize - 6))
-                .fontColor(this.hintColor())
+                // 首选候选的注释色（hilited_comment_text_color），其它候选仍用 comment
+                .fontColor(idx === this.highlighted ? this.hilitedCommentColor() : this.hintColor())
                 .maxLines(1)
             }
             Blank()
@@ -1303,7 +1342,8 @@ struct CandidatePanel {
             if (this.showComment && this.commentAt(idx).length > 0) {
               Text(this.commentAt(idx))
                 .fontSize(Math.max(9, this.fontSize - 6))
-                .fontColor(this.hintColor())
+                // 首选候选的注释色（hilited_comment_text_color），其它候选仍用 comment
+                .fontColor(idx === this.highlighted ? this.hilitedCommentColor() : this.hintColor())
                 .maxLines(1)
             }
           }

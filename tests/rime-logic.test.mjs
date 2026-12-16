@@ -929,8 +929,13 @@ test('chip 只跟系统深浅：变时打 chip colors 日志（含 dark/back/gly
 test('候选窗外框：宽度走皮肤 border_width（缺省=旧的 1.5vp，显式 0 不画）', () => {
   const panel = repoText('entry/src/main/ets/inputmethod/pages/Panel.ets');
   const skin = repoText('entry/src/main/ets/common/Skin.ets');
-  assert.ok(panel.includes('.border({ width: this.isEmptyPanel() ? 0 : this.windowBorderWidth(), color: this.innerShadowColor() })'),
-    '根容器外框必须恢复渲染，宽度由 border_width 决定、颜色沿用旧逻辑（innerShadowColor）');
+  // 2026-12-16 用户要求：面板外框描边色改用 panelBorder（border_color 优先，缺省回退 shadow_color，
+  // 即上一版的 innerShadowColor 行为）；宽度仍只由 border_width 决定
+  assert.ok(panel.includes('.border({ width: this.isEmptyPanel() ? 0 : this.windowBorderWidth(), color: this.panelBorderColor() })'),
+    '根容器外框必须恢复渲染，宽度由 border_width 决定、颜色由 panelBorder 决定');
+  assert.ok(panel.includes('private panelBorderColor(): string'), '缺外框颜色取色方法');
+  assert.ok(panel.includes('return c.length > 0 ? c : this.innerShadowColor();'),
+    'panelBorder 缺省必须回退 shadow_color（老皮肤外观不变）');
   assert.ok(panel.includes('private windowBorderWidth(): number'), '缺外框宽度取色方法');
   assert.ok(panel.includes('return w === undefined ? DEFAULT_BORDER_WIDTH : w;'),
     '皮肤没写 border_width 时必须回退到旧宽度（不能变成 0，否则老自定义皮肤外观变了）');
@@ -1074,4 +1079,177 @@ test('CustomDir 接口契约：4 个导出 / 由 rimeUserDir 派生 custom / 示
   assert.ok(src.includes('hmRime-custom-') && src.includes('.zip'), 'zip 名必须是 hmRime-custom-<ts>.zip');
   assert.ok(src.includes('getUserDownloadDir()'), '优先写系统下载目录');
   assert.ok(src.includes('return target;') || src.includes('return zipPath;'), '必须返回实际写入路径');
+});
+
+// ===================== 皮肤：未支持键永不丢（2026-12-16 用户要求） =====================
+// 用户原话：「不生效的不要给我删掉，保留在 yaml 里面」。四条写路径里三条是纯文本函数：
+// ①保存/③重命名都走 mergeSkinYaml，②复制走 carrySchemeText，④删除另一个皮肤只 unlink 自己的文件。
+// 这里直接跑真实 Skin.mts 的函数（不是「源码里出现过某字符串」的软断言）。
+const UNSUPPORTED_SKIN_YAML = `# 用户从 Weasel 拷来的皮肤（含大量本输入法不认识的键）
+patch:
+  "preset_color_schemes/u_mine":
+    name: 我的皮肤
+    author: someone-on-github
+    back_color: "#F0F0F0"
+    text_color: "#202020"
+    hilited_candidate_text_color: "#112233"
+    hilited_candidate_back_color: "#445566"
+    hilited_text_color: "#AA0000"
+    hilited_back_color: "#EEEEEE"
+    hilited_comment_text_color: "#00AA00"
+    hilited_mark_color: "#AABBCC"
+    style/font_face: "Microsoft YaHei"
+    style/inline_preedit: false
+    style/layout/margin_x: 3
+    style/layout/candidate_spacing: 7
+    unknown_key: keep-me
+`;
+const UNSUPPORTED_KEYS = ['author', 'hilited_text_color', 'hilited_back_color', 'hilited_comment_text_color',
+  'hilited_mark_color', 'style/font_face', 'style/inline_preedit', 'style/layout/margin_x',
+  'style/layout/candidate_spacing', 'unknown_key'];
+const TEST_SKIN = {
+  id: 'u_mine', label: '我的皮肤', custom: true,
+  back: '#F0F0F0', text: '#202020', accent: '#112233', divider: '#CCCCCC', hilite: '#445566',
+  labelColor: '#666666', commentColor: '#777777', radius: 6, fontPoint: 14, horizontal: true,
+  darkBack: '#101010', darkText: '#EEEEEE', darkAccent: '#223344', darkDivider: '#333333', darkHilite: '#445566',
+  darkLabelColor: '#999999', darkCommentColor: '#AAAAAA',
+};
+
+test('未支持键永不删：保存(mergeSkinYaml)/复制(carrySchemeText)/重命名三条文本路径都原样保留', () => {
+  // ①保存：设置页改颜色后写回
+  const saved = skinSource.mergeSkinYaml(UNSUPPORTED_SKIN_YAML, { ...TEST_SKIN, back: '#FEFEFE' });
+  for (const key of UNSUPPORTED_KEYS) {
+    assert.ok(saved.includes(key), `保存后丢了未支持键 ${key}`);
+  }
+  assert.ok(saved.includes('back_color: #FEFEFE') || saved.includes('back_color: "#FEFEFE"'), '保存必须真的更新受支持键');
+  assert.ok(saved.includes('author: someone-on-github'), 'author 必须原样保留（用户从 Weasel 拷来的出处）');
+
+  // ②复制：新文件整段搬运，只换 id/name
+  const copied = skinSource.carrySchemeText(UNSUPPORTED_SKIN_YAML, 'u_mine', 'u_mine_copy', '我的皮肤 副本');
+  assert.ok(copied.length > 0, '复制搬运返回空 = 会退回骨架写，未知键全丢');
+  assert.ok(copied.includes('preset_color_schemes/u_mine_copy'), '副本必须换新 id');
+  assert.ok(copied.includes('name: 我的皮肤 副本'), '副本必须换新标签');
+  for (const key of UNSUPPORTED_KEYS) {
+    assert.ok(copied.includes(key), `复制后丢了未支持键 ${key}`);
+  }
+  // 副本可以被重新解析成一套皮肤（搬运结果不是死文本）
+  const reparsed = skinSource.parseSkinText(copied, true);
+  assert.equal(reparsed.error, '', '搬运结果必须还能被解析');
+  assert.ok(reparsed.skins.length > 0 && reparsed.skins[0].id === 'u_mine_copy');
+
+  // ③重命名：改 name 不改其它
+  const renamed = skinSource.mergeSkinYaml(UNSUPPORTED_SKIN_YAML, { ...TEST_SKIN, label: '改名了' });
+  assert.ok(renamed.includes('name: 改名了'), '重命名必须写进 name');
+  for (const key of UNSUPPORTED_KEYS) {
+    assert.ok(renamed.includes(key), `重命名后丢了未支持键 ${key}`);
+  }
+
+  // ④删除另一个皮肤：只 unlink 自己的文件，不重写别人的 yaml
+  const skinSrc = repoText('entry/src/main/ets/common/Skin.ets');
+  const del = extractFunctionSource(skinSrc, 'export function deleteCustomSkin');
+  assert.ok(del.includes('fs.unlinkSync(path)'), '删除必须只 unlink 目标文件');
+  assert.ok(!del.includes('writeSkinMerged') && !del.includes('serializeSkin') && !del.includes('mergeSkinYaml'),
+    '删除另一个皮肤不得重写/重排任何 yaml（否则会把别人的未知键洗掉）');
+});
+
+// ===================== 皮肤：编码区/首选注释/外框四个键单独生效（2026-12-16） =====================
+test('四个新键各自独立解析：写了就用，没写留 undefined（由 colorsOf 回退到上一版表现）', () => {
+  const full = skinSource.parseSkinText(`patch:
+  "preset_color_schemes/u_full":
+    name: 全覆盖
+    back_color: "#FFFFFF"
+    text_color: "#111111"
+    hilited_candidate_text_color: "#123456"
+    hilited_candidate_back_color: "#654321"
+    comment_text_color: "#333333"
+    shadow_color: "#999999"
+    hilited_text_color: "#AA0000"
+    hilited_back_color: "#EEEEEE"
+    hilited_comment_text_color: "#00AA00"
+    border_color: "#CCCCCC"
+`, true);
+  const bare = skinSource.parseSkinText(`patch:
+  "preset_color_schemes/u_bare":
+    name: 只有老键
+    back_color: "#FFFFFF"
+    text_color: "#111111"
+    hilited_candidate_text_color: "#123456"
+    hilited_candidate_back_color: "#654321"
+    comment_text_color: "#333333"
+    shadow_color: "#999999"
+`, true);
+  assert.equal(full.error, '');
+  assert.equal(bare.error, '');
+  const f = full.skins[0];
+  const b = bare.skins[0];
+  assert.equal(f.codeText, '#AA0000', 'hilited_text_color 必须解析到编码区文字色');
+  assert.equal(f.codeBack, '#EEEEEE', 'hilited_back_color 必须解析到编码区底色');
+  assert.equal(f.hilitedComment, '#00AA00', 'hilited_comment_text_color 必须解析到首选注释色');
+  assert.equal(f.panelBorder, '#CCCCCC', 'border_color 必须解析到面板外框色');
+  assert.equal(b.codeText, undefined, '没写 hilited_text_color 必须留 undefined（回退 accent）');
+  assert.equal(b.codeBack, undefined, '没写 hilited_back_color 必须留 undefined（不画底色）');
+  assert.equal(b.hilitedComment, undefined, '没写 hilited_comment_text_color 必须留 undefined（回退 comment）');
+  assert.equal(b.panelBorder, undefined, '没写 border_color 必须留 undefined（回退 shadow_color）');
+  // 序列化不得自作聪明写这 4 个键
+  const text = skinSource.serializeSkin(f);
+  for (const key of ['hilited_text_color', 'hilited_back_color', 'hilited_comment_text_color']) {
+    assert.ok(!text.includes(key), `serializeSkin 不得新增 ${key}（用户自己的 yaml 里有什么就留什么）`);
+  }
+  // 深色套用：配对深色方案里写了，就必须落到 dark* 字段
+  const paired = skinSource.parseSkinText(`patch:
+  style/color_scheme: pk_light
+  style/color_scheme_dark: pk_dark
+  "preset_color_schemes/pk_light":
+    name: 浅
+    back_color: "#FFFFFF"
+    text_color: "#111111"
+    hilited_text_color: "#AA0000"
+    hilited_back_color: "#EEEEEE"
+    hilited_comment_text_color: "#00AA00"
+    border_color: "#CCCCCC"
+  "preset_color_schemes/pk_dark":
+    name: 深
+    dark: true
+    back_color: "#101010"
+    text_color: "#EEEEEE"
+    text_color_alt: "#EEEEEE"
+    hilited_text_color: "#00FF00"
+    hilited_back_color: "#202020"
+    hilited_comment_text_color: "#0000FF"
+    border_color: "#303030"
+`, true);
+  assert.equal(paired.error, '');
+  const light = paired.skins.filter((s) => s.id === 'pk_light')[0];
+  assert.ok(light, '配对浅色方案必须存在');
+  assert.equal(light.darkCodeText, '#00FF00', '深色方案的 hilited_text_color 必须独立落到 darkCodeText');
+  assert.equal(light.darkCodeBack, '#202020', '深色方案的 hilited_back_color 必须独立落到 darkCodeBack');
+  assert.equal(light.darkHilitedComment, '#0000FF', '深色方案的 hilited_comment_text_color 必须落到 darkHilitedComment');
+  assert.equal(light.darkPanelBorder, '#303030', '深色方案的 border_color 必须落到 darkPanelBorder');
+});
+
+test('四个新键的绘制落点与回退链：Panel 用 codeText/codeBack/hilitedComment/panelBorder，缺省回到旧行为', () => {
+  const panel = repoText('entry/src/main/ets/inputmethod/pages/Panel.ets');
+  const skinSrc = repoText('entry/src/main/ets/common/Skin.ets');
+  // 回退链写在一处（colorsOf），值必须与「上一版表现」一致
+  assert.ok(skinSrc.includes('codeText: dark ? (s.darkCodeText ?? s.darkAccent) : (s.codeText ?? s.accent)'),
+    'codeText 缺省必须回退 accent（编码区文字原来就用 hilited_candidate_text_color）');
+  assert.ok(skinSrc.includes("codeBack: dark ? (s.darkCodeBack ?? '') : (s.codeBack ?? '')"),
+    'codeBack 缺省必须为空 = 不画底色');
+  assert.ok(skinSrc.includes('hilitedComment: dark ? (s.darkHilitedComment ?? s.darkCommentColor) : (s.hilitedComment ?? s.commentColor)'),
+    'hilitedComment 缺省必须回退 comment');
+  assert.ok(skinSrc.includes('panelBorder: dark ? (s.darkPanelBorder ?? s.darkShadow ?? s.darkHilite)'),
+    'panelBorder 缺省必须回退 shadow_color（面板外框颜色原来取 shadow_color）');
+  // Panel 侧：编码区文字/底色、首选注释、外框
+  assert.ok(panel.includes('private codeTextColor(): string'), 'Panel 缺 codeTextColor');
+  assert.ok(panel.includes('private codeBackColor(): string'), 'Panel 缺 codeBackColor');
+  assert.ok(panel.includes('private hilitedCommentColor(): string'), 'Panel 缺 hilitedCommentColor');
+  assert.ok(panel.includes('private panelBorderColor(): string'), 'Panel 缺 panelBorderColor');
+  assert.ok(panel.includes('.fontColor(this.codeTextColor())'), '编码区文字必须用 codeText');
+  assert.ok(panel.includes('.backgroundColor(this.codeBackColor().length > 0 ? this.codeBackColor() : Color.Transparent)'),
+    '编码区背景必须只在皮肤写了 hilited_back_color 时才画');
+  assert.ok(panel.includes('idx === this.highlighted ? this.hilitedCommentColor() : this.hintColor()'),
+    '首选候选的注释必须用 hilitedComment，其它候选仍用 comment');
+  assert.ok(panel.includes('color: this.panelBorderColor()'), '面板外框描边必须用 panelBorder');
+  assert.ok(panel.includes('skin colors code=%{public}s codeBack=%{public}s comment=%{public}s border=%{public}s'),
+    '缺真机判定用的 skin colors 一行日志');
 });

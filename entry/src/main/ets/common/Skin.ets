@@ -90,6 +90,20 @@ export interface Skin {
   darkPrevpage?: string;
   darkNextpage?: string;
   darkShadow?: string;
+  // 编码区/首选注释/面板外框（2026-12-16 用户要求这四个键单独生效）：
+  // 只有 yaml 里真的写了才有值，取色处按回退链兜底，老皮肤外观不变
+  /** 编码区文字色（hilited_text_color），缺省回退 accent */
+  codeText?: string;
+  /** 编码区背景色（hilited_back_color），缺省 = ''（不画底色） */
+  codeBack?: string;
+  /** 首选候选右侧注释色（hilited_comment_text_color），缺省回退 comment */
+  hilitedComment?: string;
+  /** 面板外框描边色（border_color 优先，缺省回退 shadow_color） */
+  panelBorder?: string;
+  darkCodeText?: string;
+  darkCodeBack?: string;
+  darkHilitedComment?: string;
+  darkPanelBorder?: string;
 }
 
 /** 某一时刻真正用于绘制的一组颜色 */
@@ -112,6 +126,14 @@ export interface SkinColors {
   nextpage?: string;
   /** 阴影色（shadow_color；IME 面板裁外阴影，渲染用内缘描边近似） */
   shadow?: string;
+  /** 编码区文字色（hilited_text_color），缺省回退 accent */
+  codeText?: string;
+  /** 编码区背景色（hilited_back_color）：'' = 不画底色（默认，与旧外观一致） */
+  codeBack?: string;
+  /** 首选候选右侧注释色（hilited_comment_text_color），缺省回退 comment */
+  hilitedComment?: string;
+  /** 面板外框描边色（border_color），缺省回退 shadow_color */
+  panelBorder?: string;
   radius: number;
   /** 外框宽度（vp）：0 = 不画；undefined = 用 DEFAULT_BORDER_WIDTH（渲染处兜底） */
   borderWidth?: number;
@@ -186,6 +208,7 @@ export function colorsSignature(c: SkinColors): string {
   const s = (v: string | undefined): string => (v === undefined || v === null ? '-' : v);
   return [c.back, c.text, c.accent, c.divider, c.hilite, c.label, c.comment,
     s(c.hilitedLabel), s(c.hilitedBorder), s(c.candidateBack), s(c.prevpage), s(c.nextpage), s(c.shadow),
+    s(c.codeText), s(c.codeBack), s(c.hilitedComment), s(c.panelBorder),
     String(c.radius), String(c.fontPoint), String(c.horizontal), String(c.borderWidth)].join('|');
 }
 
@@ -287,6 +310,13 @@ export function colorsOf(id: string, dark: boolean): SkinColors {
     prevpage: dark ? (s.darkPrevpage ?? s.darkAccent) : (s.prevpage ?? s.accent),
     nextpage: dark ? (s.darkNextpage ?? s.darkAccent) : (s.nextpage ?? s.accent),
     shadow: dark ? (s.darkShadow ?? s.darkHilite) : (s.shadow ?? s.hilite),
+    // 编码区/首选注释/面板外框：只有皮肤真的写了对应键才生效，否则回退到「上一版表现」
+    // （codeText←accent、codeBack←不画、hilitedComment←comment、panelBorder←shadow）
+    codeText: dark ? (s.darkCodeText ?? s.darkAccent) : (s.codeText ?? s.accent),
+    codeBack: dark ? (s.darkCodeBack ?? '') : (s.codeBack ?? ''),
+    hilitedComment: dark ? (s.darkHilitedComment ?? s.darkCommentColor) : (s.hilitedComment ?? s.commentColor),
+    panelBorder: dark ? (s.darkPanelBorder ?? s.darkShadow ?? s.darkHilite)
+      : (s.panelBorder ?? s.shadow ?? s.hilite),
     // 外框宽度：皮肤没写就留 undefined，渲染处回退到 DEFAULT_BORDER_WIDTH（=旧行为）
     borderWidth: s.borderWidth,
     // 圆角夹 0~24：太大会把候选窗切成胶囊
@@ -357,6 +387,10 @@ function completeColors(c: SkinColors): SkinColors {
   c.prevpage = pick(c.prevpage, c.accent);
   c.nextpage = pick(c.nextpage, c.accent);
   c.shadow = pick(c.shadow, c.hilite);
+  c.codeText = pick(c.codeText, c.accent);
+  c.codeBack = c.codeBack === undefined || c.codeBack === null ? '' : c.codeBack;
+  c.hilitedComment = pick(c.hilitedComment, c.comment);
+  c.panelBorder = pick(c.panelBorder, c.shadow);
   c.radius = c.radius > 0 ? Math.max(0, Math.min(c.radius, 24)) : 0;
   return c;
 }
@@ -647,6 +681,14 @@ export interface Palette {
   prevpage: string;
   nextpage: string;
   shadow: string;
+  /** 编码区文字色（hilited_text_color） */
+  codeText: string;
+  /** 编码区背景色（hilited_back_color）：'' = 不画 */
+  codeBack: string;
+  /** 首选候选注释色（hilited_comment_text_color） */
+  hilitedComment: string;
+  /** 面板外框描边色（border_color，缺省 = shadow） */
+  panelBorder: string;
 }
 
 interface Rgb {
@@ -798,7 +840,11 @@ function ensureReadable(p: Palette): Palette {
   const hilitedLabel: string = p.hilitedLabel.length === 0 ? ''
     : (contrastRatio(p.hilitedLabel, p.hilite) >= 4.5 ? p.hilitedLabel
       : readableOn(p.hilitedLabel, p.hilite, darkHilite, 4.5));
-  if (text === p.text && accent === p.accent && hilitedLabel === p.hilitedLabel) {
+  // 编码区文字画在 codeBack 上（有底色才算），否则画在面板底上：同样要保证读得清
+  const codeText: string = p.codeBack.length === 0 ? p.codeText
+    : (contrastRatio(p.codeText, p.codeBack) >= 4.5 ? p.codeText
+      : readableOn(p.codeText, p.codeBack, relativeLuminance(p.codeBack) <= 0.5, 4.5));
+  if (text === p.text && accent === p.accent && hilitedLabel === p.hilitedLabel && codeText === p.codeText) {
     return p;
   }
   return {
@@ -814,7 +860,11 @@ function ensureReadable(p: Palette): Palette {
     candidateBack: p.candidateBack,
     prevpage: p.prevpage,
     nextpage: p.nextpage,
-    shadow: p.shadow
+    shadow: p.shadow,
+    codeText: codeText,
+    codeBack: p.codeBack,
+    hilitedComment: p.hilitedComment,
+    panelBorder: p.panelBorder
   } as Palette;
 }
 
@@ -838,7 +888,12 @@ export function deriveDarkPalette(light: Palette): Palette {
     candidateBack: back,
     prevpage: accent,
     nextpage: accent,
-    shadow: tune(b.h, Math.min(b.s, 0.30), 0.04)
+    shadow: tune(b.h, Math.min(b.s, 0.30), 0.04),
+    // 推导侧不新造编码区底色：保持「没有背景层」的老观感；外框跟随推导出的阴影色
+    codeText: accent,
+    codeBack: '',
+    hilitedComment: readableOn(tune(t.h, Math.min(t.s, 0.30), 0.55), back, true, 4.5),
+    panelBorder: tune(b.h, Math.min(b.s, 0.30), 0.04)
   } as Palette;
 }
 
@@ -862,7 +917,11 @@ export function deriveLightPalette(dark: Palette): Palette {
     candidateBack: back,
     prevpage: accent,
     nextpage: accent,
-    shadow: tune(b.h, Math.min(b.s, 0.20), 0.88)
+    shadow: tune(b.h, Math.min(b.s, 0.20), 0.88),
+    codeText: accent,
+    codeBack: '',
+    hilitedComment: readableOn(tune(t.h, Math.min(t.s, 0.20), 0.48), back, false, 4.5),
+    panelBorder: tune(b.h, Math.min(b.s, 0.20), 0.88)
   } as Palette;
 }
 
@@ -902,6 +961,12 @@ function paletteOf(bag: Map<string, string>, bgr: boolean): Palette {
   const prevpageRaw: string = pick('prevpage_color', 'hilited_candidate_text_color', '');
   const nextpageRaw: string = pick('nextpage_color', 'hilited_candidate_text_color', '');
   const shadowRaw: string = pick('shadow_color', 'hilited_candidate_back_color', 'text_color');
+  // 2026-12-16 用户要求单独生效的四个键：只认自己的键名，不回退到别的键（回退在 colorsOf 里做，
+  // 这样「皮肤写了才生效、没写 = 上一版表现」这条边界在一处可见）
+  const codeTextRaw: string = pick('hilited_text_color', '', '');
+  const codeBackRaw: string = pick('hilited_back_color', '', '');
+  const hilitedCommentRaw: string = pick('hilited_comment_text_color', '', '');
+  const panelBorderRaw: string = pick('border_color', '', '');
   // 兜底不再写死白底/深灰字：缺哪一侧就按已有颜色的色相推出来，
   // 保证「导入的浅色皮肤深色模式不会变成白底黑字」这类情况有确定的落点。
   let bg: string = back;
@@ -937,7 +1002,11 @@ function paletteOf(bag: Map<string, string>, bgr: boolean): Palette {
     candidateBack: candidateBackRaw.length > 0 ? candidateBackRaw : bg,
     prevpage: prevpageRaw.length > 0 ? prevpageRaw : (accent.length > 0 ? accent : fg),
     nextpage: nextpageRaw.length > 0 ? nextpageRaw : (accent.length > 0 ? accent : fg),
-    shadow: shadowRaw.length > 0 ? shadowRaw : (hilite.length > 0 ? hilite : fg)
+    shadow: shadowRaw.length > 0 ? shadowRaw : (hilite.length > 0 ? hilite : fg),
+    codeText: codeTextRaw.length > 0 ? codeTextRaw : (accent.length > 0 ? accent : fg),
+    codeBack: codeBackRaw,
+    hilitedComment: hilitedCommentRaw.length > 0 ? hilitedCommentRaw : (commentColor.length > 0 ? commentColor : fg),
+    panelBorder: panelBorderRaw.length > 0 ? panelBorderRaw : (shadowRaw.length > 0 ? shadowRaw : (hilite.length > 0 ? hilite : fg))
   } as Palette);
 }
 
@@ -1032,6 +1101,9 @@ function schemesFromFlat(flat: Map<string, string>, custom: boolean, bgr: boolea
       id, light.back, light.text, String(darkAuthored));
     let lightPal: Palette = light;
     let darkPal: Palette;
+    // 深色那侧「作者自己写了哪些键」的来源 bag：作者深色方案 → 自己；
+    // 配对方案 → 配对那个 bag；纯推导 → 空表（推导出来的值不算作者写了）
+    let darkBag: Map<string, string> = new Map<string, string>();
     if (darkAuthored) {
       const absorbed: string | undefined = lightOf.get(id);
       if (absorbed !== undefined) {
@@ -1042,11 +1114,13 @@ function schemesFromFlat(flat: Map<string, string>, custom: boolean, bgr: boolea
       }
       lightPal = deriveLightPalette(light);
       darkPal = light;
+      darkBag = bag;
       hilog.info(DOMAIN, TAG, 'skin %{public}s light derived from dark back=%{public}s', id, lightPal.back);
     } else {
       const paired: string | undefined = darkOf.get(id);
       if (paired !== undefined) {
         darkPal = paletteOf(bags.get(paired) as Map<string, string>, bgr);
+        darkBag = bags.get(paired) as Map<string, string>;
         skinDarkIds.set(id, paired);
         skinAliases.set(paired, id);
         hilog.info(DOMAIN, TAG, 'skin %{public}s pairs with %{public}s', id, paired);
@@ -1081,6 +1155,20 @@ function schemesFromFlat(flat: Map<string, string>, custom: boolean, bgr: boolea
     sk.darkPrevpage = darkPal.prevpage;
     sk.darkNextpage = darkPal.nextpage;
     sk.darkShadow = darkPal.shadow;
+    // 编码区/首选注释/面板外框（2026-12-16）：只认作者写在本方案（或配对深色方案）里的键；
+  // 没写 = undefined → colorsOf 回退到「上一版表现」，老皮肤不受影响
+  const authored = (m: Map<string, string>, key: string): string | undefined => {
+    const v: string = normalizeColor(rawString(m.get(key)), bgr);
+    return v.length > 0 ? v : undefined;
+  };
+  sk.codeText = authored(bag, 'hilited_text_color');
+  sk.codeBack = authored(bag, 'hilited_back_color');
+  sk.hilitedComment = authored(bag, 'hilited_comment_text_color');
+  sk.panelBorder = authored(bag, 'border_color');
+  sk.darkCodeText = authored(darkBag, 'hilited_text_color');
+  sk.darkCodeBack = authored(darkBag, 'hilited_back_color');
+  sk.darkHilitedComment = authored(darkBag, 'hilited_comment_text_color');
+  sk.darkPanelBorder = authored(darkBag, 'border_color');
     out.push(sk);
   }
   return out;
@@ -1741,6 +1829,61 @@ export function mergeSkinYaml(existingText: string, s: Skin): string {
 }
 
 /**
+ * 复制皮肤时的「整段搬运」：以源皮肤自己的文件文本为底，只换方案 id 与 name，
+ * 其余行（不认识的键 author / style/* / hilited_mark_color、注释、颜色写法）逐字保留。
+ *
+ * 2026-12-16 用户要求：「不生效的不要给我删掉，保留在 yaml 里面」。复制如果不走这条路，
+ * 新文件走 serializeSkin 骨架 = 用户从 Weasel 拷来的 40+ 键在副本里全丢。
+ *
+ * @returns '' = 源文本里定位不到该方案段（调用方退回 saveCustomSkin 的骨架路径）
+ */
+export function carrySchemeText(existingText: string, fromId: string, toId: string, label: string): string {
+  const nl: string = existingText.indexOf('\r\n') >= 0 ? '\r\n' : '\n';
+  const lines: string[] = [];
+  for (const r of existingText.split('\n')) {
+    lines.push(r.endsWith('\r') ? r.substring(0, r.length - 1) : r);
+  }
+  const from: MergeBlock | null = findSchemeBlock(lines, fromId);
+  if (from === null) {
+    return '';
+  }
+  const hex0x: boolean = blockUsesHex0x(lines, from);
+  const children: string[] = [];
+  let hasName: boolean = false;
+  for (let i = from.start + 1; i < from.end; i++) {
+    const body: string = stripComment(lines[i]);
+    if (body.trim().length === 0) {
+      continue;
+    }
+    const ind: number = indentWidth(body);
+    if (ind <= from.startIndent) {
+      continue;
+    }
+    if (lineKey(lines[i]) === 'name') {
+      children.push(`    name: ${formatMergeValue('name', label, lineValue(lines[i]), hex0x)}`);
+      hasName = true;
+      continue;
+    }
+    // 子键缩进归一成 4；更深层（style/ 之类嵌套）保留相对缩进；行尾注释跟着原文保留
+    children.push(`    ${spaces(Math.max(0, ind - from.childIndent))}${lines[i].substring(ind)}`);
+  }
+  if (children.length === 0) {
+    return '';
+  }
+  const out: string[] = [];
+  out.push(`# ${MARKER_LINE}：从 ${fromId} 复制，未支持的键原样保留`);
+  out.push('patch:');
+  out.push(`  "preset_color_schemes/${toId}":`);
+  if (!hasName) {
+    out.push(`    name: ${formatMergeValue('name', label, '', hex0x)}`);
+  }
+  for (const c of children) {
+    out.push(c);
+  }
+  return out.join(nl) + nl;
+}
+
+/**
  * 写皮肤文件（合并写）：目标文件已存在 → 以 existingText 为底做文本级合并，
  * 未知键/注释/其它方案段原样保留；不存在（existingText 为空）→ 用 serializeSkin 骨架新建。
  *
@@ -1864,12 +2007,43 @@ export function saveCustomSkin(context: common.Context, skin: Skin): string {
   return id;
 }
 
-/** 复制一套现有皮肤为自定义（保留全部颜色，标签加「副本」） */
+/** 复制一套现有皮肤为自定义（保留全部颜色，标签加「副本」；源皮肤有自己的文件时整段搬运） */
 export function copyAsCustom(context: common.Context, fromId: string): string {
   const src: Skin = skinById(fromId);
   const copy: Skin = cloneSkin(src);
   copy.id = `u_${safeId(src.id)}_copy`;
   copy.label = `${src.label} 副本`;
+  const dir: string = skinDir(context);
+  ensureDir(dir);
+  // 源皮肤文件（自定义目录里每文件一个方案）→ 整段搬运，未支持键/注释原样保留
+  const srcPath: string = `${dir}/${safeId(src.id)}.yaml`;
+  let ownText: string = '';
+  try {
+    if (src.custom && fs.accessSync(srcPath)) {
+      ownText = fs.readTextSync(srcPath);
+    }
+  } catch (e) {
+    ownText = '';
+  }
+  if (ownText.length > 0) {
+    const carried: string = carrySchemeText(ownText, src.id, copy.id, copy.label);
+    if (carried.length > 0) {
+      const dstPath: string = `${dir}/${safeId(copy.id)}.yaml`;
+      try {
+        const file = fs.openSync(dstPath, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+        fs.writeSync(file.fd, carried);
+        fs.fsyncSync(file.fd);
+        fs.closeSync(file);
+        hilog.info(DOMAIN, TAG, 'copied skin %{public}s -> %{public}s (carried, unknown keys kept)',
+          src.id, copy.id);
+        return copy.id;
+      } catch (e) {
+        hilog.error(DOMAIN, TAG, 'copy skin %{public}s failed: %{public}s',
+          copy.id, (e as BusinessError).message);
+        return '';
+      }
+    }
+  }
   return saveCustomSkin(context, copy);
 }
 
