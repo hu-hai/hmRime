@@ -66,6 +66,8 @@ export struct SkinPreview {
       }
       .scrollable(ScrollDirection.Horizontal)
       .scrollBar(BarState.Off)
+      // 边界反馈：横向 Scroll 默认 EdgeEffect.None，给 Spring 后左右到界有回弹
+      .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
       .width('100%')
 
       // 页码行

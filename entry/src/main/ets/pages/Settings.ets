@@ -1296,6 +1296,8 @@ build() {
       .layoutWeight(1)
       .width('100%')
       .padding({ left: $r('sys.float.padding_level2'), right: $r('sys.float.padding_level2') })
+      // 边界反馈：侧栏项少时一屏装得下，需要 alwaysEnabled 才有回弹
+      .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
     }
     .width('100%')
     .height('100%')
@@ -1522,9 +1524,15 @@ build() {
                 }
                 .layoutWeight(1)
                 .alignItems(HorizontalAlign.Start)
-                SymbolGlyph($r('sys.symbol.chevron_right'))
-                  .fontSize($r('sys.float.ohos_id_text_size_body2'))
-                  .fontColor([$r('sys.color.font_tertiary')])
+                // 16vp 容器 + fontSize(16)：包检按图标实际渲染边界算尺寸，需 ≥12vp
+                Row() {
+                  SymbolGlyph($r('sys.symbol.chevron_right'))
+                    .fontSize(16)
+                    .fontColor([$r('sys.color.font_tertiary')])
+                }
+                .width(16)
+                .height(16)
+                .justifyContent(FlexAlign.Center)
               }
               .width('100%')
               .height(46)
@@ -1591,6 +1599,8 @@ build() {
     .padding({ left: 16, right: 16, bottom: 16 })
     .backgroundColor($r('app.color.hm_page_bg'))
     .scrollBar(BarState.Auto)
+    // 边界反馈：List 默认 Spring 但 alwaysEnabled=false（不满一屏不回弹），显式打开
+    .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
   }
 
   // ================================================================ 分类 2：输入
@@ -1670,6 +1680,8 @@ build() {
     .padding({ left: 16, right: 16, bottom: 16 })
     .backgroundColor($r('app.color.hm_page_bg'))
     .scrollBar(BarState.Auto)
+    // 边界反馈：List 默认 Spring 但 alwaysEnabled=false（不满一屏不回弹），显式打开
+    .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
   }
 
   // ================================================================ 分类 3：外观
@@ -1746,6 +1758,8 @@ build() {
     .padding({ left: 16, right: 16, bottom: 16 })
     .backgroundColor($r('app.color.hm_page_bg'))
     .scrollBar(BarState.Auto)
+    // 边界反馈：List 默认 Spring 但 alwaysEnabled=false（不满一屏不回弹），显式打开
+    .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
   }
 
   // ================================================================ 分类 4：数据
@@ -1895,6 +1909,8 @@ build() {
     .padding({ left: 16, right: 16, bottom: 16 })
     .backgroundColor($r('app.color.hm_page_bg'))
     .scrollBar(BarState.Auto)
+    // 边界反馈：List 默认 Spring 但 alwaysEnabled=false（不满一屏不回弹），显式打开
+    .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
   }
 
   // ================================================================ 分类 5：关于
@@ -1944,6 +1960,8 @@ build() {
     .padding({ left: 16, right: 16, bottom: 16 })
     .backgroundColor($r('app.color.hm_page_bg'))
     .scrollBar(BarState.Auto)
+    // 边界反馈：List 默认 Spring 但 alwaysEnabled=false（不满一屏不回弹），显式打开
+    .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
   }
 
   // ================================================================ 子页：皮肤
@@ -1979,6 +1997,8 @@ build() {
     .height('100%')
     .backgroundColor($r('app.color.hm_page_bg'))
     .scrollBar(BarState.Auto)
+    // 边界反馈：Scroll 默认 EdgeEffect.None，显式给 Spring 才有回弹/越界动效
+    .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
   }
 
   /** 左侧皮肤列表：每行＝色块缩略 + 名称 + 标记，点击即应用 */
@@ -2437,6 +2457,7 @@ build() {
     .width('100%')
     .height('100%')
     .backgroundColor($r('app.color.hm_page_bg'))
+    .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
   }
 
   // ================================================================ 子页：自定义短语
@@ -2476,6 +2497,7 @@ build() {
     .width('100%')
     .height('100%')
     .backgroundColor($r('app.color.hm_page_bg'))
+    .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
   }
 
   // ================================================================ 子页：定制目录文件查看
@@ -2516,6 +2538,7 @@ build() {
     .padding(4)
     .borderRadius($r('sys.float.corner_radius_level12'))
     .backgroundColor($r('sys.color.comp_background_primary'))
+    .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
   }
 
   @Builder customFileContentView() {
@@ -2542,6 +2565,7 @@ build() {
         .width('100%')
         .height('100%')
         .scrollBar(BarState.Auto)
+        .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
         .align(Alignment.TopStart)
       }
     }
@@ -2668,6 +2692,8 @@ build() {
     .height('100%')
     .backgroundColor($r('app.color.hm_page_bg'))
     .scrollBar(BarState.Auto)
+    // 边界反馈：Scroll 默认 EdgeEffect.None，显式给 Spring 才有回弹/越界动效
+    .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
   }
 
   // ================================================================ 子页：管理方案（删除导入方案）
@@ -2720,6 +2746,8 @@ build() {
     .height('100%')
     .backgroundColor($r('app.color.hm_page_bg'))
     .scrollBar(BarState.Auto)
+    // 边界反馈：Scroll 默认 EdgeEffect.None，显式给 Spring 才有回弹/越界动效
+    .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
   }
 
   // ================================================================ 交互辅助

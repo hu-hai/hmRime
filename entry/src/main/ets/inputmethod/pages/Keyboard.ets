@@ -199,6 +199,10 @@ struct KeyboardPage {
           }
         }
         .scrollable(ScrollDirection.Horizontal)
+        // 边界反馈：横向滑到左右边界要有回弹（官方检查项）。Spring 会在内容不足一屏时
+        // 什么都不做——候选少时也必须有反馈，所以 alwaysEnabled。回弹只平移被裁剪的
+        // Scroll 视口内内容，不改变 Scroll 宽度，两侧 ‹ › 的布局与热区不受影响。
+        .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
         .layoutWeight(1)
         .flexShrink(1)
         .align(Alignment.Start)

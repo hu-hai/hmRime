@@ -127,10 +127,17 @@ export struct PcLinkRow {
             .margin({ left: $r('sys.float.padding_level4') })
         }
         if (this.chevron) {
-          SymbolGlyph($r('sys.symbol.chevron_right'))
-            .fontSize($r('sys.float.ohos_id_text_size_body2'))
-            .fontColor([$r('sys.color.font_tertiary')])
-            .margin({ left: $r('sys.float.padding_level2') })
+          // 包一层 16vp 容器：SymbolGlyph 实际绘制尺寸小于等于 fontSize，华为包检按实际渲染边界判定，
+          // 给容器 16vp 保证可达 ≥12vp 的图标最小尺寸要求（手机/折叠/平板最小 8vp、推荐 12vp）
+          Row() {
+            SymbolGlyph($r('sys.symbol.chevron_right'))
+              .fontSize(16)
+              .fontColor([$r('sys.color.font_tertiary')])
+          }
+          .width(16)
+          .height(16)
+          .justifyContent(FlexAlign.Center)
+          .margin({ left: $r('sys.float.padding_level2') })
         }
       }
       .width('100%')

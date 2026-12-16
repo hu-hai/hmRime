@@ -742,6 +742,8 @@ struct StatusBarPanel {
           }
           .scrollable(ScrollDirection.Horizontal)
           .scrollBar(BarState.Off)
+          // 边界反馈：分类 tab 横向滑到左右边界要回弹；分类少到不满一屏时也同样要有反馈
+          .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
           .width('100%')
 
           if (this.tabHint) {
@@ -793,6 +795,8 @@ struct StatusBarPanel {
       }
       .layoutWeight(1)
       .scrollBar(BarState.Off)
+      // 边界反馈：符号网格纵向滑到顶/底要回弹；最后一页不满一屏时也同样要有反馈
+      .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
 
       Row() {
         Row() {
