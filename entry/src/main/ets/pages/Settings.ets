@@ -6,9 +6,10 @@
  * Builder 里的高亮/数字不会重建（表现就是「点了没反应，重开才变」）。
  * 所以所有依赖状态的控件都直接写在 build() 里，让依赖绑定生效。
  */
-import { common, bundleManager } from '@kit.AbilityKit';
+// Want / OpenLinkOptions：拉起文件管理器定位目录时构造 Want 与 Deep Link 参数
+import { common, bundleManager, Want, OpenLinkOptions } from '@kit.AbilityKit';
 // 「复制路径」走系统粘贴板（不申请权限，也不需要拉起文件管理器）
-import { pasteboard } from '@kit.BasicServicesKit';
+import { pasteboard, BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   loadSettings, saveSettings, resetSettings, currentSettings, publishSettings, subscribeSettingsRequest, subscribeSnapshot, adoptSettings, requestSettings,
@@ -46,7 +47,8 @@ import {
   customDirView as customDirViewApi,
   listCustomFiles as listCustomFilesApi,
   ensureCustomSamples as ensureCustomSamplesApi,
-  exportCustomZip as exportCustomZipApi
+  exportCustomZip as exportCustomZipApi,
+  exportCustomDirToDownload
 } from '../common/CustomDir';
 
 const DOMAIN = 0x0A21;
@@ -671,22 +673,57 @@ struct Settings {
     });
   }
 
-  /** 复制扩展视角路径；空路径时只提示，不往剪贴板写半截路径 */
-  private copyCustomDirView(): void {
-    const dir: string = this.customDirView();
-    if (dir.length === 0) {
-      this.hint = '自定义目录未统一，请联系开发者';
-      return;
-    }
+  /**
+   * 打开定制目录：沙箱目录文件管理器进不去，所以由 CustomDir 自动把 yaml/txt 导出到
+   * `Download/<包名>/`（不再弹目录选择器），拿到该目录 uri 后拉起文件管理器定位过去。
+   * 用户在那里改完，回本页点「导入」把文件搬回定制目录，再点「重新部署」生效。
+   */
+  private async openCustomDirInFileManager(): Promise<void> {
     try {
-      const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, dir);
-      pasteboard.getSystemPasteboard().setData(data).then(() => {
-        promptAction.showToast({ message: '已复制路径' });
-      }).catch((e: Error) => {
-        this.hint = '复制失败：' + e.message;
-      });
+      const dirUri: string = await exportCustomDirToDownload();
+      if (!dirUri) {
+        this.hint = '导出定制目录失败，稍后再试';
+        return;
+      }
+      // 设置页挂在主 UIAbility 上，startAbility 只有 UIAbilityContext 才有，基类 Context 没有
+      const ctx = this.ctx as common.UIAbilityContext;
+      // 定位参数必须放 parameters.fileUri：旧的 want.uri 文件管理器会忽略，只停在「主页」。
+      // 启动方式用 startAbilityForResult（官方/社区示例都是它，文件管理器只认这条路上的参数）。
+      // 键写成字符串字面量：ArkTS 的 arkts-no-untyped-obj-literals 不认裸标识符键的 Record 字面量。
+      const params: Record<string, Object> = { 'fileUri': dirUri };
+      const want: Want = {
+        bundleName: 'com.huawei.hmos.filemanager',
+        abilityName: 'MainAbility',
+        parameters: params
+      };
+      try {
+        // 注意：这个 Promise 要等文件管理器窗口销毁才回结果，所以只能拿它判「启动调用是否抛错」，
+        // 不能拿 resultCode 判定位成功——否则用户关窗后会被误判失败、窗口被重新拉起。
+        const res: common.AbilityResult = await ctx.startAbilityForResult(want);
+        hilog.info(DOMAIN, TAG, 'filemanager started dirUri=%{public}s resultCode=%{public}d',
+          dirUri, res.resultCode);
+      } catch (startErr) {
+        const serr = startErr as BusinessError;
+        hilog.warn(DOMAIN, TAG, 'startAbilityForResult failed dirUri=%{public}s code=%{public}d msg=%{public}s',
+          dirUri, serr.code ?? -1, serr.message);
+        // 兜底：官方 Deep Link（API 12+），参数同样放 parameters.fileUri
+        try {
+          const linkParams: Record<string, Object> = { 'fileUri': dirUri };
+          const options: OpenLinkOptions = { parameters: linkParams };
+          await ctx.openLink('filemanager://openDirectory', options);
+          hilog.info(DOMAIN, TAG, 'open filemanager via deeplink dirUri=%{public}s', dirUri);
+        } catch (linkErr) {
+          const lerr = linkErr as BusinessError;
+          hilog.warn(DOMAIN, TAG, 'openLink filemanager failed dirUri=%{public}s code=%{public}d msg=%{public}s',
+            dirUri, lerr.code ?? -1, lerr.message);
+          this.hint = '打开文件管理器失败';
+          return;
+        }
+      }
+      this.hint = '已在文件管理器中打开定制目录；改完 yaml 后回来点「重新部署」才生效';
     } catch (e) {
-      this.hint = '复制失败：' + (e as Error).message;
+      hilog.warn(DOMAIN, TAG, 'open custom dir failed: %{public}s', (e as Error).message);
+      this.hint = '打开文件管理器失败';
     }
   }
 
@@ -1743,8 +1780,9 @@ build() {
       }
       ListItem() {
         Column() {
-          // 路径只读显示 + 复制：路径必须来自 extension 视角（engine-data 的 customDirView()），
+          // 路径只读显示 + 打开：路径必须来自 extension 视角（engine-data 的 customDirView()），
           // 未统一时显示提示，不自己拼 /data/storage/... 的绝对路径
+          // 「打开」不直接把沙箱路径交给文件管理器（它进不去沙箱）：自动导出到 Download/<包名>/ 再定位过去
           Row({ space: 8 }) {
             Text(this.customDirView().length > 0 ? this.customDirView() : '自定义目录未统一，请联系开发者')
               .fontFamily('monospace')
@@ -1753,18 +1791,18 @@ build() {
               .layoutWeight(1)
               .maxLines(2)
               .wordBreak(WordBreak.BREAK_ALL)
-            Button('复制')
+            Button('打开')
               .fontSize($r('sys.float.ohos_id_text_size_caption'))
               .height(28)
-              .onClick(() => { this.copyCustomDirView(); })
+              .onClick(() => { this.openCustomDirInFileManager(); })
           }
           .width('100%')
           .padding({ left: $r('sys.float.padding_level6'), right: $r('sys.float.padding_level6'), top: 10, bottom: 4 })
-          Text('这里的 yaml 会直接覆盖默认配置，改错会导致候选异常；不确定就先「生成示例」再改。')
+          Text('这里的 yaml 会直接覆盖默认配置，改错会导致候选异常；不确定就先「生成示例」再改。修改后需点「重新部署」才生效。')
             .fontSize($r('sys.float.ohos_id_text_size_caption'))
             .fontColor($r('sys.color.font_secondary'))
             .width('100%')
-            .maxLines(2)
+            .maxLines(3)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .padding({ left: $r('sys.float.padding_level6'), right: $r('sys.float.padding_level6'), bottom: 10 })
           this.rowSep()
