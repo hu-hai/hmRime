@@ -1524,15 +1524,12 @@ build() {
                 }
                 .layoutWeight(1)
                 .alignItems(HorizontalAlign.Start)
-                // 16vp 容器 + fontSize(16)：包检按图标实际渲染边界算尺寸，需 ≥12vp
-                Row() {
-                  SymbolGlyph($r('sys.symbol.chevron_right'))
-                    .fontSize(16)
-                    .fontColor([$r('sys.color.font_tertiary')])
-                }
-                .width(16)
-                .height(16)
-                .justifyContent(FlexAlign.Center)
+                // 实测 SymbolGlyph 测量宽度≈fontSize（8vp），外面套 16vp 容器包不住；改用系统 media 箭头 + Image 显式 16vp
+                Image($r('sys.media.ohos_ic_public_arrow_right'))
+                  .width(16)
+                  .height(16)
+                  .objectFit(ImageFit.Contain)
+                  .fillColor($r('sys.color.font_tertiary'))
               }
               .width('100%')
               .height(46)

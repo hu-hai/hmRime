@@ -127,17 +127,14 @@ export struct PcLinkRow {
             .margin({ left: $r('sys.float.padding_level4') })
         }
         if (this.chevron) {
-          // 包一层 16vp 容器：SymbolGlyph 实际绘制尺寸小于等于 fontSize，华为包检按实际渲染边界判定，
-          // 给容器 16vp 保证可达 ≥12vp 的图标最小尺寸要求（手机/折叠/平板最小 8vp、推荐 12vp）
-          Row() {
-            SymbolGlyph($r('sys.symbol.chevron_right'))
-              .fontSize(16)
-              .fontColor([$r('sys.color.font_tertiary')])
-          }
-          .width(16)
-          .height(16)
-          .justifyContent(FlexAlign.Center)
-          .margin({ left: $r('sys.float.padding_level2') })
+          // 实测 SymbolGlyph 的测量宽度≈fontSize（16px→8vp），外层 16vp 容器包不住，达不到包检 12vp；
+          // 改用系统 media 箭头图标，Image 的 width/height 直接决定渲染边界
+          Image($r('sys.media.ohos_ic_public_arrow_right'))
+            .width(16)
+            .height(16)
+            .objectFit(ImageFit.Contain)
+            .fillColor($r('sys.color.font_tertiary'))
+            .margin({ left: $r('sys.float.padding_level2') })
         }
       }
       .width('100%')
