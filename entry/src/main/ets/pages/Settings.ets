@@ -563,6 +563,7 @@ struct Settings {
 
   /** 只改皮肤，其余沿用当前状态 */
   private curSkin(skin: string): RimeSettings {
+    const base: RimeSettings = this.liveModes();
     return {
       candidateLimit: this.candidateLimit,
       fontSize: this.fontSize,
@@ -572,9 +573,9 @@ struct Settings {
       schema: this.schemaId,
       skin: skin,
       layout: this.layout,
-      ascii: this.ascii,
-      simplified: this.simplified,
-      punct: this.punct,
+      ascii: base.ascii,
+      simplified: base.simplified,
+      punct: base.punct,
     };
   }
 
@@ -1027,7 +1028,18 @@ struct Settings {
       : `已保存 ${saved.label}（${saved.id}），候选窗下次显示即生效`;
   }
 
+  /**
+   * 中/英、简/繁、标点是**引擎 live 状态**：面板里随时会切，并立刻写进设置文件。
+   * 页面里的 `this.ascii/simplified/punct` 只在 onAppear 时读一次，之后就是旧值；
+   * 以前每次写设置都把它抄回去，于是「在设置页换个皮肤」会把输入法顺手切回英文
+   * （真机反馈 2026-12-16）。写盘时一律回读文件的当前值，页面只覆盖自己编辑的那项。
+   */
+  private liveModes(): RimeSettings {
+    return loadSettings(this.ctx);
+  }
+
   private cur(simplified: boolean, punct: boolean): RimeSettings {
+    const base: RimeSettings = this.liveModes();
     return {
       candidateLimit: this.candidateLimit,
       fontSize: this.fontSize,
@@ -1037,7 +1049,7 @@ struct Settings {
       schema: this.schemaId,
       skin: this.skinId,
       layout: this.layout,
-      ascii: this.ascii,
+      ascii: base.ascii,
       simplified: simplified,
       punct: punct,
     };
@@ -1051,6 +1063,8 @@ struct Settings {
    * 出现「点非方案设置把方案弹回全拼」这类问题。
    */
   private next(kind: number, value: number, schema?: string, darkMode?: string, layout?: string): RimeSettings {
+    // 中/英、简/繁、标点回读文件（面板随时改），其余用页面状态
+    const base: RimeSettings = this.liveModes();
     return {
       candidateLimit: kind === 0 ? value : this.candidateLimit,
       fontSize: kind === 1 ? value : this.fontSize,
@@ -1060,10 +1074,10 @@ struct Settings {
       schema: kind === 2 ? (schema === undefined ? this.schemaId : schema) : this.schemaId,
       skin: this.skinId,
       layout: kind === 4 ? (layout === undefined ? this.layout : layout) : this.layout,
-      ascii: this.ascii,
-      simplified: this.simplified,
-      punct: this.punct,
-      deploySeq: kind === 7 ? (loadSettings(this.ctx).deploySeq ?? 0) + 1 : (loadSettings(this.ctx).deploySeq ?? 0),
+      ascii: base.ascii,
+      simplified: base.simplified,
+      punct: base.punct,
+      deploySeq: kind === 7 ? (base.deploySeq ?? 0) + 1 : (base.deploySeq ?? 0),
     };
   }
 
