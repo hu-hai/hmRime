@@ -1160,6 +1160,8 @@ struct CandidatePanel {
               SymbolGlyph($r('sys.symbol.chevron_left'))
                 .fontSize(16)
                 .fontColor([this.page > 0 ? this.prevPageColor() : this.dividerColor()])
+                .width(16)
+                .height(16)
             }
             .width(ARROW_W)
             .justifyContent(FlexAlign.Center)
@@ -1172,6 +1174,8 @@ struct CandidatePanel {
               SymbolGlyph($r('sys.symbol.chevron_right'))
                 .fontSize(16)
                 .fontColor([!this.lastPage ? this.nextPageColor() : this.dividerColor()])
+                .width(16)
+                .height(16)
             }
             .width(ARROW_W)
             .justifyContent(FlexAlign.Center)

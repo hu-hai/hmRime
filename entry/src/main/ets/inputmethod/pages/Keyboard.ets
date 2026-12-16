@@ -169,6 +169,8 @@ struct KeyboardPage {
             SymbolGlyph($r('sys.symbol.chevron_left'))
               .fontSize(18)
               .fontColor([this.dark ? '#F2F2F5' : '#1A1A1A'])
+              .width(18)
+              .height(18)
           }
           .width(28)
           .height(28)
@@ -211,6 +213,8 @@ struct KeyboardPage {
             SymbolGlyph($r('sys.symbol.chevron_right'))
               .fontSize(18)
               .fontColor([this.dark ? '#F2F2F5' : '#1A1A1A'])
+              .width(18)
+              .height(18)
           }
           .width(28)
           .height(28)

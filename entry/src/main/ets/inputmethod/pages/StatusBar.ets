@@ -581,6 +581,8 @@ struct StatusBarPanel {
         SymbolGlyph($r('sys.symbol.keyboard'))
           .fontSize(16)
           .fontColor([this.chipGlyph()])
+          .width(16)
+          .height(16)
       }
       .width(W_ICON)
       .height(20)
@@ -603,6 +605,8 @@ struct StatusBarPanel {
         SymbolGlyph($r('sys.symbol.face_smiling'))
           .fontSize(16)
           .fontColor([this.chipGlyph()])
+          .width(16)
+          .height(16)
       }
       .width(W_ICON)
       .height(20)
@@ -622,6 +626,8 @@ struct StatusBarPanel {
         SymbolGlyph($r('sys.symbol.gearshape'))
           .fontSize(16)
           .fontColor([this.chipGlyph()])
+          .width(16)
+          .height(16)
       }
       .width(W_ICON)
       .height(20)
@@ -803,6 +809,8 @@ struct StatusBarPanel {
           SymbolGlyph($r('sys.symbol.chevron_left'))
             .fontSize(15)
             .fontColor([this.page > 0 ? this.colors().text : this.colors().divider])
+            .width(15)
+            .height(15)
         }
         .width(24)
         .justifyContent(FlexAlign.Center)
@@ -817,6 +825,8 @@ struct StatusBarPanel {
           SymbolGlyph($r('sys.symbol.chevron_right'))
             .fontSize(15)
             .fontColor([this.page < this.pageCount() - 1 ? this.colors().text : this.colors().divider])
+            .width(15)
+            .height(15)
         }
         .width(24)
         .justifyContent(FlexAlign.Center)
