@@ -254,6 +254,8 @@ class RimeEngineImpl {
   private dataVersion: string = '';
   /** 目录取证只在每个进程第一次初始化时打一次（真机排查用，别刷屏） */
   private dirDiagDone: boolean = false;
+  /** TEMP 2026-12-16 一次性诊断：部署结束后 dump build/ 与 rime 日志，只打一次，当天回滚 */
+  private deployDiagDone: boolean = false;
   private appCtx: common.Context | undefined = undefined;
   /** 按键耗时（ms），只保留最近 200 次 */
   private latencies: number[] = [];
@@ -1079,6 +1081,16 @@ class RimeEngineImpl {
     // 这一行（单行 ≤200 字符）加上 deploy artifacts 就是判据，不用再翻大段日志。
     hilog.info(DOMAIN, TAG, 'deploy schema list: %{public}s lazyPending=[%{public}s] userSchemaFiles=%{public}d',
       this.schemaListSourceSummary(), this.lazyPendingIds(userDir).join(','), this.countUserSchemaFiles(userDir));
+    // 补丁里有、build/default.yaml 里没有的方案：不是产物缺失，而是本次部署没编译它。
+    // 先删掉 build/default.yaml 逼 librime 重新合并配置（ConfigFileUpdate 只在
+    // 「读不到/版本或时间戳变化」时重写，补丁新增项本身不会触发重写）。
+    const stale: string[] = this.staleListedIds(userDir);
+    if (stale.length > 0) {
+      hilog.warn(DOMAIN, TAG,
+        'deploy config stale: listed=[%{public}s] build=[%{public}s] missing=[%{public}s], drop build/default.yaml to force rebuild',
+        this.listedSchemas().join(','), this.buildIdsText(userDir), stale.join(','));
+      this.removeFile(`${userDir}/build/default.yaml`);
+    }
     // 保护带：先备份上次可用的 build 并打 marker。失败或被打断都能回到可用状态，
     // 不再出现「部署失败 → 停在半成品 build → 打字没候选 → 只能重启碰运气」。
     beginDeployGuard(userDir);
@@ -1106,6 +1118,8 @@ class RimeEngineImpl {
         hilog.warn(DOMAIN, TAG, 'deploy retry=%{public}s %{public}dms err=%{public}s',
           String(started), Date.now() - t0, deployLastError());
         gaps = started ? this.deployArtifactGaps(userDir) : ['deployEngine 仍然失败'];
+        // TEMP 一次性诊断：判「编译失败 vs 判据路径错」，见 logDeployDiag
+        this.logDeployDiag(userDir);
         if (gaps.length > 0) {
           hilog.error(DOMAIN, TAG, 'deploy retry still incomplete [%{public}s]', gaps.join('|'));
           return this.deployFailed(userDir, '部署未完成：' + gaps.join('/'), true);
@@ -1115,11 +1129,22 @@ class RimeEngineImpl {
         this.fileSize(`${userDir}/build/default.yaml`), String(this.compiledSchemasPresent(userDir)),
         String(this.buildReady(userDir)));
       this.logArtifactSummary(userDir);
+      // 重建后配置仍没合并进来的方案：只记日志，不再算失败（否则每次启动都重部署）。
+      const staleAfter: string[] = this.staleListedIds(userDir);
+      if (staleAfter.length > 0) {
+        hilog.warn(DOMAIN, TAG,
+          'deploy stale schema still absent after rebuild: %{public}s [log only, not a failure]',
+          staleAfter.join(','));
+      }
+      // TEMP 一次性诊断：正常结束也打一份，方便和失败路径对照
+      this.logDeployDiag(userDir);
       // 部署结束后的最终生效列表（只 ids，单行）：迁移/懒登记是否按预期改写 schema_list，
       // 以及 fuzhu 这类懒待编译方案是否已从列表里消失，都用这一行确认，不用再读用户 yaml。
       hilog.info(DOMAIN, TAG, 'deploy schema list effective=[%{public}s]', this.listedSchemas().join(','));
     }
     if (!started) {
+      // TEMP 一次性诊断：首次部署就失败时也 dump 一份现场
+      this.logDeployDiag(userDir);
       // 失败原因从 librime 自己的日志里取最后一条 ERROR —— 比"部署失败"四个字有用得多
       let why: string = deployLastError();
       if (why.length === 0) {
@@ -1271,11 +1296,29 @@ class RimeEngineImpl {
     if (text.length > 0 && text.indexOf('schema_list:') < 0) {
       gaps.push('build/default.yaml 无 schema_list');
     }
+    // 判据的真源是 **librime 这次真的登记进 build/default.yaml 的方案**，不是用户补丁里的清单。
+    // 真机 2026-12-16：补丁 3 项（含 double_pinyin_fuzhu），build/default.yaml 只有 2 项，
+    // 拿补丁清单当分母 → 每次启动都判「未编译方案(缺失)」+ 白跑一次 7 秒部署。
+    // 补丁里的第 3 项只记日志（deploy skip unused schema=），不参与失败判定。
+    // 反过来，build/default.yaml 解析不出任何 id（首装、格式变化）时退回按 listedSchemas
+    // 全量查——判据失效时宁可多报，也不能静默跳过全部检查。
+    const buildIds: string[] = this.schemaIdsInText(text);
+    const judgeIds: string[] = buildIds.length > 0 ? buildIds : this.listedSchemas();
+    if (buildIds.length === 0) {
+      hilog.info(DOMAIN, TAG, 'deploy judge: build/default.yaml 无可用 schema_list，按 listed=[%{public}s] 全量查',
+        judgeIds.join(','));
+    } else {
+      for (const id of this.listedSchemas()) {
+        if (buildIds.indexOf(id) < 0) {
+          hilog.info(DOMAIN, TAG, 'deploy skip unused schema=%{public}s (not in build/default.yaml) [log only]', id);
+        }
+      }
+    }
     // 只查「源方案确实存在」的那些 id：清单里可能留着没有源文件的方案
     // （librime 自己会打 missing input schema 跳过它），那种缺口不该让部署判失败。
     const missingBuilt: string[] = [];
     const pending: string[] = [];
-    for (const id of this.listedSchemas()) {
+    for (const id of judgeIds) {
       const hasSource: boolean = this.fileSize(`${this.sharedDir}/${id}.schema.yaml`) >= 32 ||
         this.fileSize(`${userDir}/${id}.schema.yaml`) >= 32;
       if (!hasSource) {
@@ -1299,6 +1342,76 @@ class RimeEngineImpl {
       gaps.push('未编译方案(缺失) ' + missingBuilt.join(','));
     }
     return gaps;
+  }
+
+  /**
+   * 从一段 YAML 文本里摘 schema_list 的 id（`- schema: x` 与 `- {schema: x}` 两种都认）。
+   * 用于 build/default.yaml（部署判据真源）、shared default.yaml、用户补丁三处对照。
+   */
+  private schemaIdsInText(text: string): string[] {
+    const ids: string[] = [];
+    if (text.length === 0) {
+      return ids;
+    }
+    const idx: number = text.indexOf('schema_list:');
+    if (idx < 0) {
+      return ids;
+    }
+    // 只扫 schema_list 之后 2KB：列表项就在附近，避免把文件后半段的 patch 内容算进来
+    const seg: string = text.substring(idx, Math.min(text.length, idx + 2000));
+    const re: RegExp = new RegExp('-\\s*(?:\\{\\s*)?schema:\\s*([A-Za-z0-9_]+)', 'g');
+    let m: RegExpExecArray | null = re.exec(seg);
+    while (m !== null) {
+      if (ids.indexOf(m[1]) < 0) {
+        ids.push(m[1]);
+      }
+      m = re.exec(seg);
+    }
+    return ids;
+  }
+
+  /** build/default.yaml 的可用 id（单行取证用；读不到返回 <none>） */
+  private buildIdsText(userDir: string): string {
+    let text: string = '';
+    try {
+      text = fs.readTextSync(`${userDir}/build/default.yaml`);
+    } catch (e) {
+      text = '';
+    }
+    const ids: string[] = this.schemaIdsInText(text);
+    return ids.length > 0 ? ids.join(',') : '<none>';
+  }
+
+  /**
+   * 补丁里有、但 librime 合并后 build/default.yaml 里**没有**的方案 id。
+   *
+   * 这类方案不是「产物缺失」（本次部署压根没编译它），而是「配置没被合并」的信号：
+   * 真机 2026-12-16 补丁 3 项、build 2 项，每次启动都判失败并白跑一次 7 秒部署。
+   * 修法不是放宽判据，而是先清掉 build/default.yaml 逼 librime 重新合并配置；
+   * 重建后仍然缺席就只记日志，避免死循环重部署。
+   */
+  private staleListedIds(userDir: string): string[] {
+    let text: string = '';
+    try {
+      text = fs.readTextSync(`${userDir}/build/default.yaml`);
+    } catch (e) {
+      return [];
+    }
+    const buildIds: string[] = this.schemaIdsInText(text);
+    if (buildIds.length === 0) {
+      return [];
+    }
+    const out: string[] = [];
+    for (const id of this.listedSchemas()) {
+      if (buildIds.indexOf(id) >= 0 || out.indexOf(id) >= 0) {
+        continue;
+      }
+      if (!this.schemaSourcePresent(id, userDir) || this.isLazyPending(id, userDir)) {
+        continue;
+      }
+      out.push(id);
+    }
+    return out;
   }
 
   /**
@@ -1343,11 +1456,18 @@ class RimeEngineImpl {
       // 光看戳不够：数据版本变化时 seedPrebuild 会重建 build 目录，
       // 目录里可能只剩词典索引、没有编译好的 <schema>.schema.yaml，
       // 此时戳却是新的 —— 典型症状是 schemaId() 退化成 ".default"、按键全透传。
-      if (this.compiledSchemasPresent(userDir) && this.deployArtifactGaps(userDir).length === 0) {
+      // 戳是 ok 也要再确认「补丁里的方案确实被 librime 合并进 build/default.yaml」：
+      // 否则补丁新增一项后，指纹不变、产物又都在，就会被永远跳过（真机 2026-12-16 现场）。
+      const stale: string[] = this.staleListedIds(userDir);
+      if (this.compiledSchemasPresent(userDir) && this.deployArtifactGaps(userDir).length === 0 &&
+        stale.length === 0) {
         hilog.info(DOMAIN, TAG, 'deploy skipped (fingerprint unchanged)');
         this.diag('deploy skipped (fingerprint unchanged)');
         panelStorage.setOrCreate(KEY_STATUS, '');
         return true;
+      }
+      if (stale.length > 0) {
+        hilog.info(DOMAIN, TAG, 'deploy stamp ok but config stale [%{public}s], redeploy', stale.join('|'));
       }
       // 戳是 ok 但产物不齐 —— 典型就是「部署假成功」留下的现场：
       // build/default.yaml 没编出来（或没有 schema_list），必须重新部署而不是跳过。
@@ -1512,6 +1632,141 @@ class RimeEngineImpl {
       parts.push(`${id}:schema=${schemaYaml},prism=${prism}`);
     }
     hilog.info(DOMAIN, TAG, 'deploy artifacts: %{public}s @ %{public}s/build', parts.join(' '), userDir);
+  }
+
+  /**
+   * TEMP 2026-12-16 一次性诊断（当天回滚）：部署结束后一次性 dump 三样东西，
+   * 用来一眼判定「librime 编译真的失败」还是「判据看错了目录/方案名」：
+   *   1) <userDir>/build/ 的条目（名字+大小，最多 20 项，单行）
+   *   2) 同一时刻的 listedSchemas() 与 build/default.yaml 的 schema_list 片段（截断 200 字符）
+   *   3) <userDir>/log/*.INFO.* / *.ERROR.* 里含 fuzhu/missing 等关键字的行（每类前 2 条，每条 160 字符）
+   * 只读、只打日志，不改任何业务状态。
+   */
+  private logDeployDiag(userDir: string): void {
+    if (this.deployDiagDone) {
+      return;
+    }
+    this.deployDiagDone = true;
+    // 1) build/ 目录：名字+大小，最多 20 项，单行
+    const buildDir: string = userDir + '/build';
+    const parts: string[] = [];
+    try {
+      const names: string[] = fs.listFileSync(buildDir);
+      names.sort();
+      for (const n of names.slice(0, 20)) {
+        parts.push(`${n}=${this.fileSize(buildDir + '/' + n)}`);
+      }
+      hilog.info(DOMAIN, TAG, 'diag build dir entries=%{public}d [%{public}s]',
+        names.length, parts.length > 0 ? parts.join(' ') : '<empty>');
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'diag build dir unreadable: %{public}s', buildDir);
+    }
+    // 2) 同一时刻的 listedSchemas 与 build/default.yaml 的 schema_list 片段
+    hilog.info(DOMAIN, TAG, 'diag listedSchemas=[%{public}s]', this.listedSchemas().join(','));
+    // 2b) 判定「补丁没生效」是路径不对还是内容没合并：三处 schema_list 一次对照
+    let userPatchText: string = '';
+    try {
+      userPatchText = fs.readTextSync(this.userDefaultCustom());
+    } catch (e) {
+      userPatchText = '';
+    }
+    hilog.info(DOMAIN, TAG, 'diag user patch size=%{public}d ids=[%{public}s] path=%{public}s',
+      userPatchText.length, this.schemaIdsInText(userPatchText).join(','), this.userDefaultCustom());
+    let sharedPatchText: string = '';
+    try {
+      sharedPatchText = fs.readTextSync(`${this.sharedDir}/default.custom.yaml`);
+    } catch (e) {
+      sharedPatchText = '';
+    }
+    let sharedDefaultText: string = '';
+    try {
+      sharedDefaultText = fs.readTextSync(`${this.sharedDir}/default.yaml`);
+    } catch (e) {
+      sharedDefaultText = '';
+    }
+    hilog.info(DOMAIN, TAG, 'diag shared patch size=%{public}d ids=[%{public}s] defaultIds=[%{public}s]',
+      sharedPatchText.length, this.schemaIdsInText(sharedPatchText).join(','),
+      this.schemaIdsInText(sharedDefaultText).join(','));
+    hilog.info(DOMAIN, TAG, 'diag build default ids=[%{public}s]', this.buildIdsText(userDir));
+    // 2c) 用户目录里的 fuzhu 源文件：存在 + schema_id 是否与补丁里的 id 字面一致
+    const fzPath: string = `${this.userRimeDir()}/double_pinyin_fuzhu.schema.yaml`;
+    let fzText: string = '';
+    try {
+      fzText = fs.readTextSync(fzPath);
+    } catch (e) {
+      fzText = '';
+    }
+    let fzId: string = '<none>';
+    if (fzText.length > 0) {
+      const m: RegExpMatchArray | null = fzText.match(/schema_id:\s*([A-Za-z0-9_]+)/);
+      fzId = m !== null ? m[1] : '<no schema_id>';
+    }
+    hilog.info(DOMAIN, TAG, 'diag fuzhu user schema size=%{public}d schema_id=%{public}s',
+      fzText.length, fzId);
+    let defText: string = '';
+    try {
+      defText = fs.readTextSync(buildDir + '/default.yaml');
+    } catch (e) {
+      defText = '';
+    }
+    if (defText.length === 0) {
+      hilog.info(DOMAIN, TAG, 'diag build/default.yaml unreadable or empty');
+    } else {
+      const slIdx: number = defText.indexOf('schema_list:');
+      let slText: string = '';
+      if (slIdx < 0) {
+        slText = '<no schema_list>';
+      } else {
+        slText = defText.substring(slIdx, slIdx + 200).replace(/\n/g, ' | ');
+      }
+      hilog.info(DOMAIN, TAG, 'diag build/default.yaml schema_list=%{public}s', slText);
+    }
+    // 3) rime 日志里与 fuzhu/缺失/打开失败相关的行：每类前 2 条，每条截断 160 字符
+    const logDir: string = userDir + '/log';
+    // 判定配置是否合并的关键字：auto-patch（是否找到 custom 补丁）、up-to-date
+    // （是否因「无需更新」而直接跳过重编译）、missing input schema（方案加载失败）
+    const keys: string[] = ['auto-patch', 'up-to-date', 'missing input schema', 'error opening'];
+    let logNames: string[] = [];
+    try {
+      logNames = fs.listFileSync(logDir).filter((n: string): boolean =>
+        n.indexOf('.INFO.') >= 0 || n.indexOf('.ERROR.') >= 0);
+      logNames.sort();
+    } catch (e) {
+      logNames = [];
+    }
+    const newestLogs: string[] = logNames.slice(logNames.length > 3 ? logNames.length - 3 : 0);
+    const texts: string[] = [];
+    for (const n of newestLogs) {
+      try {
+        texts.push(fs.readTextSync(logDir + '/' + n));
+      } catch (e) {
+        // 单个日志读不到不影响其它类别
+      }
+    }
+    if (texts.length === 0) {
+      hilog.info(DOMAIN, TAG, 'diag rime log: no INFO/ERROR file under %{public}s', logDir);
+      return;
+    }
+    for (const key of keys) {
+      let shown: number = 0;
+      for (const text of texts) {
+        if (shown >= 2) {
+          break;
+        }
+        for (const ln of text.split('\n')) {
+          const s: string = ln.trim();
+          if (s.length === 0 || s.indexOf(key) < 0) {
+            continue;
+          }
+          hilog.info(DOMAIN, TAG, 'diag log [%{public}s] %{public}s', key,
+            s.length > 160 ? s.substring(0, 160) : s);
+          shown = shown + 1;
+          if (shown >= 2) {
+            break;
+          }
+        }
+      }
+    }
   }
 
   /** 生效 schema_list 里属于懒待编译的 id（部署取证用） */
