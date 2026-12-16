@@ -35,6 +35,9 @@
         "description": "$string:ext_desc",
         "type": "inputMethod",
         "exported": true,
+        "dataGroupIds": [
+          "group.1516753898738609165"
+        ],
         "metadata": [
           {
             "name": "ohos.extension.input_method",

@@ -16,9 +16,10 @@ import {
 import { syncFuzzyPatches, BUILTIN_SCHEMAS, BUILTIN_SCHEMA_IDS, SchemaEntry, ensureSchemaListed } from './SchemeImport';
 import { currentSettings, loadSettings, pendingLazySchema, persistWantedSchema, saveSettings, schemaIdsInUserPatch, RimeSettings } from './Settings';
 import {
-  PatchBlock, patchKeysAt, rimeFilesRoot, rimeRootDiagnostics, rimeUserDir, userSchemaProbe, MAX_PAGE_SIZE
+  PatchBlock, patchKeysAt, privateRimeUserDir, rimeFilesRoot, rimeRootDiagnostics, rimeUserDir, userSchemaProbe, MAX_PAGE_SIZE
 } from './RimeConfigWriter';
-import { cachedRimeRoot, migratePrivateRime, rimeRootDir, MigrateResult, RimeRoot } from './SharedDir';
+import { rimeRootDir, RimeRoot } from './SharedDir';
+import { sharedHome } from './SharedRoot';
 import {
   initEngine, deployEngine, deployLastError, processKey, getContext, getCommit,
   selectCandidateOnCurrentPage, clearComposition, lastError, getOption, setOption, rimeVersion, selectSchema, schemaId,
@@ -578,15 +579,10 @@ class RimeEngineImpl {
     this.sessionStart = started;
     this.firstCandidateAt = 0;
     this.firstKeyAt = 0;
-    // 共享沙箱（data-group-id）是 rime 根的唯一来源：拿到就用 group 里的 rime-user，
-    // 拿不到（Phase 1：DATA_GROUP_ID 为空）就是本进程私有根，与改造前完全一致。
+    // 共享沙箱（data-group-id）：可写→`<group>/rime-user`（两个进程同一份物理目录），
+    // 不可写（基础模式下扩展只读）→本进程私有根，并有一行 `[shared] readonly-fallback` 说明。
+    // 迁移不在这里做：扩展搬不动文件，统一由可写的 EntryAbility 调一次（幂等）。
     const rootInfo: RimeRoot = await this.resolveRimeRoot(context);
-    if (rootInfo.source === 'group') {
-      // 迁移骨架：只有共享目录真的可用时才跑（没有 id 时是死代码）。幂等，第二次不再搬；
-      // 扩展进程对共享目录只读时会在内部记一行 warn 后直接返回，不影响输入。
-      const moved: MigrateResult = await migratePrivateRime(rimeUserDir(context), rootInfo.root);
-      this.diag(`migrate private->group migrated=${moved.migrated} files=${moved.files}`);
-    }
     // 先定位根：导入失败（2026-12-15）时全靠这一行区分「选错根」还是「根对了但不可见」
     hilog.warn(DOMAIN, TAG, '%{public}s', rimeRootDiagnostics(context));
     // 真机 2026-12-15：物理目录有 fuzhu yaml，扩展进程里却 accessSync=false、source=none。
@@ -857,7 +853,8 @@ class RimeEngineImpl {
    * 解析失败（含没有 data-group-id 的 Phase 1）一律退回私有根，绝不拦启动。
    */
   private async resolveRimeRoot(context: common.Context): Promise<RimeRoot> {
-    const priv: string = rimeUserDir(context);
+    // 迁移源必须是**私有**根：`rimeUserDir()` 在有共享沙箱时已经是 group 路径
+    const priv: string = privateRimeUserDir(context);
     let resolved: RimeRoot = { root: priv, source: 'private' };
     try {
       resolved = await rimeRootDir(context, priv);
@@ -873,19 +870,20 @@ class RimeEngineImpl {
   /**
    * librime 的 user_data_dir（`rime-user`）。
    *
-   * 正常路径读 doInit 解析好的 `this.rimeRoot`（没有 data-group-id 时它就是
-   * `<filesDir>/rime-user`，与改造前完全一致）。doInit 之前的同步调用走兜底分支：
-   * 从 sharedDir 反推 `<filesDir>`，与旧实现同一算法。
+   * 正常路径读 doInit 解析好的 `this.rimeRoot`（共享沙箱可写时是 `<group>/rime-user`，
+   * 否则是本进程私有 `<filesDir>/rime-user`）。doInit 之前的同步兜底：共享可写就跟着
+   * 共享根，否则一律私有根——绝不从 `this.sharedDir` 反推（那是 rime-shared，反推出来的
+   * base 在 doInit 之前是空串，拼出 `/rime-user` 这种绝对路径）。
    */
   private userRimeDir(): string {
     if (this.rimeRoot.length > 0) {
       return this.rimeRoot;
     }
-    const shared: string = this.sharedDir;
-    const i: number = shared.lastIndexOf('/rime-shared');
-    const base: string = i >= 0 ? shared.substring(0, i) : shared;
-    // 兜底：doInit 之前不该有调用；真走到这里就用缓存（没解析过 = 原样返回私有根）
-    return cachedRimeRoot(`${base}/rime-user`).root;
+    const group: string = sharedHome();
+    if (group.length > 0) {
+      return `${group}/rime-user`;
+    }
+    return privateRimeUserDir(this.ctx);
   }
 
   /** 用户目录里的官方补丁文件（librime 部署期读、用户目录优先） */

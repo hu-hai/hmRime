@@ -21,6 +21,7 @@ import { util } from '@kit.ArkTS';
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BusinessError } from '@kit.BasicServicesKit';
+import { sharedHome, sharedReadHome } from './SharedRoot';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/ConfigWriter';
@@ -61,7 +62,30 @@ let rootCache: string = '';
 let rootLevel: string = '';
 
 /**
- * 全应用共享的数据根目录（所有 rime 数据都在这下面）。
+ * 全应用共享的 rime 家目录（所有 rime 数据都在这下面）。
+ *
+ * **共享沙箱优先**：data-group-id 可用且本进程可写时，整根切到 `getGroupDir()` 返回的组
+ * 目录（`<group>/rime-user`、`<group>/rime-shared`、`<group>/custom`、`<group>/skin.txt`…），
+ * 这样主入口与输入法扩展读到的是同一份物理数据；不可写（基础模式下扩展只读）或没有 id
+ * 时退回本进程私有根（`privateRimeFilesRoot`），即改造前的落点。
+ *
+ * `forRead = true` 时改用「只要拿到组目录就用」的只读根（不要求可写）：基础模式下扩展
+ * 对组目录只读，写不动，但**皮肤/配色的读**必须看见主入口写的那份，否则就是
+ * 「设置页 7 套、面板 names=0」那个老症。读写分叉只在只读沙箱里出现；可写时两者同一路径。
+ *
+ * 覆盖只在最外层做一次——`rimeUserDir`/`rimeSharedDir`/`Skin`/`Settings`/`EngineData`
+ * 全部由它派生，所以「切根」是成套的，不会出现 user 在共享、shared 在私有这种半切。
+ */
+export function rimeFilesRoot(context: common.Context | undefined, forRead: boolean = false): string {
+  const group: string = forRead ? sharedReadHome() : sharedHome();
+  if (group.length > 0) {
+    return group;
+  }
+  return privateRimeFilesRoot(context);
+}
+
+/**
+ * 本进程私有沙箱的 rime 家目录（共享沙箱不可用时的落点，也是迁移的源）。
  *
  * 2026-12-15 真机取证推翻了 2026-12-10 的结论：`/data/storage/el2/base/files`
  * 在两个进程里**落到不同的物理目录**——App 侧只有设置页导入的 yaml，
@@ -78,10 +102,17 @@ let rootLevel: string = '';
  *   → `getApplicationContext().filesDir`（最后兜底）。
  * 每一级都先探写权限（2026-12-11 扩展写 app 级根被沙箱 SIGSYS 直接杀过），
  * 不可写就降级到下一级并打日志说明实际落到哪一级。
+ *
+ * `context` 允许 undefined：引擎 `ensureReady()` 之前 `this.ctx` 还没有值，此时若本进程
+ * 已经解析过根（`rootCache`）就直接复用，否则返回空串——调用方都按「未就绪」处理
+ * （各自的 fs 访问都有 try/catch，不会因为空路径崩），拿到 Context 后第一次调用即落缓存。
  */
-export function rimeFilesRoot(context: common.Context): string {
+export function privateRimeFilesRoot(context: common.Context | undefined): string {
   if (rootCache.length > 0) {
     return rootCache;
+  }
+  if (context === undefined) {
+    return '';
   }
   const moduleDir: string = moduleFilesDir(context);
   const appDir: string = appFilesDir(context);
@@ -426,14 +457,21 @@ export function userSchemaProbe(userDir: string, schemaId: string): string {
   return `probe userDir=${userDir} ${schemaId}.schema.yaml size=${size} entries=${list}`;
 }
 
-/** 用户目录（librime user_data_dir）：设置文件与用户补丁的落点 */
-export function rimeUserDir(context: common.Context): string {
-  return `${rimeFilesRoot(context)}/rime-user`;
+/** 用户目录（librime user_data_dir）：设置文件与用户补丁的落点；`forRead` 见 rimeFilesRoot */
+export function rimeUserDir(context: common.Context, forRead: boolean = false): string {
+  return `${rimeFilesRoot(context, forRead)}/rime-user`;
 }
 
 /** 随包数据目录（librime shared_data_dir） */
 export function rimeSharedDir(context: common.Context): string {
   return `${rimeFilesRoot(context)}/rime-shared`;
+}
+
+/** 本进程**私有**用户目录：共享沙箱不可写时引擎的落点，也是迁移源（不受共享覆盖影响）。
+ *  `context` 可为 undefined（见 privateRimeFilesRoot）：拿不到私有根时返回空串，不拼出 `/rime-user`。 */
+export function privateRimeUserDir(context: common.Context | undefined): string {
+  const root: string = privateRimeFilesRoot(context);
+  return root.length > 0 ? `${root}/rime-user` : '';
 }
 
 export function userDefaultCustomPath(context: common.Context): string {

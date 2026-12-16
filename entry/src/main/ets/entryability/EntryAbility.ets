@@ -13,6 +13,8 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { uidKitProbe } from '../common/UidKitProbe';
 import { RimeEngine } from '../common/RimeEngine';
+import { initSharedSandbox } from '../common/SharedDir';
+import { privateRimeFilesRoot } from '../common/RimeConfigWriter';
 import Want from '@ohos.app.ability.Want';
 
 const DOMAIN = 0x0A21;
@@ -48,7 +50,15 @@ export default class EntryAbility extends UIAbility {
     windowStage.loadContent('pages/Settings', (err: BusinessError) => {
       if (err && err.code) {
         hilog.error(DOMAIN, TAG, 'loadContent failed: %{public}d', err.code);
+        return;
       }
+      // 共享沙箱（data-group-id）：主入口是可写进程，所以由这里做**唯一一次**幂等迁移
+      // （私有 rime-user → 组目录，只补缺、不覆盖、不删源，第二次 migrated=false）。
+      // 异步且不 catch 到调用方：拿不到组目录（profile 没授权）只记一行，不影响输入；
+      // 放在首帧之后，不让 getGroupDir/迁移拖慢窗口创建。
+      initSharedSandbox(this.context, privateRimeFilesRoot(this.context)).catch((e: Error) => {
+        hilog.warn(DOMAIN, TAG, 'shared sandbox init failed: %{public}s', e.message);
+      });
     });
     // 部署词典表要几十秒到几分钟，锁屏/息屏会冻结进程把部署打断，这里保持亮屏
     try {

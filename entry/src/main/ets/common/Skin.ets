@@ -300,6 +300,17 @@ function skinPath(context: common.Context): string {
   return `${rimeFilesRoot(context)}/${FILE_NAME}`;
 }
 
+/**
+ * 读侧的皮肤注册表路径。
+ *
+ * 与 `skinPath` 的差别只在**只读沙箱**（基础模式下的扩展对共享组目录只读）：那时引擎写
+ * 私有根、但面板必须从共享根读到设置页刚写的 `skin.txt`。可写时两者完全等价
+ * （`rimeReadFilesRoot` 在有组目录时返回同一个根，写侧也是它）。
+ */
+function skinReadPath(context: common.Context): string {
+  return `${rimeFilesRoot(context, true)}/${FILE_NAME}`;
+}
+
 // ============================================================ 跨进程皮肤颜色
 //
 // 面板（扩展进程）与设置页（App 进程）的 filesDir 是两个沙箱：设置页写进
@@ -410,7 +421,7 @@ function skinFilesStamp(context: common.Context): string {
   for (const p of customCandidates(context)) {
     parts.push(stampOf(p));
   }
-  const dir: string = skinDir(context);
+  const dir: string = readSkinDir(context);
   try {
     for (const n of fs.listFileSync(dir).sort()) {
       parts.push(stampOf(`${dir}/${n}`));
@@ -440,7 +451,7 @@ export function loadSkinId(context: common.Context): string {
   if (sharedSkinId.length > 0) {
     return sharedSkinId;
   }
-  const path: string = skinPath(context);
+  const path: string = skinReadPath(context);
   try {
     if (!fs.accessSync(path)) {
       // 全新安装（用户没在本应用里选过皮肤）：默认就是鸿蒙墨韵·浅
@@ -459,7 +470,7 @@ export function loadSkinId(context: common.Context): string {
 /** 用户是否在本应用里显式选过皮肤（skin.txt 存在即算；不存在 = 全新/未选过） */
 function hasSavedChoice(context: common.Context): boolean {
   try {
-    return fs.accessSync(skinPath(context));
+    return fs.accessSync(skinReadPath(context));
   } catch (e) {
     return false;
   }
@@ -1138,6 +1149,16 @@ function seedIfMissing(path: string): void {
 /** 用户自建/导入的皮肤目录（每文件一个方案） */
 export function skinDir(context: common.Context): string {
   return `${rimeUserDir(context)}/skin`;
+}
+
+/**
+ * 读侧的皮肤目录（只读沙箱下走共享组目录，可写时与 `skinDir` 同一路径）。
+ *
+ * 面板要在扩展进程里列出设置页写入的皮肤；扩展对共享组目录只读时，写侧仍留在私有根，
+ * 但读侧必须看共享根才能除「names=0」这个老症。
+ */
+function readSkinDir(context: common.Context): string {
+  return `${rimeUserDir(context, true)}/skin`;
 }
 
 function ensureDir(dir: string): void {
@@ -1970,7 +1991,7 @@ function accessProbe(dir: string): string {
  * 但日志里连一行原因都没有」——这两行 info/warn 是以后判断「面板到底看到什么」的唯一手段。
  */
 function loadSkinDir(context: common.Context): Skin[] {
-  const dir: string = skinDir(context);
+  const dir: string = readSkinDir(context);
   const out: Skin[] = [];
   let names: string[] = [];
   try {
@@ -2042,7 +2063,9 @@ function loadSkinDir(context: common.Context): Skin[] {
  * 前两个是「用户把 Rime 配置直接放进用户目录」的官方用法；后三个是应用自己维护/兼容的位置。
  */
 function customCandidates(context: common.Context): string[] {
-  const user: string = `${rimeUserDir(context)}`;
+  // 读侧（forRead=true）：只读沙箱下走共享组目录（可写时与写侧同一路径），
+  // 否则面板看不见设置页写的皮肤
+  const user: string = `${rimeUserDir(context, true)}`;
   const out: string[] = [];
   for (const n of CUSTOM_NAMES) {
     out.push(`${user}/${n}`);
@@ -2051,9 +2074,9 @@ function customCandidates(context: common.Context): string[] {
   // 所以用户目录也要认；读取优先级 = 用户目录 > 文件根目录。
   out.push(`${user}/${LEGACY_CUSTOM_NAME}`);
   for (const n of CUSTOM_NAMES) {
-    out.push(`${rimeFilesRoot(context)}/${n}`);
+    out.push(`${rimeFilesRoot(context, true)}/${n}`);
   }
-  out.push(`${rimeFilesRoot(context)}/${LEGACY_CUSTOM_NAME}`);
+  out.push(`${rimeFilesRoot(context, true)}/${LEGACY_CUSTOM_NAME}`);
   return out;
 }
 
@@ -2239,6 +2262,6 @@ export function loadCustomSkins(context: common.Context): number {
   }
   skinsStamp = skinFilesStamp(context);
   skinRevision++;
-  hilog.info(DOMAIN, TAG, 'custom skins loaded=%{public}d skin-dir=%{public}s', customSkins.length, skinDir(context));
+  hilog.info(DOMAIN, TAG, 'custom skins loaded=%{public}d skin-dir=%{public}s', customSkins.length, readSkinDir(context));
   return customSkins.length;
 }

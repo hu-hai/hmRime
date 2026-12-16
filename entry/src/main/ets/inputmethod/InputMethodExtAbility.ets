@@ -22,6 +22,7 @@ import { readRequest, writeResult, exportDir, UserDictRequest, UserDictResult } 
 import { userDictExportTo, userDictImportFrom, userDictBackupNow, pushStatus } from '../common/RimeEngine';
 import { onStatusDrag, PointVp, SizeVp, StatusDragPhase } from '../common/StatusBarBus';
 import { adoptSharedColors } from '../common/Skin';
+import { prepareSharedDir } from '../common/SharedDir';
 import { registerHideKeyboard, registerSoftKeyHandler, requestKeyboardLayer } from '../common/KeyboardBus';
 import { altOf, keyboardHeightVp, SOFT_KEYBOARD_ENABLED } from '../common/KeyboardLayout';
 import type { KeyDef } from '../common/KeyboardLayout';
@@ -270,6 +271,12 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   onCreate(want: Want): void {
     hilog.info(DOMAIN, TAG, 'onCreate');
     initPanelState();
+    // 共享沙箱（data-group-id）提前解析：解析完后 `rimeFilesRoot()` 才会切到组目录，
+    // 皮肤/配置的读取路径也才看得见设置页写的那份。异步不阻塞 onCreate，
+    // 失败（profile 未授权 → 16000011）只留一行 `[shared] group=… code=…`，回落私有根。
+    prepareSharedDir(this.context).catch((e: Error) => {
+      hilog.warn(DOMAIN, TAG, 'shared dir prepare failed: %{public}s', e.message);
+    });
     // 设置页在另一个进程，跨进程只能靠公共事件传过来；收到后立刻刷新候选与尺寸
     // 应用进程来问「你现在用的是什么设置」，把扩展侧这份回给它（设置页据此显示真实值）
     subscribeSettingsRequest(() => {

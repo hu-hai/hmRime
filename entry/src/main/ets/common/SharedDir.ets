@@ -1,68 +1,73 @@
 /**
- * 输入法共享沙箱（data-group-id）的唯一入口。
+ * 输入法共享沙箱（data-group-id）的唯一入口：解析 → 探测可写 → 决定 rime 根 → 幂等迁移。
  *
- * ## 为什么要这个东西
- * 输入法扩展（InputMethodExtAbility）自 API 12 起跑在**独立沙箱**，它拿到的
- * filesDir 与主入口 EntryAbility 的不是同一份物理目录：同一个路径字符串
- * 在两个进程里映射到不同目录（本仓 2026-12-10 / 2026-12-15 两次真机取证都指向这条，
- * 表现为「设置页写进去了、引擎却读不到」）。官方正解是共享沙箱：主入口 profile 与扩展
- * module.json5 的 `dataGroupIds` 里写**同一个** `data-group-id`，两个进程就能用
- * `context.getGroupDir(dataGroupId)` 访问同一份目录（基础模式下扩展只读、主入口可读写）。
+ * ## 背景（已确证，别再翻案）
+ * 输入法扩展（InputMethodExtAbility）自 API 12 起跑在**独立沙箱**，它拿到的 filesDir 与
+ * 主入口 EntryAbility 的不是同一份物理目录：同一个路径字符串在两个进程里映射到不同目录
+ * （2026-12-10 / 2026-12-15 两次真机取证都指向这条，表现为「设置页写进去了、引擎读不到」、
+ * 「设置页扫到 7 套皮肤、面板名字是 0」）。正解是共享沙箱：主入口 profile 与扩展
+ * module.json5 的 `dataGroupIds` 里写同一个 data-group-id，两个进程用
+ * `context.getGroupDir(id)` 访问同一份目录。基础模式下**扩展只读、主入口可写**。
  *
- * ## Phase 1（当前状态：AGC 还没批下 id）
- * - `DATA_GROUP_ID` 是空串 → `resolveSharedDir()` **不进任何系统 API 分支**，直接返回
- *   null；于是 `rimeRootDir()` 原样返回调用方给的私有根，`migratePrivateRime()` 永远
- *   不会被调用。不建目录、不写文件、不改任何路径 —— 引擎行为与改造前逐字节一致。
- * - 结构上把「rime 根从哪来」收拢到本文件：`RimeEngine.doInit` 开头 await 一次
- *   `rimeRootDir()` 并缓存，其余同步链路读缓存，对外签名不变。
- * - 迁移骨架 `migratePrivateRime()` 写好并留了幂等标记，等 id 到手就能用。
+ * ## Phase 2（当前）：id 已下发，开关真正接上
+ * - `DATA_GROUP_ID` = AGC 下发的 `group.1516753898738609165`；`module.json5` 的
+ *   `dataGroupIds` 由 lead 加（两处必须一致，否则 `getGroupDir` 抛 16000011）。
+ * - `prepareSharedDir(ctx)`（进程内一次）：`getGroupDir` → 建 `<group>/rime-user` →
+ *   写探针判可写 → 落一行 `[shared] group=… writable=… root=…`。任何异常只记一行
+ *   `[shared] group=… code=…` 后按「不可用」处理，**不抛**（输入法不能因为共享目录挂掉）。
+ * - `rimeRootDir(ctx, privateRoot)`：可写 → `<group>/rime-user`（两进程同一份，librime 的
+ *   userdb/sync 才写得进去）；不可写 → 私有根 + 一行 `[shared] readonly-fallback`
+ *   （引擎写私有、皮肤等只读资源读共享根，日志里可判，不做静默半切）。
+ * - 迁移 `migratePrivateRime()`：由**可写进程**（EntryAbility）调用一次，异步不阻塞首帧；
+ *   只补缺、不覆盖、不删源、坏文件跳过留 `.bak`；幂等标记 `<group>/rime-user/.migrated-to-group`。
  *
- * ## id 到手后要改的地方（别散落在别处找）
- * 1) 本文件 `DATA_GROUP_ID` 填 AGC 下发的 `group.xxxx`；
- * 2) `entry/src/main/module.json5` 给 entry module 加 `"dataGroupIds": ["group.xxxx"]`
- *    （主入口的 profile 也要按共享沙箱要求重签后再烧机）；
- * 3) 会话内 `getGroupDir` 只能拿到目录本身，**写权限要单独验**（基础模式扩展只读）。
- *    Phase 2 必须连同 `EngineData.prepareUserData` / `EngineOptions.userDataDir` 一起切到
- *    group 根，否则会出现「读 group、写私有」的半切状态；另外迁移应当由**主入口**
- *    （EntryAbility，可写）调用，而不是只读的扩展进程。Phase 1 没有 id，不会进这些分支。
+ * ## 谁在用同步结论
+ * `RimeConfigWriter.rimeFilesRoot()` 读 `SharedRoot.sharedHome()` 覆盖整根（rime-user /
+ * rime-shared / custom / 导出…），`Skin.ets` 的读路径读 `SharedRoot.sharedReadHome()`。
+ * 两者都只读缓存，不 await——所以必须先有 `prepareSharedDir()` 跑过一次。
  *
- * ## 可测点（tests/ 归 qa，这里只列，不落测试）
- * - `DATA_GROUP_ID === ''` 时 `resolveSharedDir` 必须返回 null 且不调用 `getGroupDir`
- *   （返回 Promise 里没有任何 await 系统调用）；
- * - 同一进程内 `resolveSharedDir` 只查一次系统（`groupDirTried` 缓存），失败不重试；
- * - `rimeRootDir(ctx, priv)` 在无 group 时必须 === priv，且不做 IO；
- * - `migratePrivateRime` 幂等：第二次返回 `{ migrated: false, files: 0 }`；
- * - 迁移不覆盖已存在目标、不删源文件（可用临时目录在 node/ArkTS 侧模拟）。
+ * ## 可测点（tests/ 归 qa，这里只列）
+ * - `DATA_GROUP_ID` 非空但 `getGroupDir` 抛 16000011 → `prepareSharedDir` 不抛、`dir=''`、
+ *   `rimeRootDir` 返回私有根（模块可用性靠这一条兜住）；
+ * - 只读组目录：`probeWritable` 必须 false（access 会返回 true，只能靠真写判）；
+ * - `migratePrivateRime` 幂等：第二次 `{ migrated: false, files: 0 }`；
+ * - 组目录里已有的文件不被私有根覆盖；私有源文件一个都不删。
  */
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BusinessError } from '@kit.BasicServicesKit';
-import { atomicWriteText, ensureDir, fileExists } from './RimeConfigWriter';
+import { logSharedOnce, probeWritable, setSharedState, SharedState, sharedState } from './SharedRoot';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/SharedDir';
 
 /**
- * AGC「数据组」下发的 id，形如 `group.1234567890`。
+ * AGC「数据组」下发的 id（申请单 461323199073403403，2026-12-16 批）。
  *
- * 空串 = 还没有（Phase 1）：整条共享链路不启用，走各进程私有根。
- * 拿到之后填在这里，并同步 module.json5 的 `dataGroupIds`（两处必须一致，否则
- * `getGroupDir` 抛 16000011）。
+ * 必须与 `entry/src/main/module.json5` 的 `dataGroupIds: ["group.…"]` 完全一致，且主入口的
+ * profile 必须是 AGC 重新生成（含 data-group-id 授权）的那份——自动签名的 profile 不带这个
+ * 值，`getGroupDir` 会抛 16000011（本地能装包，但共享目录永远拿不到）。
  */
-export const DATA_GROUP_ID = '';
+export const DATA_GROUP_ID = 'group.1516753898738609165';
 
-/** group 目录下 rime 用户数据子目录名，与私有根同构，调用方拿到路径可直接用 */
+/** group 目录下 rime 用户数据子目录名，与私有根同构：`<group>/rime-user` */
 const RIME_USER_DIR = 'rime-user';
-
+/** 迁移完成标记（幂等判据），写在 `<group>/rime-user/` 下，两个进程都能看到 */
+const MIGRATE_MARK = '.migrated-to-group';
+/** 坏文件清单：只记名字与错误码，不含用户数据 */
+const MIGRATE_BAD = '.migrate-bad.txt';
 /**
- * 进程内只问系统一次：`getGroupDir` 是跨进程查询，且权限没批时必抛
- * （16000011），每帧重试只会刷日志。失败一次就记下来，本次进程生命周期内不再问。
+ * 跨沙箱照搬没有意义的子目录：
+ * - `build` 是 librime 针对本机编译的产物（含路径戳），换沙箱几乎必然要重建；
+ * - `log` 只是文本日志，搬过去没有价值。
+ * 其余（用户词库、用户补丁、自定义方案、skin）才是真要共享的东西。
  */
-let groupDirCache: string = '';
-let groupDirTried: boolean = false;
+const SKIP_DIRS: string[] = ['build', 'log'];
+/** 递归深度上限：正常 rime-user 不超过 4 层，超过说明有环或异常目录 */
+const MAX_DEPTH = 6;
 
-/** rime 根：group=共享沙箱（多进程同一份），private=本进程私有沙箱（今天的行为） */
+/** rime 根：group=共享沙箱（两进程同一份），private=本进程私有沙箱 */
 export interface RimeRoot {
   root: string;
   source: 'group' | 'private';
@@ -74,92 +79,142 @@ export interface MigrateResult {
   files: number;
 }
 
-/** 迁移完成标记（幂等判据），写在共享目录里，两个进程都能看到 */
-const MIGRATE_MARK = '.migrated-from-private';
-/** 坏文件清单：只记名字与错误码，不含用户数据 */
-const MIGRATE_BAD = '.migrate-bad.txt';
-/**
- * 跨沙箱照搬没有意义的子目录：
- * - `build` 是 librime 针对本机编译的产物（含路径戳），换沙箱几乎必然要重建；
- * - `log` 只是文本日志，搬过去没有价值。
- * 其余（用户词库、用户补丁、自定义方案）才是真要共享的东西。
- */
-const SKIP_DIRS: string[] = ['build', 'log'];
-/** 递归深度上限：正常 rime-user 不超过 4 层，超过说明有环或异常目录 */
-const MAX_DEPTH = 6;
+/** 解析进行中的 Promise：同一进程多个调用（引擎 init / EntryAbility / 皮肤）共用一次解析 */
+let inflight: Promise<SharedState> | undefined;
 
 /**
- * 取共享沙箱目录的绝对路径。
+ * 解析共享目录，**进程内只跑一次**（并发调用共用同一个 Promise）。
  *
- * - 没有 id（Phase 1）→ 直接 null，不调系统 API；
- * - 有 id 但拿不到（未登记 dataGroupIds / 权限未批 / 偶发失败）→ null + 一行 warn；
- * - 拿到 → 返回绝对路径（各进程通用，`/data/storage/el2/group/...` 这种）。
+ * 结果同时写入 `SharedRoot` 的缓存，供同步的 `rimeFilesRoot()`/皮肤读路径使用。
+ * 返回的 State 里 `dir === ''` 表示共享目录不可用（没有 id / 未授权 / 拿不到），
+ * 调用方一律按私有根继续，不允许抛异常打断输入法启动。
  */
-export async function resolveSharedDir(ctx: common.Context): Promise<string | null> {
+export function prepareSharedDir(ctx: common.Context): Promise<SharedState> {
+  const done: SharedState = sharedState();
+  if (done.ready) {
+    return Promise.resolve(done);
+  }
+  if (inflight !== undefined) {
+    return inflight;
+  }
+  const task: Promise<SharedState> = resolveOnce(ctx);
+  inflight = task;
+  return task;
+}
+
+async function resolveOnce(ctx: common.Context): Promise<SharedState> {
   if (DATA_GROUP_ID.length === 0) {
-    // Phase 1：还没有 id，连查询都不发（未登记 dataGroupIds 时必抛 16000011，只会刷噪音）
-    return null;
+    // 没有 id：一次系统 API 都不调，行为与改造前逐字节一致
+    const off: SharedState = { dir: '', userDir: '', writable: false, ready: true };
+    setSharedState(off);
+    return off;
   }
-  if (groupDirTried) {
-    return groupDirCache.length > 0 ? groupDirCache : null;
-  }
-  groupDirTried = true;
+  let dir: string = '';
+  let failed: boolean = false;
   try {
     const got: string | null = await ctx.getGroupDir(DATA_GROUP_ID);
-    if (got !== null && got.length > 0) {
-      groupDirCache = got;
-      hilog.info(DOMAIN, TAG, 'group dir=%{public}s id=%{public}s', got, DATA_GROUP_ID);
-      return got;
-    }
-    hilog.warn(DOMAIN, TAG, 'getGroupDir empty id=%{public}s code=%{public}d', DATA_GROUP_ID, 16000011);
-    return null;
+    dir = got === null || got === undefined ? '' : got;
   } catch (e) {
-    // 典型 16000011 = context 不存在 / 未登记 dataGroupIds / 数据组没授权
-    const code: string = errCode(e);
-    hilog.warn(DOMAIN, TAG, 'getGroupDir failed id=%{public}s code=%{public}s', DATA_GROUP_ID, code);
-    groupDirCache = '';
-    return null;
+    // 典型 16000011：profile 没带 data-group-id 授权 / dataGroupIds 没登记。只记一行，不抛。
+    hilog.error(DOMAIN, TAG, '[shared] group=%{public}s code=%{public}s', DATA_GROUP_ID, errCode(e));
+    failed = true;
+    dir = '';
   }
+  if (dir.length === 0) {
+    if (!failed) {
+      hilog.error(DOMAIN, TAG, '[shared] group=%{public}s code=empty', DATA_GROUP_ID);
+    }
+    const miss: SharedState = { dir: '', userDir: '', writable: false, ready: true };
+    setSharedState(miss);
+    return miss;
+  }
+  const userDir: string = `${dir}/${RIME_USER_DIR}`;
+  // 组目录本身由系统创建；rime-user 子目录要我们自己建（主入口可写时建，扩展只读时建不出来也没关系）
+  ensureDirPath(userDir);
+  const writable: boolean = probeWritable(userDir);
+  const st: SharedState = { dir: dir, userDir: userDir, writable: writable, ready: true };
+  setSharedState(st);
+  // 唯一判定行：真机 `hilog | grep '\[shared\]'` 第一眼就看它
+  logSharedOnce(DATA_GROUP_ID);
+  return st;
 }
 
 /**
- * rime 根的最终解析：共享目录可用 → `<group>/rime-user`，否则原样回退私有根。
+ * 兼容入口：返回共享目录里 rime 用户目录的绝对路径，不可用（没有 id / 未授权 / 拿不到）→ null。
  *
- * 只做路径计算，**不建目录、不复制、不写任何文件**（副作用留给调用方显式决定）。
+ * Phase 1 的调用方按「能不能拿到目录」分支，这里保持同样的语义（返回的是 `rime-user`，
+ * 不是 group 根——调用方拿到即可直接当 user_data_dir 用）。
+ */
+export async function resolveSharedDir(ctx: common.Context): Promise<string | null> {
+  const st: SharedState = await prepareSharedDir(ctx);
+  return st.userDir.length > 0 ? st.userDir : null;
+}
+
+/**
+ * rime 根的最终解析：共享目录**可写** → `<group>/rime-user`，否则原样回退私有根。
+ *
+ * 只读分支会打一行 `[shared] readonly-fallback`（进程内一次），把「读共享、写私有」这个
+ * 事实显式化：基础模式下扩展对组目录只读，硬切过去只会让 librime 建 userdb 失败。
  */
 export async function rimeRootDir(ctx: common.Context, privateRoot: string): Promise<RimeRoot> {
-  const group: string | null = await resolveSharedDir(ctx);
-  if (group === null) {
+  const st: SharedState = await prepareSharedDir(ctx);
+  if (st.userDir.length === 0) {
     return { root: privateRoot, source: 'private' };
   }
-  return { root: `${group}/${RIME_USER_DIR}`, source: 'group' };
+  if (!st.writable) {
+    warnReadonlyOnce(st.userDir, privateRoot);
+    return { root: privateRoot, source: 'private' };
+  }
+  return { root: st.userDir, source: 'group' };
+}
+
+/** `[shared] readonly-fallback` 只打一次，避免每帧刷日志 */
+let readonlyLogged: boolean = false;
+
+function warnReadonlyOnce(groupRoot: string, privateRoot: string): void {
+  if (readonlyLogged) {
+    return;
+  }
+  readonlyLogged = true;
+  hilog.warn(DOMAIN, TAG, '[shared] readonly-fallback group=%{public}s read=%{public}s write=%{public}s',
+    DATA_GROUP_ID, groupRoot, privateRoot);
 }
 
 /**
- * 同步版本的 rime 根（读 `resolveSharedDir` 的进程内缓存）。
+ * 启动期一步到位：解析 + 探测 + （可写时）迁移。给 EntryAbility 用（异步、不阻塞首帧）。
  *
- * 给「初始化已经 await 过一次」之后的同步调用点用：没有 id 或解析失败时就是
- * `privateRoot`，与改造前完全一致。
+ * `privateFilesRoot` 是本进程的私有 rime 家目录（`privateRimeFilesRoot(ctx)`），迁移源
+ * 是 `<privateFilesRoot>/rime-user`。扩展进程只读时这里直接跳过迁移（只补一行日志）。
  */
-export function cachedRimeRoot(privateRoot: string): RimeRoot {
-  if (groupDirCache.length === 0) {
-    return { root: privateRoot, source: 'private' };
+export async function initSharedSandbox(ctx: common.Context, privateFilesRoot: string): Promise<SharedState> {
+  const st: SharedState = await prepareSharedDir(ctx);
+  if (st.userDir.length === 0) {
+    hilog.warn(DOMAIN, TAG, '[shared] migrate skipped: no group dir');
+    return st;
   }
-  return { root: `${groupDirCache}/${RIME_USER_DIR}`, source: 'group' };
+  if (!st.writable) {
+    // 只读进程（基础模式下的扩展）不该搬文件：写不进去，白扫一遍还可能把日志撑大
+    hilog.info(DOMAIN, TAG, '[shared] migrate skipped: group not writable');
+    return st;
+  }
+  const privateUser: string = privateFilesRoot.length > 0 ? `${privateFilesRoot}/${RIME_USER_DIR}` : '';
+  const moved: MigrateResult = await migratePrivateRime(privateUser, st.userDir);
+  hilog.info(DOMAIN, TAG, '[shared] migrate migrated=%{public}s files=%{public}d',
+    String(moved.migrated), moved.files);
+  return st;
 }
 
 /**
- * 把私有 rime-user 迁到共享目录（骨架，幂等）。
+ * 把私有 rime-user 迁到共享目录（幂等，只补缺）。
  *
- * 只在 `source === 'group'` 且**目标可写**时才会真的搬东西；规则：
- * 1. 目标不存在才复制；目标已有同名文件**不覆盖**（记 skip），源文件一律不删；
- * 2. 坏文件（读/写失败）跳过并尽力另存 `<目标>.bak`，记进 `.migrate-bad.txt`；
- * 3. 幂等：迁过一次就在共享目录写 `.migrated-from-private`，第二次直接
- *    `{ migrated: false, files: 0 }`；标记写不进去（只读沙箱）则下次还会再试——
- *    但每次都是「只补缺、不覆盖」，重复执行无害；
- * 4. `build`/`log` 两个子目录不搬（可重建/无价值，见 SKIP_DIRS）。
- *
- * 返回的 `files` 是本次真正复制的文件数（不含跳过的）。
+ * 规则（防数据事故，逐条都有真机教训）：
+ * 1. 目标不存在才复制；目标已有同名文件**不覆盖**（记 skip）——共享目录里的版本可能更新，
+ *    私有根只是历史副本，绝不能反向冲掉用户的词库；
+ * 2. 源文件一律不删（保留回退路径：万一共享沙箱被 AGC 撤销，应用还能退回私有根）；
+ * 3. 坏文件（读/写失败）跳过并尽力另存 `<目标>.bak`，记进 `.migrate-bad.txt`；
+ * 4. 幂等：迁过一次就写 `.migrated-to-group`，第二次直接 `{ migrated: false, files: 0 }`；
+ *    标记写不进去（只读沙箱）时下次还会再扫，但「只补缺」让重复执行无害；
+ * 5. `build`/`log` 不搬（可重建/无价值，见 SKIP_DIRS）。
  */
 export async function migratePrivateRime(privRoot: string, groupRoot: string): Promise<MigrateResult> {
   const none: MigrateResult = { migrated: false, files: 0 };
@@ -167,16 +222,17 @@ export async function migratePrivateRime(privRoot: string, groupRoot: string): P
     return none;
   }
   // 幂等：已经迁过就别再扫一遍（也避免把用户后来在私有根新增的临时文件又灌一遍）
-  if (fileExists(`${groupRoot}/${MIGRATE_MARK}`)) {
+  if (fileExistsLocal(`${groupRoot}/${MIGRATE_MARK}`)) {
     return none;
   }
-  if (!fileExists(privRoot)) {
-    hilog.info(DOMAIN, TAG, 'migrate skipped: no private root to migrate');
+  if (!fileExistsLocal(privRoot)) {
+    // 全新安装/私有根为空：没有要搬的东西，也算「迁完了」，否则每次启动都白扫
+    hilog.info(DOMAIN, TAG, 'migrate: no private root (%{public}s)', privRoot);
     return none;
   }
-  // 目标不可写（基础模式下扩展对共享目录只读）→ 记一行就放弃，绝不影响输入
-  ensureDir(groupRoot);
-  if (!fileExists(groupRoot)) {
+  // 目标不可写（扩展只读）→ 记一行就放弃，绝不影响输入
+  ensureDirPath(groupRoot);
+  if (!fileExistsLocal(groupRoot)) {
     hilog.warn(DOMAIN, TAG, 'migrate skipped: group root not writable');
     return none;
   }
@@ -185,11 +241,11 @@ export async function migratePrivateRime(privRoot: string, groupRoot: string): P
   // 幂等标记：哪怕这次一个文件都没拷（目标都已存在）也要记，否则每次启动都白扫一遍
   const markText: string =
     `${new Date().toISOString()} copied=${stat.copied} skipped=${stat.skipped} bad=${stat.bad}\n`;
-  if (!atomicWriteText(`${groupRoot}/${MIGRATE_MARK}`, markText)) {
+  if (!writeTextFile(`${groupRoot}/${MIGRATE_MARK}`, markText)) {
     hilog.warn(DOMAIN, TAG, 'migrate mark not written, will retry next start');
   }
   if (stat.badNames.length > 0) {
-    atomicWriteText(`${groupRoot}/${MIGRATE_BAD}`, stat.badNames.join('\n') + '\n');
+    writeTextFile(`${groupRoot}/${MIGRATE_BAD}`, stat.badNames.join('\n') + '\n');
   }
   // 一行汇总（真机复验就看它）：copied=0 且 skipped>0 说明目标已经齐了
   hilog.info(DOMAIN, TAG, 'migrate private->group copied=%{public}d skipped=%{public}d bad=%{public}d',
@@ -221,6 +277,9 @@ function copyInto(src: string, dst: string, stat: CopyStat, depth: number): void
     return;
   }
   for (const name of names) {
+    if (name === MIGRATE_MARK || name === MIGRATE_BAD) {
+      continue;
+    }
     const s: string = `${src}/${name}`;
     const d: string = `${dst}/${name}`;
     let isDir: boolean = false;
@@ -236,13 +295,13 @@ function copyInto(src: string, dst: string, stat: CopyStat, depth: number): void
         stat.skipped += 1;
         continue;
       }
-      ensureDir(d);
+      ensureDirPath(d);
       copyInto(s, d, stat, depth + 1);
       continue;
     }
-    // 目标已有同名文件：不覆盖（记 skip）。用户的旧数据优先，避免把共享目录里
-    // 已经积累的版本回退成私有根里的旧副本。
-    if (fileExists(d)) {
+    // 目标已有同名文件：不覆盖（记 skip）。共享目录里的版本优先，避免把已经累积的
+    // 用户词库回退成私有根里的旧副本。
+    if (fileExistsLocal(d)) {
       stat.skipped += 1;
       continue;
     }
@@ -265,6 +324,46 @@ function copyInto(src: string, dst: string, stat: CopyStat, depth: number): void
         // 目标本来就没建出来
       }
     }
+  }
+}
+
+/** 建目录（已存在/建不出来都不抛；失败由后续写入报错） */
+function ensureDirPath(path: string): void {
+  if (path.length === 0) {
+    return;
+  }
+  try {
+    if (!fs.accessSync(path)) {
+      fs.mkdirSync(path, true);
+    }
+  } catch (e) {
+    try {
+      fs.mkdirSync(path, true);
+    } catch (e2) {
+      // 并发/只读：忽略
+    }
+  }
+}
+
+function fileExistsLocal(path: string): boolean {
+  try {
+    fs.statSync(path);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+/** 覆盖写一个小文本文件，成功返回 true（不抛） */
+function writeTextFile(path: string, text: string): boolean {
+  try {
+    const file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+    fs.writeSync(file.fd, text);
+    fs.fsyncSync(file.fd);
+    fs.closeSync(file);
+    return true;
+  } catch (e) {
+    return false;
   }
 }
 
