@@ -49,161 +49,6 @@ import {
   exportCustomZip as exportCustomZipApi
 } from '../common/CustomDir';
 
-/**
- * 定制目录文件预览弹窗：列文件名，点哪个只读看哪个（等宽、可滚动、保留换行）。
- *
- * 读取走 customDirView() + 文件名；路径穿越在 safeName 里拦：只收 .yaml/.txt，
- * 名称里出现 / \ .. 一律拒绝（弹窗不引入新依赖，直接用 fs 读）。
- */
-@CustomDialog
-struct CustomDirFileDialog {
-  /** @CustomDialog 结构体必须声明 controller（由页面创建传进来；关闭走 onClose） */
-  controller?: CustomDialogController;
-  dirPath: string = '';
-  files: string[] = [];
-  totalCount: number = 0;
-  onClose: () => void = () => {};
-  @State viewing: string = '';
-  @State content: string = '';
-  @State note: string = '';
-  @State err: string = '';
-
-  /** 文件名白名单：只允许 .yaml/.txt，且不含路径分隔符/上跳 */
-  private safeName(name: string): boolean {
-    if (name.length === 0) {
-      return false;
-    }
-    if (name.indexOf('/') >= 0 || name.indexOf('\\') >= 0 || name.indexOf('..') >= 0) {
-      return false;
-    }
-    return name.endsWith('.yaml') || name.endsWith('.txt');
-  }
-
-  private backToList(): void {
-    this.viewing = '';
-    this.content = '';
-    this.note = '';
-    this.err = '';
-  }
-
-  private openFile(name: string): void {
-    this.viewing = name;
-    this.content = '';
-    this.note = '';
-    this.err = '';
-    if (!this.safeName(name)) {
-      this.err = '文件名不合法，已拒绝读取';
-      return;
-    }
-    const path: string = `${this.dirPath}/${name}`;
-    try {
-      const size: number = fs.statSync(path).size;
-      if (size === 0) {
-        this.note = '（空文件）';
-        return;
-      }
-      // 最多读 16KB；行数上限 200 行在下面裁
-      const cap: number = 16 * 1024;
-      const readLen: number = Math.min(size, cap);
-      const buf: ArrayBuffer = new ArrayBuffer(readLen);
-      const file: fs.File = fs.openSync(path, fs.OpenMode.READ_ONLY);
-      const got: number = fs.readSync(file.fd, buf);
-      fs.closeSync(file);
-      const decoder: util.TextDecoder = util.TextDecoder.create('utf-8', { fatal: false });
-      const text: string = decoder.decodeToString(new Uint8Array(buf.slice(0, got)));
-      const lines: string[] = text.split('\n');
-      this.content = lines.slice(0, 200).join('\n');
-      if (size > cap) {
-        this.note = `已截断，仅显示前 16KB（原文件 ${(size / 1024).toFixed(1)} KB）`;
-      } else if (lines.length > 200) {
-        this.note = `已截断，共 ${lines.length} 行（显示前 200 行）`;
-      } else {
-        this.note = `共 ${lines.length} 行`;
-      }
-    } catch (e) {
-      this.err = '读取失败：' + (e as Error).message;
-    }
-  }
-
-  build() {
-    Column({ space: 12 }) {
-      Row() {
-        Text(this.viewing.length > 0 ? this.viewing : '定制目录')
-          .fontSize(18)
-          .fontWeight(FontWeight.Medium)
-          .layoutWeight(1)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-        Button(this.viewing.length > 0 ? '返回' : '关闭')
-          .fontSize(14)
-          .height(32)
-          .onClick(() => {
-            if (this.viewing.length > 0) {
-              this.backToList();
-            } else {
-              this.onClose();
-            }
-          })
-      }
-      .width('100%')
-
-      if (this.viewing.length === 0) {
-        List({ space: 2 }) {
-          ForEach(this.files, (f: string) => {
-            ListItem() {
-              Row() {
-                Text(f).fontFamily('monospace').fontSize(14).layoutWeight(1)
-                Text('›').fontSize(16).fontColor($r('sys.color.font_secondary'))
-              }
-              .width('100%')
-              .padding({ top: 10, bottom: 10 })
-              .onClick(() => { this.openFile(f); })
-            }
-          }, (f: string) => f)
-        }
-        .width('100%')
-        .height(320)
-        if (this.totalCount > 10) {
-          Text(`共 ${this.totalCount} 个文件，仅列前 10 个`)
-            .fontSize(12)
-            .fontColor($r('sys.color.font_secondary'))
-            .width('100%')
-        }
-      } else {
-        if (this.err.length > 0) {
-          Text(this.err).fontSize(14).width('100%')
-        } else if (this.content.length === 0) {
-          Text(this.note.length > 0 ? this.note : '（空文件）')
-            .fontSize(14)
-            .fontColor($r('sys.color.font_secondary'))
-            .width('100%')
-        } else {
-          Scroll() {
-            Text(this.content)
-              .fontFamily('monospace')
-              .fontSize(13)
-              .width('100%')
-              .padding(8)
-          }
-          .width('100%')
-          .height(420)
-          .scrollBar(BarState.Auto)
-          .backgroundColor($r('sys.color.comp_background_primary'))
-          .borderRadius(8)
-          if (this.note.length > 0) {
-            Text(this.note)
-              .fontSize(12)
-              .fontColor($r('sys.color.font_secondary'))
-              .width('100%')
-          }
-        }
-      }
-    }
-    .width(680)
-    .padding(20)
-  }
-}
-
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/SettingsPage';
 const DARK_AUTO = 'auto';
@@ -257,8 +102,14 @@ struct Settings {
   @State schemaId: string = 'luna_pinyin';
   @State ascii: boolean = false;
   @State hint: string = '';
-  /** 定制目录文件预览弹窗（每次打开重建：builder 参数在创建时求值，复用会显示旧清单） */
-  private fileDialog: CustomDialogController | null = null;
+  /** 定制目录子页：文件清单 / 当前文件 / 只读内容（改 yaml 后点「重新载入」刷新） */
+  @State customFiles: string[] = [];
+  @State selectedFile: string = '';
+  @State fileContent: string = '';
+  @State fileNote: string = '';
+  @State fileErr: string = '';
+  /** 子页可用宽度（onAreaChange 更新）：<800vp 上下排，否则左右两栏 */
+  @State customPanelWidth: number = 1000;
   /** 候选注释（辅助码方案里显示编码）：原来是写死的 false，导致没有开关 */
   @State commentOn: boolean = false;
   /** 用户词学习开关（librime user_dict） */
@@ -851,6 +702,7 @@ struct Settings {
   }
 
   /** 查看定制目录下的文件：弹窗列表，点文件名只读预览内容（.yaml/.txt，名称升序） */
+  /** 打开「查看文件」子页：左列表选文件、右内容只读预览；空目录只提示不跳转 */
   private viewCustomFiles(): void {
     let names: string[] = [];
     try {
@@ -863,18 +715,83 @@ struct Settings {
       this.hint = '目录里还没有文件，可先点「生成示例」';
       return;
     }
-    this.fileDialog = new CustomDialogController({
-      builder: CustomDirFileDialog({
-        dirPath: this.customDirView(),
-        files: names.slice(0, 10),
-        totalCount: names.length,
-        onClose: (): void => {
-          this.fileDialog?.close();
-        }
-      }),
-      autoCancel: true
-    });
-    this.fileDialog.open();
+    this.customFiles = names;
+    this.selectedFile = names[0];
+    this.loadCustomFile(names[0]);
+    this.openSub('customdir');
+  }
+
+  /** 文件名白名单：只收 .yaml/.txt，名称里出现 / \ .. 一律拒绝（路径穿越） */
+  private safeCustomName(name: string): boolean {
+    if (name.length === 0) {
+      return false;
+    }
+    if (name.indexOf('/') >= 0 || name.indexOf('\\') >= 0 || name.indexOf('..') >= 0) {
+      return false;
+    }
+    return name.endsWith('.yaml') || name.endsWith('.txt');
+  }
+
+  /** 切换左侧列表选中项：只读、不重开页面；读取失败/空文件在右侧给文案 */
+  private selectCustomFile(name: string): void {
+    this.selectedFile = name;
+    this.loadCustomFile(name);
+  }
+
+  /** 读当前选中文件：上限 64KB / 1000 行，超出明确提示「已截断」 */
+  private loadCustomFile(name: string): void {
+    this.fileContent = '';
+    this.fileNote = '';
+    this.fileErr = '';
+    if (!this.safeCustomName(name)) {
+      this.fileErr = '文件名不合法，已拒绝读取';
+      return;
+    }
+    const path: string = `${this.customDirView()}/${name}`;
+    try {
+      const size: number = fs.statSync(path).size;
+      if (size === 0) {
+        this.fileNote = '（空文件）';
+        return;
+      }
+      const cap: number = 64 * 1024;
+      const readLen: number = Math.min(size, cap);
+      const buf: ArrayBuffer = new ArrayBuffer(readLen);
+      const file: fs.File = fs.openSync(path, fs.OpenMode.READ_ONLY);
+      const got: number = fs.readSync(file.fd, buf);
+      fs.closeSync(file);
+      const decoder: util.TextDecoder = util.TextDecoder.create('utf-8', { fatal: false });
+      const text: string = decoder.decodeToString(new Uint8Array(buf.slice(0, got)));
+      const lines: string[] = text.split('\n');
+      this.fileContent = lines.slice(0, 1000).join('\n');
+      if (size > cap) {
+        this.fileNote = '已截断，仅显示前 64KB';
+      } else if (lines.length > 1000) {
+        this.fileNote = `已截断，共 ${lines.length} 行（显示前 1000 行）`;
+      } else {
+        this.fileNote = `共 ${lines.length} 行`;
+      }
+    } catch (e) {
+      this.fileErr = '读取失败：' + (e as Error).message;
+    }
+  }
+
+  /** 复制当前文件完整内容到剪贴板（只读预览，不写盘） */
+  private copyCustomFileContent(): void {
+    if (this.fileContent.length === 0) {
+      this.hint = '当前文件内容为空，无可复制';
+      return;
+    }
+    try {
+      const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, this.fileContent);
+      pasteboard.getSystemPasteboard().setData(data).then(() => {
+        promptAction.showToast({ message: '已复制到剪贴板' });
+      }).catch((e: Error) => {
+        this.hint = '复制失败：' + e.message;
+      });
+    } catch (e) {
+      this.hint = '复制失败：' + (e as Error).message;
+    }
   }
 
   /** 导入：复用文档选择器，把 .yaml/.yml/.json 复制进定制目录（同名直接覆盖） */
@@ -1450,6 +1367,12 @@ build() {
         this.schemaPanel()
       }
       .title('管理方案')
+    } else if (name === 'customdir') {
+      NavDestination() {
+        this.customFilesPanel()
+      }
+      // 自己画工具条（BackButton + 文件名 + 复制/重新载入），不要系统标题栏
+      .hideTitleBar(true)
     }
   }
 
@@ -2515,6 +2438,149 @@ build() {
     .width('100%')
     .height('100%')
     .backgroundColor($r('app.color.hm_page_bg'))
+  }
+
+  // ================================================================ 子页：定制目录文件查看
+
+  /** 顶部一行：文件名 · 共 N 行 / 已截断 */
+  private customFileHeader(): string {
+    if (this.selectedFile.length === 0) {
+      return '定制目录文件';
+    }
+    const note: string = this.fileNote.length > 0 ? ' · ' + this.fileNote : '';
+    return this.selectedFile + note;
+  }
+
+  @Builder customFileList() {
+    List({ space: 2 }) {
+      ForEach(this.customFiles, (f: string) => {
+        ListItem() {
+          Row() {
+            Text(f)
+              .fontFamily('monospace')
+              .fontSize(14)
+              .layoutWeight(1)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .fontColor(f === this.selectedFile ? $r('sys.color.font_emphasize') : $r('sys.color.font_primary'))
+          }
+          .width('100%')
+          .height(40)
+          .padding({ left: 12, right: 12 })
+          .borderRadius($r('sys.float.corner_radius_level8'))
+          .backgroundColor(f === this.selectedFile ? $r('sys.color.comp_background_tertiary') : $r('sys.color.comp_background_primary'))
+          .onClick(() => { this.selectCustomFile(f); })
+        }
+      }, (f: string) => f)
+    }
+    .width(this.customPanelWidth >= 800 ? 260 : '100%')
+    .height(this.customPanelWidth >= 800 ? '100%' : 168)
+    .padding(4)
+    .borderRadius($r('sys.float.corner_radius_level12'))
+    .backgroundColor($r('sys.color.comp_background_primary'))
+  }
+
+  @Builder customFileContentView() {
+    Column() {
+      if (this.fileErr.length > 0) {
+        Text(this.fileErr)
+          .fontSize(14)
+          .width('100%')
+          .padding(12)
+      } else if (this.fileContent.length === 0) {
+        Text(this.fileNote.length > 0 ? this.fileNote : '（空文件）')
+          .fontSize(14)
+          .fontColor($r('sys.color.font_secondary'))
+          .width('100%')
+          .padding(12)
+      } else {
+        Scroll() {
+          Text(this.fileContent)
+            .fontFamily('monospace')
+            .fontSize(14)
+            .width('100%')
+            .padding(12)
+        }
+        .width('100%')
+        .height('100%')
+        .scrollBar(BarState.Auto)
+        .align(Alignment.TopStart)
+      }
+    }
+    .layoutWeight(1)
+    .height('100%')
+    .borderRadius($r('sys.float.corner_radius_level12'))
+    .backgroundColor($r('sys.color.comp_background_primary'))
+    .clip(true)
+  }
+
+  /** 查看文件子页：宽窗口左右两栏（列表 260vp + 内容占满），窄窗口上下排 */
+  @Builder customFilesPanel() {
+    Column() {
+      Row({ space: $r('sys.float.padding_level2') }) {
+        Row() {
+          // SDK 里没有可用的 BackButton 组件，用 SymbolGlyph 画返回箭头（与输入法面板一致）
+          SymbolGlyph($r('sys.symbol.chevron_left'))
+            .fontSize(20)
+            .fontColor([$r('sys.color.font_primary')])
+        }
+        .width(40)
+        .height(36)
+        .justifyContent(FlexAlign.Center)
+        .borderRadius($r('sys.float.corner_radius_level8'))
+        .onClick(() => { this.pathStack.pop(); })
+        Text(this.customFileHeader())
+          .fontSize($r('sys.float.ohos_id_text_size_body1'))
+          .fontWeight(FontWeight.Medium)
+          .layoutWeight(1)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Button('复制内容')
+          .fontSize($r('sys.float.ohos_id_text_size_body2'))
+          .height(32)
+          .onClick(() => { this.copyCustomFileContent(); })
+        Button('重新载入')
+          .fontSize($r('sys.float.ohos_id_text_size_body2'))
+          .height(32)
+          .backgroundColor($r('sys.color.comp_background_tertiary'))
+          .fontColor($r('sys.color.font_primary'))
+          .onClick(() => {
+            this.loadCustomFile(this.selectedFile);
+            promptAction.showToast({ message: '已重新载入' });
+          })
+      }
+      .width('100%')
+      .height(56)
+      .padding({ left: $r('sys.float.padding_level4'), right: $r('sys.float.padding_level8') })
+
+      if (this.customPanelWidth >= 800) {
+        Row({ space: $r('sys.float.padding_level2') }) {
+          this.customFileList()
+          this.customFileContentView()
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .alignItems(VerticalAlign.Top)
+        .padding({ left: $r('sys.float.padding_level8'), right: $r('sys.float.padding_level8'), bottom: $r('sys.float.padding_level8') })
+      } else {
+        Column({ space: $r('sys.float.padding_level2') }) {
+          this.customFileList()
+          this.customFileContentView()
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .padding({ left: $r('sys.float.padding_level8'), right: $r('sys.float.padding_level8'), bottom: $r('sys.float.padding_level8') })
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor($r('app.color.hm_page_bg'))
+    .onAreaChange((_old: Area, next: Area) => {
+      const w: number = Number(next.width);
+      if (!Number.isNaN(w) && w > 0) {
+        this.customPanelWidth = w;
+      }
+    })
   }
 
   // ================================================================ 子页：许可 / 隐私 / 协议
