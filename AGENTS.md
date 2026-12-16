@@ -13,7 +13,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-serialized.ps1
 # 设备（无线调试，地址会变，先 tconn）
 & "$env:HDC" tconn 172.28.117.52:37579
 & "$env:HDC" -t 172.28.117.52:37579 file send entry\build\default\outputs\default\entry-default-signed.hap /data/local/tmp/a.hap
-& "$env:HDC" -t 172.28.117.52:37579 shell "bm uninstall -n org.hmrime.ime; bm install -p /data/local/tmp/a.hap; ime -s org.hmrime.ime"
+& "$env:HDC" -t 172.28.117.52:37579 shell "bm install -p /data/local/tmp/a.hap; ime -s org.hmrime.ime"
 ```
 
 - `scripts\device-smoke.ps1 -Case <名称>`：装包 → 设 IME → 启动载体 → 按序列注入按键 → 过滤日志 → 输出 PASS/FAIL 表。用例在 `scripts\device-smoke.cases.json`，新增载体只改 JSON。
@@ -36,7 +36,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-serialized.ps1
 | `lead`（主代理） | 规则文档、一次性诊断代码（当天回滚） | **不写业务代码、不写脚本**：定位、拆任务、派发、审 diff、构建、跑测试、提交、整合、回用户 |
 | `engine-data` | `entry/src/main/ets/common/**`、`entry/src/main/ets/inputmethod/**`、`entry/src/main/cpp/**`、`entry/src/main/resources/rawfile/**`、`tools/**` | `Skin.ets` 读写解析、`EngineData` 部署、`RimeConfigWriter`、NAPI、rime 配置、版本号 |
 | `ui` | `entry/src/main/ets/pages/**`、`entry/src/main/ets/components/**` | 设置页、皮肤页、候选窗、状态栏、软键盘视图 |
-| `device` | 只跑 `hdc`、只写 `.tmp/` | 装机、注入、日志取证（一次性，用完即弃） |
+| `device`（已并入 `qa`，不再单列） | 只跑 `hdc`、只写 `.tmp/` | 装机、注入、日志取证（一次性；现由 `qa` 兼管） |
 | `qa` | `scripts/**` | 测试脚本、smoke 用例与坐标、复现脚本、断言维护 |
 | `scribe` | `docs/**`（代码零写权） | 文档批处理 |
 | `editor` / `config` | 文案 / rime 配置与模糊音 | 按需 |
@@ -57,3 +57,13 @@ git -c user.name=hmRime -c user.email=hmrime@local commit -m "<type>(<scope>): <
 - 只提交源码与 docs，`dist/` 保持未跟踪（交付物另外打包）。
 - 提交前必须：`build-serialized.ps1` 成功 + `scripts\test-candidate-paging.ps1` 全 PASS。
 - 中文文档用中文提交信息（`docs:` 前缀），代码用英文 subject。
+
+## 代理纪律与缓存卫生
+
+（1）代理线 ≤3 条：`ui`（`pages/**`+`components/**`）、`engine-data`（`common/**`+`inputmethod/**`+`cpp/**`+`rawfile/**`+`tools/**`）、`qa`（`scripts/**`，**兼管 hdc 真机验证**，device 不再单列）；`scribe` 只在每天一个文档窗口内派一次。同类一次性任务（device-xxx、xxx-probe）合并成一批，不要为一条断言新开代理。
+（2）fork 优先：任务需要本对话已有上下文（跟进、复核、续做）用 `subagent_fork`；只看文件就能做的用 `subagent`；≥3 个独立同构任务用 `workflow` 扇出。并发 3~5，写域互斥并在任务板登记。
+（3）派单五段式：目标 / 可写域 / 验收证据（必须贴回的输出行）/ 不要做什么 / 报告格式（≤N 行，只贴判定行）。
+（4）验证成批：一次构建、一次装机跑完当轮全部断言；一次只验一件事；同问题真机连续 2 轮不过就换假设，不换代理。
+（5）缓存断点：**禁止在长跑中途改 `AGENTS.md`/系统提示/换模型**（一次全价重计 10 万级 token）；idle>10 分钟后的首包全价，所以要成批干活；工具输出先过滤（构建只留成功行或首条 error、dump/日志落盘后按行读）；压缩只在阶段边界做；一次性诊断代码当天回滚。
+
+跨项目通用规则见用户全局 `~/.dsh/AGENTS.md`，本文件只留本仓库特有事实。

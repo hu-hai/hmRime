@@ -36,3 +36,4 @@ third_party/rime-prebuilt/
 # DevEco generated
 .clangd
 .clang-tidy
+AGENTS.local.md
