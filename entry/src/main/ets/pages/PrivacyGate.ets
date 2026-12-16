@@ -13,12 +13,15 @@
  *
  * 政策/协议 URL 统一来自 common/Links.ets：华为《隐私政策链接规范 FAQ》禁止
  * 链接指向博客、微博、GitHub、云笔记等第三方内容平台。
+ *
+ * 《用户协议》已改应用内页（rawfile/legal/terms.txt），所以这里不再外链协议 URL：
+ * 点击只回调 onOpenTerms，由宿主页面（pages/Settings.ets）展示本地协议页。
  */
 import { common, Want } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import fs from '@ohos.file.fs';
-import { PRIVACY_URL, TERMS_URL } from '../common/Links';
+import { PRIVACY_URL } from '../common/Links';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/Privacy';
@@ -89,6 +92,8 @@ export function openExternalUrl(ctx: common.UIAbilityContext, url: string): void
 export struct PrivacyGate {
   onAgree: () => void = () => {};
   onReject: () => void = () => {};
+  /** 点《用户协议》：由宿主展示应用内协议页（不再跳外部浏览器） */
+  onOpenTerms: () => void = () => {};
 
   private open(url: string): void {
     openExternalUrl(getContext(this) as common.UIAbilityContext, url);
@@ -125,7 +130,7 @@ export struct PrivacyGate {
           Text('与').fontSize(14).fontColor('#5F6368')
           Text('《用户协议》').fontSize(14).fontColor('#C25A00')
             .decoration({ type: TextDecorationType.Underline })
-            .onClick(() => { this.open(TERMS_URL); })
+            .onClick(() => { this.onOpenTerms(); })
         }.width('100%').margin({ bottom: 26 })
 
         Row({ space: 12 }) {

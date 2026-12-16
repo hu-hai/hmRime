@@ -29,6 +29,7 @@ import { util } from '@kit.ArkTS';
 import { readTextOrEmpty } from '../common/RimeConfigWriter';
 import fs from '@ohos.file.fs';
 import { picker } from '@kit.CoreFileKit';
+// promptAction：轻提示。注：CopyOptions 是 ArkUI 全局枚举，不能从 @kit.ArkUI import
 import { promptAction } from '@kit.ArkUI';
 import libhmrime from 'libhmrime.so';
 // 首启隐私弹窗：同意状态只在 filesDir 里记一个版本号，不碰引擎/用户数据
@@ -36,7 +37,8 @@ import {
   PrivacyGate, privacyAcknowledged, savePrivacyAck, openExternalUrl
 } from './PrivacyGate';
 // 合规链接统一在 common/Links.ets 里维护（华为要求：不得指向 GitHub/博客/云笔记）
-import { PRIVACY_URL, TERMS_URL } from '../common/Links';
+// 用户协议已改应用内页（rawfile/legal/terms.txt），这里只留外部托管的隐私政策
+import { PRIVACY_URL } from '../common/Links';
 // 鸿蒙 PC 规范：键盘事件判定用 KeyCode（Esc 返回子页），不用 keyText
 import { KeyCode } from '@kit.InputKit';
 // 设置页的行组件（hover + focusable + 焦点描边；危险操作红字）在 pages/settings/ 下
@@ -140,6 +142,12 @@ struct Settings {
   @State configHint: string = '';
   /** 「关于」页的许可文本（rawfile/legal 下随包分发） */
   @State legalText: string = '';
+  /** 《用户协议》正文（rawfile/legal/terms.txt，应用内页展示，不再跳浏览器） */
+  @State termsText: string = '';
+  /** 首启弹窗期间点《用户协议》：在弹窗层里叠一个可返回的协议页（未同意前不进设置页） */
+  @State gateTermsVisible: boolean = false;
+  /** terms.txt 是否已成功读过（失败时保持 false，下次进页面重试） */
+  private termsLoaded: boolean = false;
   @State aboutHint: string = '';
   /** 引擎组件自检结果（lua 插件是否注册），只用于诊断，不改任何行为 */
   @State luaProbe: string = '检测中…';
@@ -191,6 +199,8 @@ struct Settings {
     subscribeSettingsRequest(() => {
       publishSettings(currentSettings());
       this.loadLegal();
+      // 与许可正文同一时机预读协议正文：进「用户协议」子页立刻有内容
+      this.loadTerms();
     });
     // 扩展进程才是设置的真正持有者：打开页面先要一份快照，
     // 否则本页显示的是自己沙箱里的旧文件（真机症状：这里显示 5 个候选 / 麻薯，实际打字却是默认值）
@@ -259,6 +269,22 @@ struct Settings {
 
   private openUrl(url: string): void {
     openExternalUrl(getContext(this) as common.UIAbilityContext, url);
+  }
+
+  /** 打开「用户协议」子页（应用内页面，可滚动 + 系统返回）；先确保正文已读 */
+  private openTerms(): void {
+    this.loadTerms();
+    this.pathStack.pushPath({ name: 'terms' });
+  }
+
+  /**
+   * 首启弹窗里点《用户协议》：先关掉弹窗（把 PrivacyGate 卡片从树上摘掉），
+   * 再显示应用内协议页。不写同意记录、不进设置页 —— 未同意前 Navigation 里的
+   * 设置内容一屏都不给看；「返回」把弹窗原样放回来。
+   */
+  private openGateTerms(): void {
+    this.loadTerms();
+    this.gateTermsVisible = true;
   }
 
   private reload(): void {
@@ -1134,6 +1160,33 @@ struct Settings {
     this.legalText = parts.join('\n\n');
   }
 
+  /**
+   * 读《用户协议》正文（rawfile/legal/terms.txt，随包分发）。
+   * 以前「用户协议」是跳系统浏览器看托管网页，应用内页才能保证审核/离线都读得到。
+   * 失败不 throw：正文位置给一句中文兜底，原因写 hilog；termsLoaded 只在成功时置真，
+   * 所以下次进页面会重试一次（线上遇到读失败不必重启应用）。
+   */
+  private loadTerms(): void {
+    if (this.termsLoaded) {
+      return;
+    }
+    try {
+      const bytes: Uint8Array = this.ctx.resourceManager.getRawFileContentSync('legal/terms.txt');
+      const text: string = util.TextDecoder.create('utf-8').decodeWithStream(bytes);
+      if (text.length > 0) {
+        this.termsText = text;
+        this.termsLoaded = true;
+        hilog.info(DOMAIN, TAG, 'terms loaded: %{public}d chars', text.length);
+      } else {
+        this.termsText = '用户协议正文为空，请重新安装应用后再试。';
+        hilog.warn(DOMAIN, TAG, 'legal/terms.txt is empty');
+      }
+    } catch (e) {
+      hilog.error(DOMAIN, TAG, 'read legal/terms.txt failed: %{public}s', (e as Error).message);
+      this.termsText = `用户协议读取失败，请返回后重试。（${friendlyImportError(e as Error)}）`;
+    }
+  }
+
   /** 存短语 + 请扩展重新部署（不部署的话 librime 还是旧词典） */
   private savePhrasesNow(): void {
     if (!savePhrases(this.ctx, this.phrasesText)) {
@@ -1216,10 +1269,16 @@ struct Settings {
 build() {
     if (!this.privacyAcked) {
       // 首启/政策更新：整页只显示弹窗，背景里没有任何设置控件可点
-      PrivacyGate({
-        onAgree: () => { this.acceptPrivacy(); },
-        onReject: () => { this.rejectPrivacy(); }
-      })
+      // 弹窗里点《用户协议》：换成本地协议页（未同意前不能进设置页，故不 push 子页）
+      if (this.gateTermsVisible) {
+        this.gateTermsPanel()
+      } else {
+        PrivacyGate({
+          onAgree: () => { this.acceptPrivacy(); },
+          onReject: () => { this.rejectPrivacy(); },
+          onOpenTerms: () => { this.openGateTerms(); }
+        })
+      }
     } else {
       Column() {
         if (this.narrow) {
@@ -1401,6 +1460,11 @@ build() {
         this.legalPanel()
       }
       .title('开源许可 / 隐私 / 用户协议')
+    } else if (name === 'terms') {
+      NavDestination() {
+        this.termsPanel()
+      }
+      .title('用户协议')
     } else if (name === 'schema') {
       NavDestination() {
         this.schemaPanel()
@@ -1937,7 +2001,7 @@ build() {
           this.rowSep()
           PcLinkRow({
             label: '用户协议',
-            onTap: () => { this.openUrl(TERMS_URL); }
+            onTap: () => { this.openTerms(); }
           })
           this.rowSep()
           PcRow({ label: 'Lua 插件自检' }) {
@@ -2679,7 +2743,8 @@ build() {
             .height(32)
             .backgroundColor($r('sys.color.comp_background_tertiary'))
             .fontColor($r('sys.color.font_primary'))
-            .onClick(() => { this.openUrl(TERMS_URL); })
+            // 应用内子页（可滚动 + 返回），不再跳系统浏览器
+            .onClick(() => { this.openTerms(); })
         }.width('100%')
       }
       .width('100%')
@@ -2692,6 +2757,71 @@ build() {
     .scrollBar(BarState.Auto)
     // 边界反馈：Scroll 默认 EdgeEffect.None，显式给 Spring 才有回弹/越界动效
     .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+  }
+
+  /**
+   * 子页：《用户协议》（应用内页面，rawfile/legal/terms.txt）。
+   * 正文允许选中复制（.copyOption），审核点协议时常会试复制；底部留外部托管的隐私政策入口。
+   */
+  @Builder termsPanel() {
+    Scroll() {
+      Column({ space: $r('sys.float.padding_level2') }) {
+        Text(this.termsText.length > 0 ? this.termsText : '正在读取…')
+          .fontSize($r('sys.float.ohos_id_text_size_body2'))
+          .fontColor($r('sys.color.font_primary'))
+          .lineHeight(24)
+          .width('100%')
+          .copyOption(CopyOptions.LocalDevice)   // 允许选中复制，审核常点
+        Button('查看隐私政策')
+          .fontSize($r('sys.float.ohos_id_text_size_body2'))
+          .height(32)
+          .backgroundColor($r('sys.color.comp_background_tertiary'))
+          .fontColor($r('sys.color.font_primary'))
+          .margin({ top: $r('sys.float.padding_level4') })
+          .onClick(() => { this.openUrl(PRIVACY_URL); })
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+      .padding($r('sys.float.padding_level8'))
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor($r('app.color.hm_page_bg'))
+    .scrollBar(BarState.Auto)
+    // 边界反馈：Scroll 默认 EdgeEffect.None，显式给 Spring 才有回弹/越界动效
+    .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+  }
+
+  /**
+   * 首启弹窗期间的《用户协议》：未同意前不能进设置页（Navigation 里就是设置内容），
+   * 所以不 push 子页，而是在弹窗层里叠同一份正文 + 一个「返回」把弹窗放回来。
+   */
+  @Builder gateTermsPanel() {
+    Column() {
+      Row() {
+        Button('返回')
+          .fontSize($r('sys.float.ohos_id_text_size_body2'))
+          .height(32)
+          .backgroundColor($r('sys.color.comp_background_tertiary'))
+          .fontColor($r('sys.color.font_primary'))
+          .onClick(() => { this.gateTermsVisible = false; })
+        Text('用户协议')
+          .fontSize($r('sys.float.ohos_id_text_size_body1'))
+          .fontColor($r('sys.color.font_primary'))
+          .margin({ left: $r('sys.float.padding_level4') })
+      }
+      .width('100%')
+      .height(52)
+      .padding({ left: $r('sys.float.padding_level6'), right: $r('sys.float.padding_level6') })
+      Column() {
+        this.termsPanel()
+      }
+      .layoutWeight(1)
+      .width('100%')
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor($r('app.color.hm_page_bg'))
   }
 
   // ================================================================ 子页：管理方案（删除导入方案）
