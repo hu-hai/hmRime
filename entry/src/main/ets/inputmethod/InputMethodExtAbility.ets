@@ -237,6 +237,14 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   /** 编辑框是否支持预上屏（真实删除）；不支持就只在面板显示组合态 */
   private inlinePreedit: boolean = false;
   /**
+   * 宿主是否接受官方「预上屏」（setPreviewTextSync）。
+   * 这是 IME Kit 唯一推荐的组合态通道：组合态由宿主自己渲染，上屏时 insertText
+   * 会「替换并终结」预上屏，所以完全不需要把拼音写成真实文本再删除。
+   * 首次调用抛 12800011（宿主未声明 isTextPreviewSupported）就置 false，
+   * 之后退化成「零预上屏」：拼音只画在我们的候选窗里，宿主正文一个字都不碰。
+   */
+  private previewOk: boolean = true;
+  /**
    * 当前编辑框的 enterKeyType：只有明确 NEWLINE（多行）时才自己插 '\n'。
    * Search 的回车可能是「触发搜索」，不能按多行处理。
    */
@@ -1359,13 +1367,12 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   }
 
   /**
-   * 上屏文本写入宿主编辑框（先把预上屏的拼音删掉）。
+   * 上屏文本写入宿主编辑框。
    *
-   * 微信正文/浏览器地址栏这类 Web 编辑框的 insertTextSync 会「返回成功但不写入」，
-   * 而 getTextIndexAtCursor 在这些宿主里恒回 0（不可信）。所以上屏唯一的真值是
-   * getBackward(len) 回读：写后光标前正好是这段文字才算成功；不等就补一次异步
-   * insertText（走输入法框架的提交通道）再回读；仍不等才算真失败，提示用户重试。
-   * 接口本身不可用（抛异常）时降级回旧语义：同步接口不抛就算成功，不补异步以免双插。
+   * 组合态走官方预上屏（setPreviewTextSync）：拼音由宿主渲染、**不在正文里**，
+   * 所以这里只需要一次 insertText——按 IME Kit 语义它会「替换并终结」预上屏，
+   * 既不必先删拼音，也不该做回读校验/补插（旧实现这两步在微信里正好造成双上屏）。
+   * 不支持预上屏的宿主本来就没往正文写拼音，这一次 insertText 同样是干净的。
    */
   private insertAndClear(text: string): void {
     const client = this.client;
@@ -1373,53 +1380,42 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       return;
     }
     this.enqueueEditorOp(async () => {
-      const preeditBefore: number = this.preeditText.length > 0 ? this.preeditText.length : this.preeditLen;
-      await this.deletePreeditAsync(client);
-      let via: string = '';
+      let via: string = 'sync';
       try {
         client.insertTextSync(text);
-        via = 'sync';
       } catch (e) {
         hilog.warn(DOMAIN, TAG, 'insertTextSync failed: %{public}s', (e as Error).message);
-      }
-      // 先给同步接口一点落地时间（TextInput 类宿主是立即写入，Web 宿主是静默丢弃）
-      let verified: boolean = false;
-      const first: boolean | undefined = await this.waitBackwardEquals(client, text, 5, 40);
-      if (first === undefined) {
-        // getBackward 不可用：降级。同步接口没抛就信它，别补异步（补了可能双插）
-        if (via === 'sync') {
-          verified = true;
-        } else {
-          try {
-            await client.insertText(text);
-            via = 'async';
-            verified = true;
-          } catch (e) {
-            hilog.warn(DOMAIN, TAG, 'insertText async failed: %{public}s', (e as Error).message);
-          }
-        }
-        hilog.warn(DOMAIN, TAG, 'commit verify degraded (getBackward unavailable) len=%{public}d', text.length);
-      } else if (first) {
-        verified = true;
-      } else {
+        via = 'async';
         try {
           await client.insertText(text);
-          via = 'async';
-        } catch (e) {
-          hilog.warn(DOMAIN, TAG, 'insertText async failed: %{public}s', (e as Error).message);
+        } catch (err) {
+          hilog.error(DOMAIN, TAG, 'insertText failed: %{public}s', (err as Error).message);
+          pushStatus('上屏失败，请重试');
         }
-        verified = (await this.waitBackwardEquals(client, text, 8, 50)) === true;
       }
-      if (!verified) {
-        const tail: string | undefined = await this.readBackward(client, text.length);
-        hilog.error(DOMAIN, TAG, 'commit verify failed len=%{public}d tail=%{public}s',
-          text.length, tail === undefined ? '' : tail);
-        pushStatus('上屏失败，请重试');
-      }
-      hilog.info(DOMAIN, TAG, 'commit text len=%{public}d preeditBefore=%{public}d verified=%{public}s via=%{public}s',
-        text.length, preeditBefore, String(verified), via.length > 0 ? via : 'none');
+      // 防御：个别宿主不会在 insert 时清掉预上屏，主动清一次（不支持预上屏则什么都不做）
+      this.clearPreview(client);
+      hilog.info(DOMAIN, TAG, 'commit text len=%{public}d via=%{public}s preview=%{public}s',
+        text.length, via, String(this.previewOk));
       this.updatePanelVisibility();
     });
+  }
+
+  /** 清空宿主预上屏（替代旧实现里「删真实文本」的做法；宿主不支持时静默跳过） */
+  private clearPreview(client: inputMethodEngine.InputClient): void {
+    if (!this.previewOk) {
+      return;
+    }
+    try {
+      client.setPreviewTextSync('', this.previewRange());
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'clear preview failed: %{public}s', (e as Error).message);
+    }
+  }
+
+  /** 预上屏 range：{start:-1,end:-1} = 整段预上屏区（官方语义） */
+  private previewRange(): inputMethodEngine.Range {
+    return { start: -1, end: -1 } as inputMethodEngine.Range;
   }
 
   /**
@@ -1583,28 +1579,9 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   }
 
   /**
-   * 插入/上屏真值校验：轮询 getBackward(text.length) 直到等于 text。
-   * 返回 true=相等，false=轮次用完仍不等，undefined=接口不可用（调用方降级）。
+   * 旧「插入真值校验」已删：组合态改走官方预上屏后，上屏只调一次 insertText，
+   * 不做 getBackward 回读、也不补异步插入——那套回读+补插正是微信里双上屏的来源。
    */
-  private async waitBackwardEquals(client: inputMethodEngine.InputClient, text: string,
-    tries: number, intervalMs: number): Promise<boolean | undefined> {
-    if (text.length === 0) {
-      return true;
-    }
-    for (let i: number = 0; i < tries; i++) {
-      const s: string | undefined = await this.readBackward(client, text.length);
-      if (s === undefined) {
-        return undefined;
-      }
-      if (s === text) {
-        return true;
-      }
-      if (i < tries - 1) {
-        await sleepMs(intervalMs);
-      }
-    }
-    return false;
-  }
 
   /** 读光标前 n 个字符（真值校验用）；接口不可用/抛异常返回 undefined，调用方走降级 */
   private async readBackward(client: inputMethodEngine.InputClient, n: number): Promise<string | undefined> {
@@ -1703,11 +1680,13 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   }
 
   /**
-   * 组合态回显：自己维护预上屏（insertText + deleteForward）。
-   * 不用 setPreviewText——它的 range 是“被替换文本的范围”，各编辑框实现不一致。
+   * 组合态回显：走官方预上屏（setPreviewTextSync）。
    *
-   * 写入同样要回读校验：Web 类编辑框（微信正文）的 insertTextSync 会静默丢弃，
-   * 不等就补一次异步 insertText；两次都写不进才放弃宿主回显、改面板显示。
+   * 旧实现把拼音用 insertTextSync 真写进宿主正文、上屏前再 deleteForwardSync(n) 删掉；
+   * 微信正文这类自绘宿主 getTextIndexAtCursor 恒 0、写入还可能被静默丢弃，于是又加了
+   * 回读校验 + 异步补插，结果偶发「汉字上屏两次 + 提示失败」。官方通道下这些都不需要：
+   * 组合态由宿主渲染，上屏一次 insertText 就把它替换掉。
+   * 宿主不支持（12800011）→ previewOk=false，退化为「拼音只在候选窗显示、宿主零改动」。
    */
   private syncEditor(consumed: boolean): void {
     const client = this.client;
@@ -1718,46 +1697,18 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     if (consumed) {
       hilog.debug(DOMAIN, TAG, 'preedit="%{public}s" cands=%{public}d', ctx.preedit, ctx.candidates.length);
     }
-    if (!this.inlinePreedit) {
+    if (!this.previewOk || this.privateMode) {
       return;
     }
+    const preedit: string = consumed ? ctx.preedit : '';
     this.enqueueEditorOp(async () => {
-      await this.deletePreeditAsync(client);
-      if (!consumed || ctx.preedit.length === 0) {
-        return;
-      }
-      const preedit: string = ctx.preedit;
-      let wrote: boolean = false;
       try {
-        client.insertTextSync(preedit);
-        wrote = true;
+        client.setPreviewTextSync(preedit, this.previewRange());
+        hilog.debug(DOMAIN, TAG, 'preview text len=%{public}d', preedit.length);
       } catch (e) {
-        hilog.error(DOMAIN, TAG, 'insertText(preedit) failed: %{public}s', (e as Error).message);
-      }
-      let ok: boolean | undefined = await this.waitBackwardEquals(client, preedit, 3, 30);
-      if (ok === false) {
-        try {
-          await client.insertText(preedit);
-          wrote = true;
-        } catch (e) {
-          hilog.warn(DOMAIN, TAG, 'insertText(preedit) async failed: %{public}s', (e as Error).message);
-        }
-        ok = await this.waitBackwardEquals(client, preedit, 4, 40);
-      }
-      if (ok === undefined) {
-        // getBackward 不可用：降级回旧语义（同步接口没抛就当写进去了）
-        hilog.warn(DOMAIN, TAG, 'preedit write degraded (getBackward unavailable) len=%{public}d', preedit.length);
-        ok = wrote;
-      }
-      if (ok) {
-        this.preeditLen = preedit.length;
-        this.preeditText = preedit;
-      } else {
-        // 写不进宿主：改回面板内显示，别再往宿主里塞预上屏
-        this.inlinePreedit = false;
-        this.preeditLen = 0;
-        this.preeditText = '';
-        hilog.warn(DOMAIN, TAG, 'preedit write unverified, fallback to panel display');
+        // 12800011：宿主没声明 isTextPreviewSupported。之后一律走面板内显示，宿主不再被写入。
+        this.previewOk = false;
+        hilog.warn(DOMAIN, TAG, 'setPreviewText unsupported, panel-only preedit: %{public}s', (e as Error).message);
       }
     });
   }
