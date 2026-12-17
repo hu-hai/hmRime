@@ -21,6 +21,9 @@
  *
  * 读写约定：
  *   - 写只写这一份（`MIRROR_V1_KEYS` 期间另有镜像，见 Settings.ets）；
+ *   - **首次只写空壳**：文件不存在/老格式时只落 `hmrime/version: 2`，不写叶子键；
+ *     之后只写「用户真正改过（值变了）」或「缺键且值≠默认值」的键；
+ *     缺键 = 用默认值、不落盘（读侧 Settings.ets 回落「老键 → DEFAULT_SETTINGS」）。
  *   - 写盘走 RimeConfigWriter.patchKeysAt()：文本级合并（保留用户手写键与注释）+
  *     「先写 .tmp 再 rename」的原子替换，绝不 TRUNC 目标文件；
  *   - **幂等**：值没变就不写盘（否则 mtime 一直变，引擎部署指纹跟着变，用户看到
@@ -298,44 +301,39 @@ function fieldBlock(field: HmrimeField): PatchBlock {
 }
 
 /**
- * 把一份目标配置写进文件（原子 + 幂等 + 保留用户手写的其它键与注释）。
+ * 纯函数：算出这次该写哪些 patch 块（**不碰文件系统**，便于离线单测）。
  *
- * 写盘策略（`docs/配置键表.md` §4.1/§6.2/§6.5）：
- *   - 文件不存在、或 `hmrime/version` 缺失/小于 2（老格式）→ **全量**写（含 version: 2）；
- *   - 否则只写「值真的变了」的键；
- *   - 文件里**缺**的键不写，除非目标值不等于默认值（「缺键用默认值，不回写默认值」，
- *     否则每次读盘都产生 diff）；
- *   - `hmrime/version` 大于 2（新版写过的文件）→ 按 2 尽力读，**不降级、不动 version**，
- *     未知键由 patchKeysAt 的文本级合并原样保留。
+ * 写盘策略三态（`docs/配置键表.md` §4.1/§6.2/§6.5 的旧口径「首次全量」已作废）：
+ *   ① `full`（文件不存在 / `hmrime/version` 缺失或小于 2 的老格式）→ **只写空壳**：
+ *      仅 `hmrime/version: 2` 一块（文件头注释由 patchKeysAt 的 HMRIME_HEADER 带），
+ *      **不写任何 wanted 叶子键**。
+ *      空壳能成立的前提是读侧兜底：缺失的键读到「老键 → DEFAULT_SETTINGS」
+ *      （见 `Settings.ets` 的 readHmrimeRaw / applyHmrimeEntries 处的注释
+ *      「读顺序：新文件 → 老键 → DEFAULT_SETTINGS」），所以**缺键 = 用默认值，不落盘**。
+ *      首启就写全量默认键等于把默认值冻结成用户配置，之后改默认值对老用户不生效。
+ *   ② 否则 → 逐键 diff：只写「值真的变了」，或「缺键且值≠默认值」；
+ *      缺键且值=默认值不回写（否则每次读盘都产生 diff）。
+ *   ③ 空串 = 未声明：目标值为空串而文件里已有非空值时不回写（保留用户手写声明）。
  *
- * @param wanted   目标键值（顺序 = 写盘顺序；`hmrime/version` 由本函数自己补在最前）
- * @param defaults 同一批键的默认值（判「缺键 + 默认值」用；由调用方从 DEFAULT_SETTINGS 生成）
- * @return 是否成功（无 diff 也算成功，且**不会碰文件**——幂等的关键）
+ * @param exists   hmrime.custom.yaml 是否存在（且可解析）
+ * @param entries  文件里现有的叶子键（exists=false 时传空数组）
+ * @param wanted   目标键值（顺序 = 写盘顺序）
+ * @param defaults 同一批键的默认值（判「缺键 + 默认值」用）
+ * @param full     是否走①空壳路径（= !exists || 磁盘 version < HMRIME_VERSION）
  */
-export function writeHmrime(context: common.Context, wanted: HmrimeField[], defaults: HmrimeField[]): boolean {
-  const path: string = hmrimeCustomPath(context);
-  const exists: boolean = fileExists(path);
-  const text: string = exists ? readTextOrEmpty(path) : '';
-  const entries: HmrimeField[] = exists ? parseEntries(text) : [];
-  const rawVersion: string | null = exists ? lookupField(entries, KEY_VERSION) : null;
-  const onDiskVersion: number = rawVersion === null ? 0 : (Number(rawVersion) || 0);
-  // 只有「文件不存在」或「老格式（version 缺失/更小）」才全量重写；
-  // version 更大的（未来版本写的）不降级，靠逐键 diff 增量维护
-  const full: boolean = !exists || onDiskVersion < HMRIME_VERSION;
+export function hmrimeBlocks(exists: boolean, entries: HmrimeField[], wanted: HmrimeField[],
+  defaults: HmrimeField[], full: boolean): PatchBlock[] {
   const blocks: PatchBlock[] = [];
   if (full) {
+    // 空壳：只落版本号。叶子键缺失由读侧回落到 DEFAULT_SETTINGS，不算丢配置。
     blocks.push(fieldBlock({ key: KEY_VERSION, value: String(HMRIME_VERSION) } as HmrimeField));
+    return blocks;
   }
   for (const w of wanted) {
     const disk: string | null = exists ? lookupField(entries, w.key) : null;
-    // 「空串 = 未声明/按约定推导」：不拿空值盖掉用户手写的非空声明。
-    // 这条必须放在 full 分支**之前**：全量重写（首次迁移/文件缺失）也不能把用户
-    // 已经在文件里手写的 `hmrime/look/skin_dark: <id>` 冲成空串。
+    // 「空串 = 未声明/按约定推导」：不拿空值盖掉用户手写的非空声明
+    // （例如用户手写的 `hmrime/look/skin_dark: <id>`）。
     if (disk !== null && w.value.length === 0 && disk.length > 0) {
-      continue;
-    }
-    if (full) {
-      blocks.push(fieldBlock(w));
       continue;
     }
     if (disk === w.value) {
@@ -347,11 +345,36 @@ export function writeHmrime(context: common.Context, wanted: HmrimeField[], defa
       if (def !== null && def === w.value) {
         continue;
       }
-      blocks.push(fieldBlock(w));
-      continue;
     }
     blocks.push(fieldBlock(w));
   }
+  return blocks;
+}
+
+/**
+ * 把一份目标配置写进文件（原子 + 幂等 + 保留用户手写的其它键与注释）。
+ *
+ * 写盘策略见 hmrimeBlocks 的三态说明（首次只写空壳 `hmrime/version: 2`，
+ * 之后逐键 diff；空串语义保留）。本函数只负责文件 I/O：
+ *   - `hmrime/version` 大于 2（新版写过的文件）→ 按 2 尽力读，**不降级、不动 version**，
+ *     未知键由 patchKeysAt 的文本级合并原样保留；
+ *   - 没有任何块要写时**不碰文件**（幂等：否则 mtime 一直变，部署指纹跟着变）。
+ *
+ * @param wanted   目标键值（顺序 = 写盘顺序；`hmrime/version` 由 hmrimeBlocks 自己补在最前）
+ * @param defaults 同一批键的默认值（判「缺键 + 默认值」用；由调用方从 DEFAULT_SETTINGS 生成）
+ * @return 是否成功（无 diff 也算成功，且**不会碰文件**——幂等的关键）
+ */
+export function writeHmrime(context: common.Context, wanted: HmrimeField[], defaults: HmrimeField[]): boolean {
+  const path: string = hmrimeCustomPath(context);
+  const exists: boolean = fileExists(path);
+  const text: string = exists ? readTextOrEmpty(path) : '';
+  const entries: HmrimeField[] = exists ? parseEntries(text) : [];
+  const rawVersion: string | null = exists ? lookupField(entries, KEY_VERSION) : null;
+  const onDiskVersion: number = rawVersion === null ? 0 : (Number(rawVersion) || 0);
+  // 只有「文件不存在」或「老格式（version 缺失/更小）」才写空壳（只 version）；
+  // version 更大的（未来版本写的）不降级，靠逐键 diff 增量维护
+  const full: boolean = !exists || onDiskVersion < HMRIME_VERSION;
+  const blocks: PatchBlock[] = hmrimeBlocks(exists, entries, wanted, defaults, full);
   if (blocks.length === 0) {
     return true;
   }

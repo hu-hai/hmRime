@@ -525,10 +525,18 @@ const ARKTS_HARNESS_DIR = (() => {
   const keyConsts = [...hcfg.matchAll(/^export const (?:HMRIME_VERSION|KEY_[A-Z_]+) = [^\n]*$/gm)]
     .map((m) => m[0]);
   assert.ok(keyConsts.length >= 16, `HmrimeConfig.ets 键常量不足（harness 需要真实导出），实际 ${keyConsts.length}`);
+  // hmrimeBlocks 是「决定写哪些块」的纯函数（2026-12-17 首启只写空壳那轮抽出来的），
+  // 从真实源码原样抽（连同它用到的 lookupField / renderScalar / fieldBlock），
+  // 这样测的是 ArkTS 里的真实现，不是 JS 镜像。文件 I/O 仍由桩挡住。
   writeFileSync(join(dir, 'HmrimeConfig.mts'), [
     ...keyConsts,
     'export class HmrimeField {}',
     'export class HmrimeRaw {}',
+    'export class PatchBlock {}',
+    extractFunctionSource(hcfg, 'export function lookupField'),
+    extractFunctionSource(hcfg, 'function renderScalar'),
+    extractFunctionSource(hcfg, 'function fieldBlock'),
+    extractFunctionSource(hcfg, 'export function hmrimeBlocks'),
     'export function hmrimeCustomPath(): string { throw new Error("stub"); }',
     'export function readHmrimeRaw(): unknown { return { exists: false, broken: false, version: 0, entries: [], text: "" }; }',
     'export function writeHmrime(): boolean { return true; }',
@@ -557,6 +565,9 @@ skinSource.loadBundledSkins({
   },
 });
 const settingsSource = await import(pathToFileURL(join(ARKTS_HARNESS_DIR, 'Settings.mts')).href);
+// HmrimeConfig.mts 里的 hmrimeBlocks / lookupField / renderScalar / fieldBlock 都是真实源码抽出来的，
+// 这一组「决定写哪些块」的测试直接调它们（文件系统由桩挡住，纯函数不碰 fs）。
+const hmrimeSource = await import(pathToFileURL(join(ARKTS_HARNESS_DIR, 'HmrimeConfig.mts')).href);
 const SKIN_YAML = RIME + 'default.yaml';
 const SKIN_CUSTOM_YAML = RIME + 'default.custom.yaml';
 const WEASEL_JSON = 'entry/src/main/resources/rawfile/skin/weasel.json';
@@ -1400,4 +1411,93 @@ test('历史影子文件（无 u_ 前缀且与内置重名）加载时忽略，�
   assert.ok(src.includes('if (isShadowSkinFile(n, [s.id]))'), 'loadSkinDir 必须对每个解析出的方案做影子判定');
   assert.ok(src.includes('ignored shadow skin file'), '忽略影子文件必须留判定日志');
   assert.ok(src.includes('skinFileIds.push(base)'), 'loadSkinDir 必须记录目录里的文件 id（供 writableSkinId 判定历史自定义）');
+});
+
+// ===================== hmrime.custom.yaml 首启只写空壳（2026-12-17） =====================
+// 用户拍板：首次创建只写 `hmrime/version: 2`，之后只有「真正改过的键」才落盘。
+// 为什么能成立：读侧（Settings.ets 的 readHmrimeRaw + applyHmrimeEntries）缺失的键会回落
+// 「老键 → DEFAULT_SETTINGS」，所以缺键 = 用默认值，不会读坏。
+// 下面直接跑从 HmrimeConfig.ets 原样抽出的纯函数 hmrimeBlocks（不是 JS 镜像）。
+const HMRIME_ETS_TEXT = repoText(ETS_COMMON + 'HmrimeConfig.ets');
+// 键名从真实源码抠（防漂移）：KEY_VERSION 等常量的值只在这里出现一次
+const HMRIME_CONSTS = Object.fromEntries(
+  [...HMRIME_ETS_TEXT.matchAll(/^export const (HMRIME_VERSION|KEY_[A-Z_]+) = (.+);$/gm)]
+    .map((m) => [m[1], m[2].startsWith("'") ? m[2].slice(1, -1) : Number(m[2])]),
+);
+const HKEY = HMRIME_CONSTS;
+// 与 Settings.ets 的 DEFAULT_SETTINGS 同值（只为让断言可读；纯函数只看字符串是否相等）
+const HMRIME_DEFAULT_FIELDS = {
+  [HKEY.KEY_CANDIDATE_LIMIT]: '5',
+  [HKEY.KEY_LAYOUT]: 'horizontal',
+  [HKEY.KEY_ASCII]: 'false',
+  [HKEY.KEY_SIMPLIFIED]: 'true',
+  [HKEY.KEY_PUNCT]: 'true',
+  [HKEY.KEY_LEARN]: 'true',
+  [HKEY.KEY_FUZZY]: 'false',
+  [HKEY.KEY_COMMENT]: 'false',
+  [HKEY.KEY_SCHEMA]: 'double_pinyin',
+  [HKEY.KEY_FONT_POINT]: '17',
+  [HKEY.KEY_DARK_MODE]: 'auto',
+  [HKEY.KEY_SKIN_LIGHT]: 'harmony_ink_light',
+  [HKEY.KEY_SKIN_DARK]: '',
+  [HKEY.KEY_DEPLOY_SEQ]: '0',
+  [HKEY.KEY_RESET_SEQ]: '0',
+  [HKEY.KEY_CLEAR_SEQ]: '0',
+};
+const hfields = (map) => Object.entries(map).map(([key, value]) => ({ key, value: String(value) }));
+const diskWithVersion2 = () => hfields({ [HKEY.KEY_VERSION]: '2' });
+
+test('空壳：首启（exists=false）只写 hmrime/version 一块，不写任何叶子键', () => {
+  const defaults = hfields(HMRIME_DEFAULT_FIELDS);
+  const wanted = hfields(HMRIME_DEFAULT_FIELDS);
+  const blocks = hmrimeSource.hmrimeBlocks(false, [], wanted, defaults, true);
+  assert.equal(blocks.length, 1,
+    `首次创建必须只写 1 块（空壳），实际写了 ${blocks.length} 块：${blocks.map((b) => b.key).join(', ')}`);
+  assert.equal(blocks[0].key, HKEY.KEY_VERSION);
+  assert.deepEqual(blocks[0].lines, [`  ${HKEY.KEY_VERSION}: 2`], '空壳内容只有 hmrime/version: 2 一行');
+  assert.equal(blocks.some((b) => b.key !== HKEY.KEY_VERSION), false, '空壳不得落任何 wanted 叶子键（默认值不该被冻结成用户配置）');
+});
+
+test('空壳：文件已有 version:2、wanted 全等于 defaults、磁盘无叶子键 → 0 块（不写盘）', () => {
+  const blocks = hmrimeSource.hmrimeBlocks(
+    true, diskWithVersion2(), hfields(HMRIME_DEFAULT_FIELDS), hfields(HMRIME_DEFAULT_FIELDS), false);
+  assert.deepEqual(blocks, [], '缺键且值=默认值时一个键都不该写（否则每次读盘都产 diff）');
+});
+
+test('空壳：同上但 candidateLimit 7≠默认 5 → 恰好写 1 块且键为 candidate_limit', () => {
+  const wanted7 = { ...HMRIME_DEFAULT_FIELDS, [HKEY.KEY_CANDIDATE_LIMIT]: '7' };
+  const blocks = hmrimeSource.hmrimeBlocks(
+    true, diskWithVersion2(), hfields(wanted7), hfields(HMRIME_DEFAULT_FIELDS), false);
+  assert.equal(blocks.length, 1, `只该写 candidate_limit，实际：${blocks.map((b) => b.key).join(', ')}`);
+  assert.equal(blocks[0].key, HKEY.KEY_CANDIDATE_LIMIT);
+  assert.deepEqual(blocks[0].lines, [`  ${HKEY.KEY_CANDIDATE_LIMIT}: 7`]);
+});
+
+test('空壳：磁盘已是 ascii: true、wanted 也是 true → 不写；改成 false 才写（逐键 diff 仍生效）', () => {
+  const disk = hfields({ [HKEY.KEY_VERSION]: '2', [HKEY.KEY_ASCII]: 'true' });
+  const same = hmrimeSource.hmrimeBlocks(true, disk, hfields({ [HKEY.KEY_ASCII]: 'true' }),
+    hfields({ [HKEY.KEY_ASCII]: 'true' }), false);
+  assert.deepEqual(same, [], '值没变就绝不写盘（幂等 = 部署指纹不抖）');
+  const changed = hmrimeSource.hmrimeBlocks(true, disk, hfields({ [HKEY.KEY_ASCII]: 'false' }),
+    hfields({ [HKEY.KEY_ASCII]: 'true' }), false);
+  assert.equal(changed.length, 1);
+  assert.equal(changed[0].key, HKEY.KEY_ASCII);
+  assert.deepEqual(changed[0].lines, [`  ${HKEY.KEY_ASCII}: false`]);
+});
+
+test('源码守卫：writeHmrime 把决策交给 hmrimeBlocks，full 分支只 push version 且提前 return', () => {
+  const writeSrc = extractFunctionSource(HMRIME_ETS_TEXT, 'export function writeHmrime');
+  assert.ok(writeSrc.includes('hmrimeBlocks(exists, entries, wanted, defaults, full)'),
+    'writeHmrime 必须调 hmrimeBlocks（决策与 I/O 分离，纯函数才可单测）');
+  assert.equal(/for \(const w of wanted\)/.test(writeSrc), false,
+    'writeHmrime 里不该再有逐键循环：full 全量写入已改成空壳');
+  const pure = extractFunctionSource(HMRIME_ETS_TEXT, 'export function hmrimeBlocks');
+  const fullAt = pure.indexOf('if (full)');
+  const returnAt = pure.indexOf('return blocks;', fullAt);
+  const loopAt = pure.indexOf('for (const w of wanted)');
+  assert.ok(fullAt >= 0 && returnAt > fullAt, 'hmrimeBlocks 的 full 分支必须存在且 return');
+  assert.ok(loopAt > returnAt, 'full 分支必须提前 return，不能落进逐键 diff');
+  const fullBranch = pure.slice(fullAt, returnAt);
+  assert.ok(/blocks\.push\(fieldBlock\(\{ key: KEY_VERSION/.test(fullBranch), '空壳分支必须写 version');
+  assert.equal(/fieldBlock\(w\)/.test(fullBranch), false, '空壳分支不得写任何 wanted 键');
 });
