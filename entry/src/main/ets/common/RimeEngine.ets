@@ -1435,6 +1435,29 @@ class RimeEngineImpl {
     }
     return true;
   }
+
+  /**
+   * 用户 rime 目录下有没有 `.deployed` 部署戳：存在过 = 以前至少部署成功过一次，**不是首装**。
+   *
+   * 只做一次存在性探测，不读内容、不比对指纹（判据仍归 `deployPending()` 管）。用途是把
+   * 「真首装」和「换皮肤/热重载/补丁待部署」分开：后者引擎几十~几百毫秒就 ready
+   * （真机 09:21:05 `ready=true` 只花 215ms，部署判据却仍为 true），这时提前亮首装面板
+   * 只会白闪一帧「正在准备词库…（首次约需 1 分钟）」。
+   *
+   * 判活刻意用 `statSync` 再兜 `accessSync`：真机上 `accessSync` 缺文件是**返回 false 不抛**
+   * （见本文件 `deployArtifactGaps` / `schemaSourcePresent` 的注释），若把返回值丢掉会误判成
+   * 「有戳」；`statSync` 缺文件抛异常，catch 到就是 false。两者都在 try 里，绝不向上抛。
+   */
+  hasDeployStamp(): boolean {
+    try {
+      const path: string = `${this.userRimeDir()}/.deployed`;
+      fs.statSync(path);
+      return fs.accessSync(path);
+    } catch (e) {
+      return false;
+    }
+  }
+
   private async deployIfChanged(userDir: string): Promise<boolean> {
     // 已有部署在跑：只并入，不重复读戳/不重复清面板（否则第二个调用会把面板状态放掉）
     const running: Promise<boolean> | null = this.deployTask;

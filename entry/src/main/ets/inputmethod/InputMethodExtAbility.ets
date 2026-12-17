@@ -2074,6 +2074,19 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       this.startEngineInit();
       return;
     }
+    // 首装面板只在「真首装」（引擎没 ready，或用户目录还没有部署戳）时提前亮。
+    // 引擎已就绪且 `.deployed` 在：这是换皮肤/热重载/补丁待部署，deployEngine 通常
+    // 100~300ms 就返回（真机 ready 仅 215ms），没有同步阻塞整段部署的风险，
+    // 提前 show 面板只会白闪一帧「正在准备词库…」，直接起引擎即可。
+    const firstInstall: boolean = !RimeEngine.isReady() || !RimeEngine.hasDeployStamp();
+    if (!firstInstall) {
+      hilog.info(DOMAIN, TAG, 'boot gate quiet (ready=%{public}s stamp=%{public}s pending=%{public}s) skip boot panel',
+        String(RimeEngine.isReady()), String(RimeEngine.hasDeployStamp()), String(deployPending));
+      this.startEngineInit();
+      return;
+    }
+    // 真首装：部署是同步阻塞 NAPI（真机 40~60s），面板必须在 deployEngine 之前 show，
+    // 且要等页面渲染过一帧，否则用户在整个部署期间只看到一块空白。
     await this.showDeployStatusPanel();
     if (this.client === undefined) {
       // 等面板的这一下里会话已经结束（inputStop）：不要再起引擎、也不要再动面板
