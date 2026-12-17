@@ -1398,7 +1398,7 @@ export function missingSkinFields(text: string): string {
  */
 export function serializeSkin(s: Skin): string {
   const lines: string[] = [];
-  lines.push('# 本文件由「橙子Rime输入法 → 设置 → 外观」维护，也可手工编辑；');
+  lines.push('# 本文件由「橙子输入法 → 设置 → 外观」维护，也可手工编辑；');
   lines.push('# 格式与 Weasel（小狼毫）的 weasel.custom.yaml 相同：patch + preset_color_schemes，颜色 0xBBGGRR。');
   lines.push(`# ${MARKER_LINE}`);
   lines.push('patch:');

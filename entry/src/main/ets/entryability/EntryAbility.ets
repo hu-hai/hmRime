@@ -24,8 +24,8 @@ export default class EntryAbility extends UIAbility {
   onCreate(want: Want): void {
     // 隐私合规：onCreate 不碰引擎、不读写文件、不订阅公共事件。
     // 原来这里跑 lua 自检（probeLua + files/lua-probe.txt）并 subscribeSettingsRequest，
-    // 那会在用户同意隐私政策之前就动引擎/落文件；现已移到 pages/Settings 的 startup()，
-    // 由「同意并继续」触发。这里只留一条日志，首帧照常 loadContent → PrivacyGate。
+    // 那会在首帧前就动引擎/落文件；现已移到 pages/Settings 的 startup()，由打开设置页触发。
+    // 这里只留一条日志，首帧照常 loadContent，隐私声明交给平台隐私托管。
     hilog.info(DOMAIN, TAG, 'onCreate (privacy-safe)');
     hilog.info(DOMAIN, TAG, 'uidkit probe: %{public}s', uidKitProbe());
     // 无界面部署入口（调试/排障用）：

@@ -2,15 +2,15 @@
   "string": [
     {
       "name": "module_desc",
-      "value": "橙子Rime输入法"
+      "value": "橙子输入法"
     },
     {
       "name": "EntryAbility_desc",
-      "value": "hmRime"
+      "value": "橙子输入法"
     },
     {
       "name": "EntryAbility_label",
-      "value": "hmRime"
+      "value": "橙子输入法"
     },
     {
       "name": "subtype_pinyin_label",
@@ -26,7 +26,7 @@
     },
     {
       "name": "ext_label",
-      "value": "橙子Rime输入法"
+      "value": "橙子输入法"
     },
     {
       "name": "ext_desc",

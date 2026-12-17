@@ -610,7 +610,7 @@ test('源码守卫：Skin.ets 里确实有合并写的导出函数与同一张�
 test('合并写：对自己写出的骨架文件（patch + dark: false + source 标记）逐字节不变', () => {
   // 与 serializeSkin() 产出的结构完全一致（颜色 6 位 0xBBGGRR）
   const skeleton = [
-    '# 本文件由「橙子Rime输入法 → 设置 → 外观」维护，也可手工编辑；',
+    '# 本文件由「橙子输入法 → 设置 → 外观」维护，也可手工编辑；',
     '# 格式与 Weasel（小狼毫）的 weasel.custom.yaml 相同：patch + preset_color_schemes，颜色 0xBBGGRR。',
     '# source: hmrime',
     'patch:',

@@ -31,10 +31,6 @@ import { picker } from '@kit.CoreFileKit';
 // promptAction：轻提示。注：CopyOptions 是 ArkUI 全局枚举，不能从 @kit.ArkUI import
 import { promptAction } from '@kit.ArkUI';
 import libhmrime from 'libhmrime.so';
-// 首启隐私弹窗：同意状态只在 filesDir 里记一个版本号，不碰引擎/用户数据
-import {
-  PrivacyGate, privacyAcknowledged, savePrivacyAck, openExternalUrl
-} from './PrivacyGate';
 // 合规链接统一在 common/Links.ets 里维护（华为要求：不得指向 GitHub/博客/云笔记）
 // 用户协议已改应用内页（rawfile/legal/terms.txt），这里只留外部托管的隐私政策
 import { PRIVACY_URL } from '../common/Links';
@@ -61,8 +57,6 @@ const APP_VERSION_FALLBACK = '1.0.0';
 @Entry
 @Component
 struct Settings {
-  /** 首启隐私弹窗：false 时整页只显示弹窗，且不初始化任何设置/引擎相关逻辑 */
-  @State privacyAcked: boolean = true;
   /** 版本号（bundleManager 读的是真实 versionName，不再写死） */
   @State appVersion: string = APP_VERSION_FALLBACK;
   @State candidateLimit: number = 5;
@@ -132,8 +126,6 @@ struct Settings {
   @State legalText: string = '';
   /** 《用户协议》正文（rawfile/legal/terms.txt，应用内页展示，不再跳浏览器） */
   @State termsText: string = '';
-  /** 首启弹窗期间点《用户协议》：在弹窗层里叠一个可返回的协议页（未同意前不进设置页） */
-  @State gateTermsVisible: boolean = false;
   /** terms.txt 是否已成功读过（失败时保持 false，下次进页面重试） */
   private termsLoaded: boolean = false;
   @State aboutHint: string = '';
@@ -157,14 +149,8 @@ struct Settings {
 
   aboutToAppear(): void {
     this.appVersion = this.readVersionName();
-    if (!privacyAcknowledged(this.ctx)) {
-      // 首启（或政策版本更新）：只显示隐私弹窗。同意前不 subscribeSettingsRequest、
-      // 不 requestSettings、不 probeLua —— 即不碰设置文件、不读用户数据、不自检引擎。
-      this.privacyAcked = false;
-      hilog.info(DOMAIN, TAG, 'privacy gate shown (not acknowledged)');
-      return;
-    }
-    this.privacyAcked = true;
+    // 隐私声明交给平台隐私托管（华为 AGC 审核要求），本页不再做首启隐私弹窗：
+    // 打开页面即初始化设置/引擎，无「未同意」门槛。
     this.startup();
     // 首屏落在「方案与词库」；导航栈在 Navigation 挂载前 push 也有效（栈由 NavPathStack 持有）
     this.selectCategory(0);
@@ -182,7 +168,7 @@ struct Settings {
     }
   }
 
-  /** 同意隐私政策后才执行的原 aboutToAppear 逻辑 */
+  /** 原「同意隐私政策后」才执行的启动逻辑；现在无门槛，aboutToAppear 直接调用 */
   private startup(): void {
     subscribeSettingsRequest(() => {
       publishSettings(currentSettings());
@@ -199,7 +185,7 @@ struct Settings {
     requestSettings();
     this.reload();
     // 诊断用：setup() 注册模块后查 lua_translator / lua_filter 是否在 registry 里。
-    // 这是"同意隐私政策之后"才做的事（原在 EntryAbility.onCreate，属同意前动引擎）。
+    // 原在 EntryAbility.onCreate 做（那时属"同意前动引擎"）；现在无隐私门槛，直接在启动段执行。
     try {
       this.luaProbe = libhmrime.probeLua();
       this.writeLuaProbe();
@@ -210,7 +196,7 @@ struct Settings {
 
   /**
    * lua 自检结果落一份到 filesDir：设备上 hilog 常被过滤，文件是唯一可读证据。
-   * 只在 startup() 里调用，即用户同意隐私政策之后才写。
+   * 只在 startup() 里调用（即打开设置页时写一次）。
    */
   private writeLuaProbe(): void {
     try {
@@ -237,42 +223,28 @@ struct Settings {
     }
   }
 
-  /** 同意：落盘后立即跑本来该在 aboutToAppear 里做的事，不用重启应用 */
-  private acceptPrivacy(): void {
-    savePrivacyAck(this.ctx);
-    this.privacyAcked = true;
-    this.startup();
-    this.selectCategory(0);
-  }
-
-  /** 不同意：按应用市场要求直接退出，不进设置页 */
-  private rejectPrivacy(): void {
-    hilog.info(DOMAIN, TAG, 'privacy rejected');
-    try {
-      (getContext(this) as common.UIAbilityContext).terminateSelf();
-    } catch (e) {
-      hilog.error(DOMAIN, TAG, 'terminateSelf failed: %{public}s', (e as Error).message);
-    }
-  }
-
+  /**
+   * 用系统浏览器打开外部托管页面（如 AGC 托管的《隐私政策》）。
+   * 以前由首启弹窗组件提供，弹窗删除后在本页内联实现；拉起失败只记日志，不影响页面。
+   */
   private openUrl(url: string): void {
-    openExternalUrl(getContext(this) as common.UIAbilityContext, url);
+    const ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
+    const want: Want = {
+      action: 'ohos.want.action.viewData',
+      entities: ['entity.system.browsable'],
+      uri: url
+    };
+    ctx.startAbility(want).then(() => {
+      hilog.info(DOMAIN, TAG, 'opened %{public}s', url);
+    }).catch((err: BusinessError) => {
+      hilog.warn(DOMAIN, TAG, 'open %{public}s failed: %{public}d', url, err.code);
+    });
   }
 
   /** 打开「用户协议」子页（应用内页面，可滚动 + 系统返回）；先确保正文已读 */
   private openTerms(): void {
     this.loadTerms();
     this.pathStack.pushPath({ name: 'terms' });
-  }
-
-  /**
-   * 首启弹窗里点《用户协议》：先关掉弹窗（把 PrivacyGate 卡片从树上摘掉），
-   * 再显示应用内协议页。不写同意记录、不进设置页 —— 未同意前 Navigation 里的
-   * 设置内容一屏都不给看；「返回」把弹窗原样放回来。
-   */
-  private openGateTerms(): void {
-    this.loadTerms();
-    this.gateTermsVisible = true;
   }
 
   private reload(): void {
@@ -1241,46 +1213,32 @@ struct Settings {
   }
 
 build() {
-    if (!this.privacyAcked) {
-      // 首启/政策更新：整页只显示弹窗，背景里没有任何设置控件可点
-      // 弹窗里点《用户协议》：换成本地协议页（未同意前不能进设置页，故不 push 子页）
-      if (this.gateTermsVisible) {
-        this.gateTermsPanel()
-      } else {
-        PrivacyGate({
-          onAgree: () => { this.acceptPrivacy(); },
-          onReject: () => { this.rejectPrivacy(); },
-          onOpenTerms: () => { this.openGateTerms(); }
-        })
+    Column() {
+      if (this.narrow) {
+        this.narrowBar()
       }
-    } else {
-      Column() {
-        if (this.narrow) {
-          this.narrowBar()
-        }
-        Navigation(this.pathStack) {
-          this.sideNav()
-        }
-        .mode(this.narrow ? NavigationMode.Stack : NavigationMode.Split)
-        .navBarWidth(240)
-        .hideNavBar(this.narrow)
-        .hideTitleBar(true)
-        .navDestination(this.pageMap)
-        .layoutWeight(1)
-        .width('100%')
-        .backgroundColor($r('app.color.hm_page_bg'))
+      Navigation(this.pathStack) {
+        this.sideNav()
       }
+      .mode(this.narrow ? NavigationMode.Stack : NavigationMode.Split)
+      .navBarWidth(240)
+      .hideNavBar(this.narrow)
+      .hideTitleBar(true)
+      .navDestination(this.pageMap)
+      .layoutWeight(1)
       .width('100%')
-      .height('100%')
       .backgroundColor($r('app.color.hm_page_bg'))
-      .onAreaChange((oldValue: Area, newValue: Area) => {
-        const w: number = Number(newValue.width);
-        if (w > 0) {
-          this.narrow = w < 600;
-        }
-      })
-      .onKeyEvent((event: KeyEvent) => { this.handleKeyEvent(event); })
     }
+    .width('100%')
+    .height('100%')
+    .backgroundColor($r('app.color.hm_page_bg'))
+    .onAreaChange((oldValue: Area, newValue: Area) => {
+      const w: number = Number(newValue.width);
+      if (w > 0) {
+        this.narrow = w < 600;
+      }
+    })
+    .onKeyEvent((event: KeyEvent) => { this.handleKeyEvent(event); })
   }
 
   // ================================================================ 骨架
@@ -2572,38 +2530,6 @@ build() {
     .scrollBar(BarState.Auto)
     // 边界反馈：Scroll 默认 EdgeEffect.None，显式给 Spring 才有回弹/越界动效
     .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
-  }
-
-  /**
-   * 首启弹窗期间的《用户协议》：未同意前不能进设置页（Navigation 里就是设置内容），
-   * 所以不 push 子页，而是在弹窗层里叠同一份正文 + 一个「返回」把弹窗放回来。
-   */
-  @Builder gateTermsPanel() {
-    Column() {
-      Row() {
-        Button('返回')
-          .fontSize($r('sys.float.ohos_id_text_size_body2'))
-          .height(32)
-          .backgroundColor($r('sys.color.comp_background_tertiary'))
-          .fontColor($r('sys.color.font_primary'))
-          .onClick(() => { this.gateTermsVisible = false; })
-        Text('用户协议')
-          .fontSize($r('sys.float.ohos_id_text_size_body1'))
-          .fontColor($r('sys.color.font_primary'))
-          .margin({ left: $r('sys.float.padding_level4') })
-      }
-      .width('100%')
-      .height(52)
-      .padding({ left: $r('sys.float.padding_level6'), right: $r('sys.float.padding_level6') })
-      Column() {
-        this.termsPanel()
-      }
-      .layoutWeight(1)
-      .width('100%')
-    }
-    .width('100%')
-    .height('100%')
-    .backgroundColor($r('app.color.hm_page_bg'))
   }
 
   // ================================================================ 子页：管理方案（删除导入方案）
