@@ -868,6 +868,157 @@ export function persistSettings(context: common.Context, next: RimeSettings): bo
   return writeSettings(context, next, false);
 }
 
+/** YAML plain scalar 不能以这些字符开头（`%` 是 2026-12-17 真机崩点，`-?:` 只有带空格才是指示符，
+ *  这里一律按「不安全」处理：多包一层引号不会坏，少包一层会整份文件解析失败） */
+const YAML_INDICATORS: string = '-?:,[]{}#&*!|>\'"%@`';
+
+function hasControlChar(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const code: number = s.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** 双引号 + 转义（YAML 支持的 `\\ \" \n \r \t \xNN`）——无损，用于含控制字符的值 */
+function doubleQuotedYaml(s: string): string {
+  let out: string = '"';
+  for (let i = 0; i < s.length; i++) {
+    const c: string = s.charAt(i);
+    const code: number = s.charCodeAt(i);
+    if (c === '\\') {
+      out += '\\\\';
+    } else if (c === '"') {
+      out += '\\"';
+    } else if (c === '\n') {
+      out += '\\n';
+    } else if (c === '\r') {
+      out += '\\r';
+    } else if (c === '\t') {
+      out += '\\t';
+    } else if (code < 0x20 || code === 0x7f) {
+      const hex: string = code.toString(16).toUpperCase();
+      out += '\\x' + (hex.length < 2 ? '0' + hex : hex);
+    } else {
+      out += c;
+    }
+  }
+  return out + '"';
+}
+
+/** 值能不能裸写（plain scalar）：不满足任一条就返回 false，交给 yamlScalar 加引号 */
+function plainSafeYaml(s: string): boolean {
+  if (s.length === 0) {
+    return false;
+  }
+  const first: string = s.charAt(0);
+  if (YAML_INDICATORS.indexOf(first) >= 0 || first === ' ' || first === '\t') {
+    return false;
+  }
+  const last: string = s.charAt(s.length - 1);
+  if (last === ' ' || last === '\t' || last === ':') {
+    // 以 `:` 结尾会被读成映射的键（`abc:` 是 key，不是值）
+    return false;
+  }
+  for (let i = 0; i < s.length; i++) {
+    const c: string = s.charAt(i);
+    const code: number = s.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) {
+      return false;
+    }
+    if (c === ':' && s.charAt(i + 1) === ' ') {
+      return false;
+    }
+    if (c === '#' && (i === 0 || s.charAt(i - 1) === ' ')) {
+      return false;
+    }
+  }
+  // 会被解析成 bool/null/数字的值必须加引号，否则读回来不是字符串（schema id 叫 `123` 就退化成整数）
+  const lower: string = s.toLowerCase();
+  if (lower === 'true' || lower === 'false' || lower === 'null' || lower === 'yes' || lower === 'no' ||
+    lower === 'on' || lower === 'off' || lower === '~' || lower === '.inf' || lower === '.nan' ||
+    lower === '-.inf' || lower === '+.inf') {
+    return false;
+  }
+  if (!isNaN(Number(s))) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * 把任意字符串渲染成**一定能被 YAML 正确解析**的标量。
+ *
+ * 为什么要这个函数（2026-12-17 真机 P0）：`hmrime/skin_light` 的值是 base64/百分号编码的
+ * 调色板快照，以 `%` 开头。YAML 的 plain scalar 不能以 `%` 开头（`%` 是指示符），librime 的
+ * yaml-cpp 直接报 `error at line 21, column 22: unknown token` → **整份** `default.custom.yaml`
+ * 解析失败 → 里面的 `patch: schema_list:` 全部失效 → 目标方案永远不被编译 → 部署失败，
+ * 候选窗显示「重试」且点重试同样失败。
+ *
+ * 规则：
+ *  - 空串 → `''`（两个单引号，显式空字符串，比留空更明确）；
+ *  - 安全 plain scalar（非空、不以指示符/空白开头、不含 `: ` / ` #` / 控制字符、末尾不是 `:`、
+ *    不会被读成 bool/null/数字）→ 原样返回，保持 `default.custom.yaml` 可读、
+ *    也不破坏既有「`style/color_scheme: harmony_ink_light`」这类字面断言；
+ *  - 含控制字符（换行/回车/制表/其它 C0+DEL）→ 双引号 + 转义（无损；**不选「拒绝」**：
+ *    拒绝等于静默丢用户设置，而双引号是 YAML 里唯一能无损表达换行的标量写法）；
+ *  - 其余（含值里出现 `'` 的情况：单引号在 plain scalar 里虽合法，但统一转成单引号写法更便于人读回）
+ *    → 单引号包裹，内部的 `'` 写成 `''`（YAML 单引号里只需转义它自己）。
+ *
+ * 读回注意：本文件的解析器走 `RimeConfigWriter.unquote()`，能去掉外层引号，
+ * 所以「写进去带引号、读回来是原值」这条往返是通的（唯一的例外是值里含 `'`：
+ * unquote 只剥外层不还原 `''`，但皮肤 id / base64 快照里不会出现单引号）。
+ */
+export function yamlScalar(v: string): string {
+  if (v.length === 0) {
+    return "''";
+  }
+  if (plainSafeYaml(v) && v.indexOf("'") < 0) {
+    return v;
+  }
+  if (hasControlChar(v)) {
+    return doubleQuotedYaml(v);
+  }
+  return "'" + v.split("'").join("''") + "'";
+}
+
+/**
+ * 值必须过 `yamlScalar()` 的镜像键。写盘时除了「值变了」，还要额外检查「盘上写法是否规范」：
+ * 老版本裸拼写过的 `%` 开头的坏行，值虽然没变也必须重写一次（见 blockLineOutdated）。
+ */
+const SCALAR_MIRROR_KEYS: string[] = ['style/color_scheme', 'style/color_scheme_dark',
+  'style/hmrime_dark_mode', 'style/hmrime_layout', 'hmrime/schema',
+  'hmrime/skin_light', 'hmrime/skin_dark'];
+
+/**
+ * 盘上那一行是不是「老版本裸拼」留下的非规范写法。
+ *
+ * 只比较 `key:` 右侧的原文（去行尾注释、去首尾空白）：相等就不动，用户手写的注释/排版保留；
+ * 不等（如 `hmrime/skin_light: %7B…` vs 规范的 `hmrime/skin_light: '%7B…'`）→ 返回 true，
+ * 由 writeSettings 强制重写一次。
+ *
+ * 为什么需要它：坏文件里的值和我们内存里的值**完全相同**，`sameSetting` 会判「没变」而跳过重写，
+ * 于是装了修复版也修不好——librime 每次读那份文件仍然 `unknown token`，部署继续失败。
+ * 文件里没有这个键 → false（缺键由 `present` 那套逻辑负责补）。
+ */
+export function blockLineOutdated(text: string, block: PatchBlock): boolean {
+  const canonical: string = block.lines.length > 0 ? block.lines[0] : '';
+  const colon: number = canonical.indexOf(':');
+  if (colon < 0) {
+    return false;
+  }
+  const want: string = canonical.substring(colon + 1).trim();
+  for (const raw of text.split('\n')) {
+    const bare: string = stripComment(raw.replace(/\r$/, '')).trim();
+    if (bare.startsWith(block.key + ':')) {
+      return bare.substring(block.key.length + 1).trim() !== want;
+    }
+  }
+  return false;
+}
+
 /**
  * 引擎键：**永远**写在 `default.custom.yaml` 里（librime 直接读，跟我们的配置文件无关）。
  *
@@ -889,23 +1040,27 @@ function engineBlocks(s: RimeSettings): PatchBlock[] {
  * 其中 `style/color_scheme(_dark)` 是 librime/Weasel 口径的皮肤声明；新文件里的
  * `hmrime/look/skin_light` 才是权威设置，镜像只为老读法不失效。
  */
-function mirrorBlocks(s: RimeSettings): PatchBlock[] {
+export function mirrorBlocks(s: RimeSettings): PatchBlock[] {
+  // 字符串值一律走 yamlScalar()：皮肤 id 也允许用户自定义（含 `%`、`:`、`#` 等字符），
+  // 裸拼进 YAML 就会重演 2026-12-17 的 `unknown token`（整份补丁解析失败 → 部署失败）。
+  // 数字/布尔保持原样（`menu/page_size: 9`、`hmrime/fuzzy: true` 必须仍是数字/布尔，不能变字符串）。
   const out: PatchBlock[] = [
     { key: 'hmrime/candidate_limit', lines: ['  hmrime/candidate_limit: ' + s.candidateLimit] } as PatchBlock,
-    { key: 'style/color_scheme', lines: ['  style/color_scheme: ' + s.skin] } as PatchBlock,
+    { key: 'style/color_scheme', lines: ['  style/color_scheme: ' + yamlScalar(s.skin)] } as PatchBlock,
     { key: 'style/hmrime_font_point', lines: ['  style/hmrime_font_point: ' + s.fontSize] } as PatchBlock,
-    { key: 'style/hmrime_dark_mode', lines: ['  style/hmrime_dark_mode: ' + s.darkMode] } as PatchBlock,
-    { key: 'style/hmrime_layout', lines: ['  style/hmrime_layout: ' + s.layout] } as PatchBlock,
+    { key: 'style/hmrime_dark_mode', lines: ['  style/hmrime_dark_mode: ' + yamlScalar(s.darkMode)] } as PatchBlock,
+    { key: 'style/hmrime_layout', lines: ['  style/hmrime_layout: ' + yamlScalar(s.layout)] } as PatchBlock,
     { key: 'hmrime/simplified', lines: ['  hmrime/simplified: ' + String(s.simplified)] } as PatchBlock,
     { key: 'hmrime/punct', lines: ['  hmrime/punct: ' + String(s.punct)] } as PatchBlock,
     { key: 'hmrime/ascii', lines: ['  hmrime/ascii: ' + String(s.ascii)] } as PatchBlock,
     { key: 'hmrime/comment', lines: ['  hmrime/comment: ' + String(s.showComment)] } as PatchBlock,
     { key: 'hmrime/learn', lines: ['  hmrime/learn: ' + String(s.learn)] } as PatchBlock,
     { key: 'hmrime/fuzzy', lines: ['  hmrime/fuzzy: ' + String(s.fuzzy === true)] } as PatchBlock,
-    { key: 'hmrime/schema', lines: ['  hmrime/schema: ' + s.schema] } as PatchBlock,
+    { key: 'hmrime/schema', lines: ['  hmrime/schema: ' + yamlScalar(s.schema)] } as PatchBlock,
     // base64 调色板快照：跨进程通道的老载体（Q2 探测结论出来前保持原样，别删也别新增键）
-    { key: 'hmrime/skin_light', lines: ['  hmrime/skin_light: ' + (s.skinLight ?? '')] } as PatchBlock,
-    { key: 'hmrime/skin_dark', lines: ['  hmrime/skin_dark: ' + (s.skinDark ?? '')] } as PatchBlock,
+    // 值以 `%` 开头（percent 编码），必须加引号（见 yamlScalar 的注释）
+    { key: 'hmrime/skin_light', lines: ['  hmrime/skin_light: ' + yamlScalar(s.skinLight ?? '')] } as PatchBlock,
+    { key: 'hmrime/skin_dark', lines: ['  hmrime/skin_dark: ' + yamlScalar(s.skinDark ?? '')] } as PatchBlock,
     { key: 'hmrime/deploy_seq', lines: ['  hmrime/deploy_seq: ' + (s.deploySeq ?? 0)] } as PatchBlock,
     { key: 'hmrime/reset_seq', lines: ['  hmrime/reset_seq: ' + (s.resetSeq ?? 0)] } as PatchBlock,
     { key: 'hmrime/clear_seq', lines: ['  hmrime/clear_seq: ' + (s.clearSeq ?? 0)] } as PatchBlock
@@ -914,9 +1069,87 @@ function mirrorBlocks(s: RimeSettings): PatchBlock[] {
   // 让 librime/Weasel 口径也一致（面板颜色仍走 skin.txt + 设置事件）。
   const darkId: string = pairedDarkIdOf(s.skin);
   if (darkId.length > 0) {
-    out.push({ key: 'style/color_scheme_dark', lines: ['  style/color_scheme_dark: ' + darkId] } as PatchBlock);
+    out.push({ key: 'style/color_scheme_dark', lines: ['  style/color_scheme_dark: ' + yamlScalar(darkId)] } as PatchBlock);
   }
   return out;
+}
+
+/**
+ * 部署前自愈：把 `default.custom.yaml` 里老版本**裸拼**的镜像标量行重写成规范写法。
+ *
+ * 为什么必须由部署链路自己做（2026-12-17 真机 P0 第二轮）：`writeSettings()` 只在设置页
+ * 保存时跑，而扩展进程的部署链路（`RimeEngine.runDeployOnce`）从不保存设置 —— 于是坏文件
+ * 一直躺在盘上：yaml-cpp 在 `  hmrime/skin_light: %7B…` 处报
+ * `error at line 21, column 22: unknown token` → **整份**补丁解析失败 → 里面的 `schema_list`
+ * 一起失效 → 目标方案永不被编译 → 部署永久失败，点「重试」也一样（重试只是再读一次同一份坏文件）。
+ *
+ * 判据是「盘上写法 vs 按**当前设置值**生成的规范行」（`blockLineOutdated`），与磁盘现值无关：
+ * 坏行里存的旧值可能和我们内存里的值完全相同（`sameSetting` 会判「没变」而跳过），所以不能
+ * 靠值比较来触发，只能靠写法比较。
+ *
+ * 只碰 `SCALAR_MIRROR_KEYS`（值必须过 `yamlScalar()` 的那几个键）且确实非规范的块：
+ *  - 文件不存在 / 读不出 / 空文件 → `[]`，不写盘（首装交给正常写盘链路，别抢它的活）；
+ *  - 写法已规范（含用户手写的行尾注释）→ 不动，返回 `[]`；
+ *  - 命中 → `patchUserDefault()` 合并式原子写：只替换这几个键的块，其它键、注释、
+ *    `schema_list` 与用户自己的补丁原样保留（同一个 merge/rebuild 实现，`writeSettings` 也在用）。
+ * 幂等：修好后再调一次，`blockLineOutdated` 判 false → 返回 `[]` 且不写盘。
+ *
+ * @returns 本次真正重写了的镜像键（没命中就是空数组）
+ */
+export function healOutdatedMirror(context: common.Context): string[] {
+  // 镜像关掉后不再生成这些行，「非规范写法」也就不存在了；只读不写，绝不删用户已有的键
+  if (!MIRROR_V1_KEYS) {
+    return [];
+  }
+  const path: string = userDefaultCustomPath(context);
+  if (!fileExists(path)) {
+    return [];
+  }
+  let text: string = '';
+  try {
+    text = fs.readTextSync(path);
+  } catch (e) {
+    // 读不出（权限/半写）就别动它：部署链路的其它自愈会处理，不在这里猜
+    hilog.warn(DOMAIN, TAG, 'heal mirror read failed: %{public}s', (e as Error).message);
+    return [];
+  }
+  if (text.length === 0) {
+    return [];
+  }
+  // 值取「当前设置」，与盘上现状无关：目标是把这几行按现在的设置重写成规范写法。
+  // loadSettings 有内容缓存（同一份文本不会重复解析），读不到就退回内存缓存。
+  let s: RimeSettings = cache;
+  try {
+    s = loadSettings(context);
+  } catch (e) {
+    s = currentSettings();
+  }
+  // loadSettings 自己的 schema_list 自愈会走 writeSettings，可能刚重写了这份文件：重读再判
+  try {
+    const again: string = fs.readTextSync(path);
+    if (again.length > 0) {
+      text = again;
+    }
+  } catch (e) {
+    // 重读失败就按上面那份文本判，不影响正确性（patchUserDefault 会再读一次盘）
+  }
+  const hits: PatchBlock[] = [];
+  const keys: string[] = [];
+  for (const b of mirrorBlocks(s)) {
+    if (SCALAR_MIRROR_KEYS.indexOf(b.key) >= 0 && blockLineOutdated(text, b)) {
+      hits.push(b);
+      keys.push(b.key);
+    }
+  }
+  if (hits.length === 0) {
+    return [];
+  }
+  if (!patchUserDefault(context, hits)) {
+    hilog.error(DOMAIN, TAG, 'heal mirror keys FAILED: %{public}s', keys.join(','));
+    return [];
+  }
+  hilog.info(DOMAIN, TAG, 'heal mirror keys: %{public}s', keys.join(','));
+  return keys;
 }
 
 /**
@@ -1086,9 +1319,12 @@ function writeSettings(context: common.Context, next: RimeSettings, broadcast: b
   // `lazy schema ... registered into schema_list`，随即 `schema_list missing in user patch,
   // restore from shared` + `patched 2 key(s)`，清单回到 luna,double）。
   let hasListOnDisk: boolean = false;
+  // 盘上原文（老版本裸拼的坏行修复要用，见 blockLineOutdated）
+  let textOnDisk: string = '';
   if (exists) {
     try {
       const text: string = fs.readTextSync(path);
+      textOnDisk = text;
       const parsed: ParsedPatch = parseDetailed(text);
       onDisk = parsed.settings;
       present = parsed.keys;
@@ -1112,12 +1348,26 @@ function writeSettings(context: common.Context, next: RimeSettings, broadcast: b
   const all: PatchBlock[] = MIRROR_V1_KEYS
     ? engineBlocks(clean).concat(mirrorBlocks(clean))
     : engineBlocks(clean);
+  // 老版本裸拼留下的非规范行（`%` 开头没引号）：值没变也要重写，否则 librime 永远读不动这份文件。
+  // 只在文件存在时检查；一次修复后盘上写法即等于规范写法，不会反复写盘。
+  const outdated: string[] = [];
+  if (exists && textOnDisk.length > 0) {
+    for (const b of all) {
+      if (SCALAR_MIRROR_KEYS.indexOf(b.key) >= 0 && blockLineOutdated(textOnDisk, b)) {
+        outdated.push(b.key);
+      }
+    }
+  }
   // 文件不存在时全量写（首启就要有全部键，否则面板/librime 各用各的默认值）；
   // 文件存在时只写变化的键 + 文件里缺的键，其余键（含用户自己写的页面之外的补丁）原样保留。
   const items: PatchBlock[] = exists
     ? all.filter((b: PatchBlock) => present.indexOf(b.key) < 0 || !sameSetting(b.key, clean, base) ||
+        outdated.indexOf(b.key) >= 0 ||
         (conflictingLimit && (b.key === 'menu/page_size' || b.key === 'hmrime/candidate_limit')))
     : all;
+  if (outdated.length > 0 && items.length > 0) {
+    hilog.info(DOMAIN, TAG, 'rescalar mirror keys: %{public}s', outdated.join(','));
+  }
   // schema_list 必须留在用户文件里：librime 只认 user 目录那一份 default.custom.yaml，
   // 它覆盖掉 shared 版之后，共享版里的 schema_list 就一起被遮蔽，回落到上游 default.yaml
   // 的 bopomofo / cangjie5 / … → 部署 4 个 failure 并报 `missing input schema: bopomofo`。

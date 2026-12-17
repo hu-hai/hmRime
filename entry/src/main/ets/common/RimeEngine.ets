@@ -14,7 +14,7 @@ import {
   beginDeployGuard, commitDeployGuard, rollbackDeployGuard, healInterruptedDeploy, fileSha256
 } from './EngineData';
 import { syncFuzzyPatches, BUILTIN_SCHEMAS, BUILTIN_SCHEMA_IDS, SchemaEntry, ensureSchemaListed } from './SchemeImport';
-import { currentSettings, loadSettings, pendingLazySchema, persistWantedSchema, saveSettings, schemaIdsInUserPatch, RimeSettings } from './Settings';
+import { currentSettings, healOutdatedMirror, loadSettings, pendingLazySchema, persistWantedSchema, saveSettings, schemaIdsInUserPatch, RimeSettings } from './Settings';
 import {
   PatchBlock, patchKeysAt, privateRimeUserDir, rimeFilesRoot, rimeRootDiagnostics, rimeUserDir, userSchemaProbe, MAX_PAGE_SIZE
 } from './RimeConfigWriter';
@@ -202,6 +202,25 @@ export interface CandidatePage {
   hasPrev: boolean;
 }
 
+/**
+ * 「有源文件却没进 schema_list」的方案必须在部署前补登记（纯函数，便于单测）。
+ *
+ * 分工与口径（2026-12-17 真机 P0）：librime 只编译 schema_list 里登记过的方案，
+ * 而部署守卫 / deployArtifactGaps 又按「有源文件就该有 build/<id>.schema.yaml」
+ * 判活。用户导入的 double_pinyin_fuzhu 正好卡在中间：源在、没登记 → 产物永不生成 →
+ * 每次部署都判「未部署成功」，点重试还是同一条路。
+ * 所以：有源且不在登记表里 = 必须登记；登记完它就走真编译，判据与产物一致。
+ * 登记失败由调用方转成可见的部署失败，不能静默跳过（跳过等于保留死循环）。
+ *
+ * tests/rime-logic.test.mjs 里有同口径镜像，改动需同步（见「P0 源码口径未漂移」）。
+ */
+export function shouldAutoRegister(id: string, listed: string[], hasSource: boolean): boolean {
+  if (id.length === 0 || !hasSource) {
+    return false;
+  }
+  return listed.indexOf(id) < 0;
+}
+
 class RimeEngineImpl {
   private ready: boolean = false;
   /** 用户的「每页候选数」（1–9）：同时决定部署时的 menu/page_size 与本页显示条数 */
@@ -254,7 +273,12 @@ class RimeEngineImpl {
   private dataVersion: string = '';
   /** 目录取证只在每个进程第一次初始化时打一次（真机排查用，别刷屏） */
   private dirDiagDone: boolean = false;
-  /** TEMP 2026-12-16 一次性诊断：部署结束后 dump build/ 与 rime 日志，只打一次，当天回滚 */
+  /**
+   * 部署前「镜像行自愈」本进程跑过没有（见 `Settings.healOutdatedMirror`）。
+   * 每进程最多一次：修好后 `blockLineOutdated` 恒 false，没必要每次部署都读一遍全文。
+   */
+  private mirrorHealed: boolean = false;
+  /** 部署取证标记：每个进程只 dump 一次部署现场（build/ 清单 + librime 日志尾），排障用 */
   private deployDiagDone: boolean = false;
   private appCtx: common.Context | undefined = undefined;
   /** 按键耗时（ms），只保留最近 200 次 */
@@ -653,6 +677,12 @@ class RimeEngineImpl {
         hilog.warn(DOMAIN, TAG, 'sync fuzzy patches failed: %{public}s', (e as Error).message);
       }
       this.appCtx = context;
+      // 部署前自愈镜像行，必须在**所有「读 default.custom.yaml / 判 schema_list / 调 librime
+      // 编译」之前**：老版本裸拼的 `hmrime/skin_light: %7B…` 会让 yaml-cpp 整份解析失败
+      // （unknown token），里面的 schema_list 一并不生效，于是目标方案永不被编译、重试也失败。
+      // 2026-12-17 真机第二轮：只在 runDeployOnce 里修不够——`deployIfChanged` 判「不需要部署」
+      // 时整段被跳过，坏行就永远躺着；所以放到 doInit 这条必然执行的路径上（幂等，每进程一次）。
+      this.healMirrorOnce();
       mark = this.stage('prepare-data', mark, started);
       // 上次会话没正常结束（崩溃/被杀）：librime 的 build 缓存可能半成品，先清掉重来
       if (this.detectCrash(userDir)) {
@@ -1055,13 +1085,61 @@ class RimeEngineImpl {
     return task;
   }
 
+  /**
+   * 部署前自愈一次：把 `default.custom.yaml` 里老版本裸拼的镜像行
+   * （`hmrime/skin_light: %7B…` 这类以指示符开头、没加引号的值）重写成规范写法。
+   *
+   * 为什么要从部署链路里补这一刀（2026-12-17 真机 P0 第二轮）：`writeSettings()` 只在设置页
+   * 保存时跑，扩展进程部署前从不保存设置 —— 坏文件于是一直躺在盘上，librime 每次部署都在
+   * 同一行报 `yaml-cpp: unknown token`，**整份**补丁解析失败（连里面的 `schema_list` 一起失效），
+   * 于是目标方案永不被编译，候选窗显示「重试」、点重试也一样失败。
+   *
+   * 每进程最多一次（`mirrorHealed`）：修好后盘上写法即规范，`blockLineOutdated` 恒 false，
+   * 不必每次部署都读一遍全文。失败不阻断部署（写不进去就别再动文件，交给后续自愈）。
+   *
+   * 两个调用点（幂等，第二次返回 `[]`）：
+   *   1. `doInit()` —— rime root 解析完、`syncDeployTimeSettings`/`deployIfChanged` 之前，进程启动必然执行；
+   *   2. `runDeployOnce()` 开头 —— 覆盖「重试」等手动部署路径，且保证早于任何 default.custom.yaml 读取。
+   */
+  private healMirrorOnce(): void {
+    if (this.mirrorHealed) {
+      return;
+    }
+    this.mirrorHealed = true;
+    const ctx: common.Context | undefined = this.ctx !== undefined ? this.ctx : this.appContext;
+    if (ctx === undefined) {
+      hilog.warn(DOMAIN, TAG, 'deploy heal mirror skipped: no context');
+      return;
+    }
+    try {
+      const healed: string[] = healOutdatedMirror(ctx);
+      hilog.info(DOMAIN, TAG, 'deploy heal mirror keys=[%{public}s]',
+        healed.length === 0 ? 'none' : healed.join(','));
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'deploy heal mirror failed: %{public}s', (e as Error).message);
+    }
+  }
+
   private async runDeployOnce(userDir: string): Promise<boolean> {
+    // 第一件事：自愈老版本裸拼的镜像行。`hmrime/skin_light: %7B…` 会让 yaml-cpp 整份解析
+    // 失败（unknown token），后面「读 default.custom.yaml / 判 schema_list / 让 librime 编译」
+    // 全都建立在同一份坏文件上，重试多少次都一样。必须在它们之前修掉。
+    this.healMirrorOnce();
     // 部署/等待/失败原因这三步以前散落在三处，改一处漏一处，现在只留这一份。
     // 用户目录的 default.custom.yaml 会**整体遮蔽** shared 版：它一旦不含 schema_list，
     // librime 就回落到上游 default.yaml 的 bopomofo/cangjie5/…，整次部署报
     // `missing input schema`（真机 2026-12-10 导入只带 menu/page_size 的配置后复现）。
     // 部署前先把它补回用户文件，是这条链路唯一可靠的自愈点。
     this.ensureUserSchemaList();
+    // 有源文件却没进 schema_list 的方案，librime 永远不会编译它（产物永不生成），
+    // 而守卫/产物缺口又都按「有源就该有产物」判活 —— 这正是「每次部署都判未部署成功、
+    // 点重试还是缺」的死循环（真机 2026-12-17 16:28，用户导入的 double_pinyin_fuzhu）。
+    // 部署前先补登记，之后它走真编译；登记失败就直接算部署失败，绝不静默跳过。
+    const unregistered: string[] = this.autoRegisterUnlistedSchemas(userDir);
+    if (unregistered.length > 0) {
+      // 还没开始编，build 一个字节都没动：不用备份/回滚，直接给可重试的失败
+      return this.deployFailed(userDir, '部署失败：无法登记方案 ' + unregistered.join('/'), false);
+    }
     // 与 ensureSchemaListed 同一份解析的落点，真机复验看这一行：导入/懒登记后必须是 3 项。
     hilog.info(DOMAIN, TAG, 'schema_list now=[%{public}s]', this.listedSchemas().join(','));
     const missing: string[] = this.checkSchemaList();
@@ -1118,7 +1196,7 @@ class RimeEngineImpl {
         hilog.warn(DOMAIN, TAG, 'deploy retry=%{public}s %{public}dms err=%{public}s',
           String(started), Date.now() - t0, deployLastError());
         gaps = started ? this.deployArtifactGaps(userDir) : ['deployEngine 仍然失败'];
-        // TEMP 一次性诊断：判「编译失败 vs 判据路径错」，见 logDeployDiag
+        // 部署失败取证：判「编译失败 vs 判据路径错」，见 logDeployDiag
         this.logDeployDiag(userDir);
         if (gaps.length > 0) {
           hilog.error(DOMAIN, TAG, 'deploy retry still incomplete [%{public}s]', gaps.join('|'));
@@ -1136,14 +1214,27 @@ class RimeEngineImpl {
           'deploy stale schema still absent after rebuild: %{public}s [log only, not a failure]',
           staleAfter.join(','));
       }
-      // TEMP 一次性诊断：正常结束也打一份，方便和失败路径对照
+      // 正常结束也打一份现场，方便和失败路径对照
       this.logDeployDiag(userDir);
       // 部署结束后的最终生效列表（只 ids，单行）：迁移/懒登记是否按预期改写 schema_list，
       // 以及 fuzhu 这类懒待编译方案是否已从列表里消失，都用这一行确认，不用再读用户 yaml。
       hilog.info(DOMAIN, TAG, 'deploy schema list effective=[%{public}s]', this.listedSchemas().join(','));
+      // 设置里选中的方案编完仍没产物：这是真失败，不能当「部署完成」。
+      // 不拦的话就是本轮 P0 那种自相矛盾日志：`ok=true` 却带 `err=方案未部署成功`，
+      // 因为成功路径会把 errorText 清空、写 ok 戳，面板的「重试」跟着消失，
+      // 用户只能等下一次启动再撞同一个坑（「放一晚上还是失败」）。
+      // 口径与守卫一致（≥32B，不放宽），只豁免懒待编译：随包方案本来就还没到该编的时候。
+      const want: string = currentSettings().schema;
+      if (want.length > 0 && this.schemaSourcePresent(want, userDir) &&
+        !this.isLazyPending(want, userDir) && this.fileSize(`${userDir}/build/${want}.schema.yaml`) < 32) {
+        hilog.error(DOMAIN, TAG, 'deploy wanted schema %{public}s has no artifact after deploy', want);
+        // 失败现场留一份：build/ 清单、三处 schema_list、librime 日志尾
+        this.logDeployDiag(userDir);
+        return this.deployFailed(userDir, `方案「${this.schemaLabelOf(want)}」未部署成功，请点重试`, true);
+      }
     }
     if (!started) {
-      // TEMP 一次性诊断：首次部署就失败时也 dump 一份现场
+      // 首次部署就失败时也 dump 一份现场
       this.logDeployDiag(userDir);
       // 失败原因从 librime 自己的日志里取最后一条 ERROR —— 比"部署失败"四个字有用得多
       let why: string = deployLastError();
@@ -1594,6 +1685,83 @@ class RimeEngineImpl {
     return out;
   }
 
+  /**
+   * 部署前把「有源文件但不在 schema_list」的方案补登记进去（本轮 P0 的核心修复）。
+   *
+   * 为什么必须在部署前做：librime 的 workspace_update 按 schema_list 编译，没登记的方案
+   * 不会生成 build/<id>.schema.yaml；而守卫又按「有源就该有产物」判活，于是
+   * 「判缺产物 → 部署失败 → 点重试还是缺」自锁（真机 2026-12-17 16:28 现场：
+   * `deploy guard includes wanted schema double_pinyin_fuzhu (not in schema_list)`
+   * + `compiled schema missing: double_pinyin_fuzhu` + `effective=[luna_pinyin,double_pinyin]`）。
+   *
+   * 遍历 deployGuardSchemas：它已经是「这次部署必须产出产物的方案集合」（含设置里选中的
+   * 方案、已排除随包懒待编译的方案），口径与守卫完全一致，不会多登记或漏登记。
+   * 返回登记失败的方案 id；调用方必须把它转成可见的部署失败，不许静默跳过。
+   */
+  private autoRegisterUnlistedSchemas(userDir: string): string[] {
+    const listed: string[] = this.listedSchemas();
+    const failed: string[] = [];
+    for (const id of this.deployGuardSchemas(userDir)) {
+      if (!shouldAutoRegister(id, listed, this.schemaSourcePresent(id, userDir))) {
+        continue;
+      }
+      if (!this.registerSchemaIntoList(id, userDir)) {
+        failed.push(id);
+      }
+    }
+    return failed;
+  }
+
+  /**
+   * 把一个方案登记进用户目录 default.custom.yaml 的 schema_list（幂等）。
+   * 失败返回 false：调用方按「可见的失败」处理，不静默 —— 静默就等于把
+   * 「判缺产物、却没人负责登记」的死循环留在原地。
+   * 同时打一行源文件探针：真机数据坏掉（半拷贝的 yaml、缺词表）时，靠这一行区分
+   * 「没登记」还是「源本来就不完整」，不用整份 yaml 拖回日志。
+   */
+  private registerSchemaIntoList(id: string, userDir: string): boolean {
+    const ctx: common.Context | undefined = this.appCtx !== undefined ? this.appCtx : this.ctx;
+    const userSrc: string = `${userDir}/${id}.schema.yaml`;
+    const fromUser: boolean = this.fileSize(userSrc) >= 32;
+    const path: string = fromUser ? userSrc : `${this.sharedDir}/${id}.schema.yaml`;
+    hilog.info(DOMAIN, TAG,
+      'deploy auto-register probe %{public}s: path=%{public}s size=%{public}d keys=[%{public}s]',
+      id, path, this.fileSize(path), this.schemaSourceKeyProbe(path));
+    if (ctx === undefined || !ensureSchemaListed(ctx, id)) {
+      hilog.error(DOMAIN, TAG, 'deploy auto-register %{public}s FAILED ctx=%{public}s',
+        id, String(ctx !== undefined));
+      return false;
+    }
+    hilog.info(DOMAIN, TAG, 'deploy auto-register %{public}s (source=%{public}s)', id,
+      fromUser ? 'user' : 'shared');
+    return true;
+  }
+
+  /**
+   * 源 yaml 的键探针（只报有没有，不做拦截）：schema/speller/translator/dictionary/
+   * dependencies 齐不齐。真机判据：probe 里没有 speller 或 dictionary 指向的文件
+   * 在 shared/user 都不存在 → 是导入包数据不完整，需要重新导入，代码不兜。
+   */
+  private schemaSourceKeyProbe(path: string): string {
+    let text: string = '';
+    try {
+      if (fs.statSync(path).size > 512 * 1024) {
+        return 'too-large';
+      }
+      text = fs.readTextSync(path);
+    } catch (e) {
+      return 'unreadable';
+    }
+    const keys: string[] = ['schema', 'speller', 'translator', 'dictionary', 'dependencies'];
+    const out: string[] = [];
+    for (const k of keys) {
+      if (new RegExp('^' + k + ':', 'm').test(text)) {
+        out.push(k);
+      }
+    }
+    return out.join(',');
+  }
+
   /** 方案源文件是否在（内置 shared 或用户目录导入），与部署守卫同一口径（≥32B） */
   private schemaSourcePresent(id: string, userDir: string): boolean {
     return this.fileSize(`${this.sharedDir}/${id}.schema.yaml`) >= 32 ||
@@ -1603,11 +1771,23 @@ class RimeEngineImpl {
   /**
    * 「懒待编译」方案：随包源在、用户目录没有导入源、也没有部署产物，且不在登记集合里。
    *
-   * 这类方案（double_pinyin_fuzhu 是唯一一个）默认不进 schema_list，用户第一次选中时才
-   * 由 scheduleLazySchemaDeploy 现场编译。因此它**不能算部署缺失**：否则老用户补丁里
-   * 残留一项，每次启动都判「未编译方案」→ 无限重部署（2026-12-15 真机现场）。
+   * 一、为什么需要它：这类方案（double_pinyin_fuzhu 曾是唯一一个）默认不进 schema_list，
+   * 用户第一次选中时才由 scheduleLazySchemaDeploy 现场编译。把它算成「部署缺失」会让
+   * 每次启动都判「未编译方案」→ 无限重部署（2026-12-15 真机现场）。
    *
-   * 反过来，只要它有产物、或是用户导入的、或是登记项，缺产物就仍是真异常。
+   * 二、修完后的统一口径（2026-12-17，配合 deploy auto-register）——只有一条：
+   * **有源文件且「该被编译」（在 schema_list 里，或就是设置里当前选中的方案）的方案，
+   * 必须有产物**；没登记的一律先登记再编译，登记失败就报可见的失败。于是：
+   *   - 用户导入的源 → 第 3 条判它不是懒待编译 → 进部署守卫的必查集合 →
+   *     部署前 autoRegisterUnlistedSchemas 保证它一定被登记 → librime 真的编它。
+   *     判据与产物从此一致，不会再出现「永远判缺、点重试还是缺」。
+   *   - 只有随包源、没登记、没产物 → 仍是懒待编译（第 5 条），既不进守卫也不判缺失：
+   *     它是「还没到该编的时候」，不是「编丢了」。
+   *   - 登记失败 → 部署直接失败并把原因推到面板「重试」，不静默跳过。
+   *
+   * 三、为什么不循环：因为不存在第三种状态。要么登记了（走真编译，判据随之成立），
+   * 要么明确不进判据（懒待编译），没有「判据说必须有、却没人负责让它有」的中间态 ——
+   * 那正是本轮 P0 的死锁（`not in schema_list` + `compiled schema missing` 同时成立）。
    */
   private isLazyPending(id: string, userDir: string): boolean {
     // 本次懒部署的目标方案不算「懒待编译」：它的产物正是这一单要现场编出来的。
@@ -1658,7 +1838,7 @@ class RimeEngineImpl {
   }
 
   /**
-   * TEMP 2026-12-16 一次性诊断（当天回滚）：部署结束后一次性 dump 三样东西，
+   * 部署取证（每进程一次）：部署结束后一次性 dump 三样东西，
    * 用来一眼判定「librime 编译真的失败」还是「判据看错了目录/方案名」：
    *   1) <userDir>/build/ 的条目（名字+大小，最多 20 项，单行）
    *   2) 同一时刻的 listedSchemas() 与 build/default.yaml 的 schema_list 片段（截断 200 字符）
@@ -2319,7 +2499,15 @@ class RimeEngineImpl {
     initPanelState();
     this.ensureReady(context)
       .then((ok: boolean) => {
-        hilog.info(DOMAIN, TAG, 'retry done ok=%{public}s err=%{public}s', String(ok), this.errorText);
+        // ok 只表示「引擎起来了」（部署失败时引擎会回滚到上次可用 build，照样能用），
+        // 不能直接当部署结论。必须再并上「产物是否真的齐」，否则就出现本轮 P0 的
+        // `ok=true err=方案未部署成功` 自相矛盾行 —— 用户点完重试也看不出到底生效没有。
+        const userDir: string = this.userRimeDir();
+        const artifacts: boolean = this.compiledSchemasPresent(userDir) &&
+          this.deployArtifactGaps(userDir).length === 0;
+        const settled: boolean = ok && this.errorText.length === 0 && artifacts;
+        hilog.info(DOMAIN, TAG, 'retry done ok=%{public}s err=%{public}s artifacts=%{public}s',
+          String(settled), this.errorText, String(artifacts));
       })
       .catch((e: Error) => {
         hilog.error(DOMAIN, TAG, 'retry failed: %{public}s', e.message);
@@ -2741,10 +2929,19 @@ class RimeEngineImpl {
       hilog.warn(DOMAIN, TAG, 'schema %{public}s not deployed (%{public}s exists=%{public}s size=%{public}d)',
         id, compiled, String(exists), size);
       if (this.schemaSourcePresent(id, userDir)) {
+        // 源方案在、编译产物没出来。旧代码只作废戳 + 报「请点重试」，但方案要是压根
+        // 没进 schema_list，librime 永远不会编译它 —— 重试一百次还是这条路径（本轮 P0）。
+        // 所以先补登记：登记成功就现场部署一次再切；登记失败仍走原来的失败上报。
+        this.dropDeployStamp(userDir);
+        const listed: string[] = this.listedSchemas();
+        if (shouldAutoRegister(id, listed, true) && this.registerSchemaIntoList(id, userDir)) {
+          hilog.info(DOMAIN, TAG, 'restore schema %{public}s auto-registered, deploy once', id);
+          this.scheduleLazySchemaDeploy(id, userDir);
+          return;
+        }
         // 源方案在、编译产物没出来：这是「部署假成功」。不改设置（改成 luna_pinyin
         // 用户就永远回不去自然码了），只作废部署戳让下一次启动/重试真的重部署一次，
         // 并把原因推到面板的「重试」入口（KEY_ERROR）。
-        this.dropDeployStamp(userDir);
         this.deployFailed(userDir,
           `方案「${this.schemaLabelOf(id)}」未部署成功，请点重试`, false);
       } else {

@@ -643,6 +643,12 @@ export function isLazyPending(id, opt) {
   return (opt.sharedSourceSize ?? 0) >= 32;
 }
 
+// ---- 对应 RimeEngine.shouldAutoRegister()：部署前补登记判据（2026-12-17 fuzhu P0） ----
+export function shouldAutoRegister(id, listed, hasSource) {
+  if (!id || !hasSource) return false;
+  return !listed.includes(id);
+}
+
 const REGISTERED = ['luna_pinyin', 'double_pinyin'];
 
 test('reconcileSchemaList：残留的 fuzhu 被丢，登记项保留（2026-12-15 部署死循环回归）', () => {
@@ -705,6 +711,26 @@ test('isLazyPending：本次懒部署目标必须参与部署，不被「懒待�
   );
 });
 
+test('shouldAutoRegister：有源却没登记 → 必须登记；已登记 / 无源 / 空 id 不动', () => {
+  const listed = ['luna_pinyin', 'double_pinyin'];
+  assert.equal(
+    shouldAutoRegister('double_pinyin_fuzhu', listed, true),
+    true,
+    '用户导入的 fuzhu 有源、不在 schema_list → 不登记 librime 永远不编译它（2026-12-17 死循环根因）',
+  );
+  assert.equal(shouldAutoRegister('double_pinyin_fuzhu', listed, false), false, '没源不能凭空登记');
+  assert.equal(shouldAutoRegister('luna_pinyin', listed, true), false, '已登记的不重复写用户补丁');
+  assert.equal(shouldAutoRegister('', listed, true), false);
+  // 登记之后判据必须翻面：否则每次部署都重复登记 + 判缺产物，又回到死循环
+  assert.equal(
+    shouldAutoRegister('double_pinyin_fuzhu', [...listed, 'double_pinyin_fuzhu'], true),
+    false,
+    '已登记 → 不再补登记，产物判据随之成立',
+  );
+  // 随包有源未登记同样要登记（部署入口再叠加「懒待编译」豁免，随包懒方案走懒部署链路）
+  assert.equal(shouldAutoRegister('stroke', listed, true), true, '随包有源未登记也需要登记路径');
+});
+
 test('P0 源码口径未漂移：迁移 / 懒待编译 / 两类缺口文案 都在', () => {
   const settings = readFileSync(new URL('../entry/src/main/ets/common/Settings.ets', import.meta.url), 'utf8');
   for (const needle of [
@@ -733,6 +759,15 @@ test('P0 源码口径未漂移：迁移 / 懒待编译 / 两类缺口文案 都�
     // 变成「必须重启」；三选一放行（shared / user / build 产物），日志带 source 便于真机复验。
     "source = 'user';",
     'applyLiveSettings: schema %{public}s source=%{public}s',
+    // 2026-12-17 P0：有源却没登记进 schema_list 的方案，librime 永远不编译它，
+    // 而守卫又判「有源就该有产物」→ 每次部署都失败、点重试还是缺。三条入口一起修。
+    'export function shouldAutoRegister(id: string, listed: string[], hasSource: boolean): boolean',
+    'deploy auto-register %{public}s (source=%{public}s)',
+    'deploy auto-register probe %{public}s: path=%{public}s size=%{public}d keys=[%{public}s]',
+    'const unregistered: string[] = this.autoRegisterUnlistedSchemas(userDir);',
+    'shouldAutoRegister(id, listed, true) && this.registerSchemaIntoList(id, userDir)',
+    'deploy wanted schema %{public}s has no artifact after deploy',
+    'retry done ok=%{public}s err=%{public}s artifacts=%{public}s',
   ]) {
     assert.ok(engine.includes(needle), `RimeEngine.ets 里找不到「${needle}」——部署判定口径已漂移`);
   }
@@ -1500,4 +1535,180 @@ test('源码守卫：writeHmrime 把决策交给 hmrimeBlocks，full 分支只 p
   const fullBranch = pure.slice(fullAt, returnAt);
   assert.ok(/blocks\.push\(fieldBlock\(\{ key: KEY_VERSION/.test(fullBranch), '空壳分支必须写 version');
   assert.equal(/fieldBlock\(w\)/.test(fullBranch), false, '空壳分支不得写任何 wanted 键');
+});
+
+// ===================== YAML 标量引号化（2026-12-17 真机 P0：yaml-cpp `unknown token`） =====================
+// 背景：`hmrime/skin_light` 的值是 percent/base64 编码的调色板快照，以 `%` 开头。YAML 的 plain scalar
+// 不能以 `%` 开头（指示符），裸拼进 default.custom.yaml 后 librime 报
+//   `yaml-cpp: error at line 21, column 22: unknown token`
+// → **整份**文件解析失败 → patch 里的 schema_list 全部失效 → 目标方案永不被编译 → 部署失败，
+// 候选窗显示「重试」且点重试同样失败。
+// 这一组直接调 Settings.ets 的真实导出（settingsSource 由上面的 harness 从源码载入），不是 JS 镜像。
+test('yamlScalar：空串写成两个单引号（显式空字符串，不留裸空值）', () => {
+  assert.equal(settingsSource.yamlScalar(''), "''");
+});
+
+test('yamlScalar：% 开头的调色板快照必须单引号包住（真机 line 21 崩点回归）', () => {
+  const out = settingsSource.yamlScalar('%7B%22back');
+  assert.equal(out.charAt(0), "'", `没加引号 → 真机必然 unknown token：${out}`);
+  assert.equal(out.charAt(out.length - 1), "'");
+  assert.equal(out, "'%7B%22back'");
+});
+
+test('yamlScalar：安全 plain scalar 原样返回（不给普通值加引号）', () => {
+  assert.equal(settingsSource.yamlScalar('luna_pinyin'), 'luna_pinyin');
+  assert.equal(settingsSource.yamlScalar('harmony_ink_light'), 'harmony_ink_light');
+  assert.equal(settingsSource.yamlScalar('double_pinyin_flypy'), 'double_pinyin_flypy');
+  assert.equal(settingsSource.yamlScalar('hmrime-ink_light'), 'hmrime-ink_light');
+});
+
+test("yamlScalar：单引号值里的 ' 写成 ''", () => {
+  assert.equal(settingsSource.yamlScalar("a'b"), "'a''b'");
+});
+
+test('yamlScalar：指示符开头 / `: ` / ` #` / 首尾空白 / 末尾 `:` / 数字或 bool 样值 全部加引号', () => {
+  for (const v of ['-dash', '?q', ':c', '#heap', ' key', 'key ', 'a: b', 'a #b', 'a:', '|pipe',
+    '@at', '`tick', '[arr]', '{map}', '&anchor', '*alias', '!tag', '123', '1e3', '-0.5', 'true',
+    'false', 'null', 'yes', 'on', '~']) {
+    const out = settingsSource.yamlScalar(v);
+    assert.ok(out.charAt(0) === "'" || out.charAt(0) === '"', `「${v}」必须加引号，实际：${out}`);
+  }
+});
+
+test('yamlScalar：换行/制表等控制字符走双引号转义（无损；不选「拒绝」以免静默丢值）', () => {
+  assert.equal(settingsSource.yamlScalar('a\nb'), '"a\\nb"');
+  assert.equal(settingsSource.yamlScalar('a\tb'), '"a\\tb"');
+  assert.equal(settingsSource.yamlScalar('a\r\nb'), '"a\\r\\nb"');
+  // 双引号分支里 `\` 与 `"` 也必须转义（否则写出来的 YAML 反而坏了）
+  assert.equal(settingsSource.yamlScalar('a\n"b\\c'), '"a\\n\\"b\\\\c"');
+  // 反例：普通值里的引号/反斜杠在块上下文里是合法 plain scalar，不该被包（保持可读）
+  assert.equal(settingsSource.yamlScalar('a"b'), 'a"b');
+  assert.equal(settingsSource.yamlScalar('a\\b'), 'a\\b');
+});
+
+test("mirrorBlocks：skinLight 以 % 开头 → 生成行是 `  hmrime/skin_light: '%7B'`（真机回归）", () => {
+  const s = { ...settingsSource.DEFAULT_SETTINGS, skinLight: '%7B', skinDark: '' };
+  const lines = settingsSource.mirrorBlocks(s).flatMap((b) => b.lines);
+  assert.ok(lines.includes("  hmrime/skin_light: '%7B'"), `实际行：\n${lines.join('\n')}`);
+  assert.ok(lines.includes("  hmrime/skin_dark: ''"), '空皮肤快照写成两个单引号（不留裸空值）');
+});
+
+test('mirrorBlocks：普通值不加引号、数字/布尔保持裸值（不回归既有写法）', () => {
+  const lines = settingsSource.mirrorBlocks({ ...settingsSource.DEFAULT_SETTINGS }).flatMap((b) => b.lines);
+  assert.ok(lines.includes('  style/color_scheme: harmony_ink_light'), '默认皮肤 id 不能被加引号');
+  assert.ok(lines.includes('  style/color_scheme_dark: harmony_ink_dark'));
+  assert.ok(lines.includes('  hmrime/schema: luna_pinyin'));
+  assert.ok(lines.includes('  hmrime/candidate_limit: 5'), '数字必须保持裸值（加引号就变字符串）');
+  assert.ok(lines.includes('  hmrime/fuzzy: false'), '布尔必须保持裸值');
+});
+
+test('mirrorBlocks：用户自定义皮肤 id 含指示符/冒号也要被引号化（裸拼必炸）', () => {
+  const lines = settingsSource.mirrorBlocks({ ...settingsSource.DEFAULT_SETTINGS, skin: '%weird: id' })
+    .flatMap((b) => b.lines);
+  assert.ok(lines.includes("  style/color_scheme: '%weird: id'"), `实际行：\n${lines.join('\n')}`);
+});
+
+test('mirrorBlocks 源码不许再裸拼字符串值（引号化必须单点走 yamlScalar）', () => {
+  const src = readFileSync(new URL('../entry/src/main/ets/common/Settings.ets', import.meta.url), 'utf8');
+  assert.ok(src.includes('export function yamlScalar(v: string): string'), 'yamlScalar 必须导出（其它写盘点复用）');
+  const from = src.indexOf('export function mirrorBlocks');
+  const to = src.indexOf('function hmrimeFieldsOf');
+  assert.ok(from > 0 && to > from, 'mirrorBlocks 结构变了');
+  const mirror = src.slice(from, to);
+  for (const bad of ["'  hmrime/skin_light: ' + (s.skinLight", "'  hmrime/skin_dark: ' + (s.skinDark",
+    "'  style/color_scheme: ' + s.skin", "'  style/color_scheme_dark: ' + darkId",
+    "'  hmrime/schema: ' + s.schema", "'  style/hmrime_dark_mode: ' + s.darkMode",
+    "'  style/hmrime_layout: ' + s.layout"]) {
+    assert.equal(mirror.includes(bad), false, `mirrorBlocks 又裸拼 YAML 值：${bad}`);
+  }
+  for (const key of ['hmrime/skin_light', 'hmrime/skin_dark', 'style/color_scheme', 'hmrime/schema']) {
+    assert.ok(mirror.includes(`${key}: ' + yamlScalar(`), `${key} 的值必须走 yamlScalar`);
+  }
+});
+
+test('blockLineOutdated：盘上裸拼的 % 值判「要重写」，规范引号写法判「不用」', () => {
+  const block = { key: 'hmrime/skin_light', lines: ["  hmrime/skin_light: '%7B%22back'"] };
+  assert.equal(
+    settingsSource.blockLineOutdated('patch:\n  hmrime/skin_light: %7B%22back\n', block),
+    true,
+    '老版本裸拼的坏行（值相同）必须在写盘时被重写，否则装了修复版仍然部署失败',
+  );
+  assert.equal(settingsSource.blockLineOutdated("patch:\n  hmrime/skin_light: '%7B%22back'\n", block), false);
+  assert.equal(settingsSource.blockLineOutdated("patch:\n  hmrime/skin_light: '%7B%22back'  # 注释\n", block), false,
+    '行尾注释不应触发重写（用户手写注释要保留）');
+  assert.equal(settingsSource.blockLineOutdated('patch:\n  menu/page_size: 5\n', block), false,
+    '文件里没有这个键 → 交给 present 逻辑补，不算「非规范」');
+});
+
+// ===================== 部署前自愈（2026-12-17 真机 P0 第二轮：坏文件 2600B 一直没被修） =====================
+// 上一轮只把「非规范写法要重写」挂在 writeSettings 上，可它只在设置页保存时跑；扩展进程部署前
+// 从不保存设置 → 坏文件永远躺在盘上 → 每次部署都在同一行 `unknown token`，重试也没用。
+// 这一组钉住「部署前自愈」的判据本身 + 部署入口的调用顺序，任何一处漏挂都会 FAIL。
+test('healOutdatedMirror：命中判据只看「盘上写法」，值相同也要判过时（真机 2600B 坏文件回归）', () => {
+  // 现场就是这样一行：值和我们内存里的完全相同，只是没加引号 —— sameSetting 判「没变」而跳过，
+  // 于是装了修复版也修不好。所以判据必须是「写法」而不是「值」。
+  const block = { key: 'hmrime/skin_light', lines: ["  hmrime/skin_light: '%7B'"] };
+  assert.equal(settingsSource.blockLineOutdated('  hmrime/skin_light: %7B', block), true,
+    '裸拼写法必须判「过时」，否则部署前自愈永远不会触发');
+  assert.equal(settingsSource.blockLineOutdated("  hmrime/skin_light: '%7B'", block), false,
+    '规范写法必须判「不过时」，否则每次部署都白写一次盘（幂等性破坏）');
+});
+
+test('自愈闭合：yamlScalar 生成的块行经 blockLineOutdated 判「不过时」（修完不会再触发）', () => {
+  const s = { ...settingsSource.DEFAULT_SETTINGS, skinLight: '%7B', skinDark: '%7B%22dark' };
+  const light = settingsSource.mirrorBlocks(s).find((b) => b.key === 'hmrime/skin_light');
+  assert.ok(light, 'mirrorBlocks 里没有 hmrime/skin_light 块');
+  const healed = light.lines[0];
+  assert.equal(healed, "  hmrime/skin_light: '%7B'", `生成行必须已引号化：${healed}`);
+  assert.equal(settingsSource.blockLineOutdated(healed, light), false,
+    'healOutdatedMirror 写回的就是这一行；若仍判「过时」→ 每次部署都重写盘，幂等性不成立');
+  assert.equal(
+    settingsSource.blockLineOutdated(`patch:\n${healed}\n  menu/page_size: 9\n`, light),
+    false,
+    '同一份文件里带 patch: 段与其它键时也必须判「不过时」',
+  );
+});
+
+test('healOutdatedMirror：导出 + 只碰 SCALAR_MIRROR_KEYS + 部署入口在「读补丁/判 schema_list」之前调用', () => {
+  const settings = repoText(ETS_COMMON + 'Settings.ets');
+  assert.ok(settings.includes('export function healOutdatedMirror(context: common.Context): string[]'),
+    'healOutdatedMirror 必须导出（RimeEngine 部署前调用）');
+  assert.ok(settings.includes("hilog.info(DOMAIN, TAG, 'heal mirror keys: %{public}s'"),
+    '命中后必须打一行 `heal mirror keys: …`（真机复验判据）');
+  assert.ok(
+    settings.includes('if (SCALAR_MIRROR_KEYS.indexOf(b.key) >= 0 && blockLineOutdated(text, b))'),
+    '只许挑 SCALAR_MIRROR_KEYS 里的块（整份重写会冲掉 schema_list 与用户自己写的补丁）',
+  );
+  const engine = repoText(ETS_COMMON + 'RimeEngine.ets');
+  assert.ok(engine.includes('private mirrorHealed: boolean = false;'), '缺「每进程最多一次」的门闩 mirrorHealed');
+  const from = engine.indexOf('private async runDeployOnce(userDir: string): Promise<boolean> {');
+  assert.ok(from > 0, 'RimeEngine.runDeployOnce 结构变了');
+  const call = engine.indexOf('this.healMirrorOnce();', from);
+  const firstRead = engine.indexOf('this.ensureUserSchemaList();', from);
+  assert.ok(call > from, 'runDeployOnce 里没有调用自愈（healMirrorOnce）');
+  assert.ok(firstRead > from, 'runDeployOnce 里找不到 ensureUserSchemaList（第一次读 default.custom.yaml 的地方）');
+  assert.ok(call < firstRead,
+    '自愈必须在任何「读 default.custom.yaml / 判 schema_list / 调 librime 编译」之前：坏文件会让后面全部失效');
+});
+
+test('doInit 也必须自愈一次：rime root 解析后、deployIfChanged 判定之前（2026-12-17 真机漏点回归）', () => {
+  // 真机第二轮：扩展进程 boot 日志里 ready=true 却**完全没有** `deploy pre state` ——
+  // deployIfChanged 判「数据没变」直接跳过 runDeployOnce，heal 也跟着被跳过，坏行永远留在盘上。
+  // 所以 heal 必须挂在 doInit 这条必然执行的路径上，且排在所有部署相关判定/读补丁之前。
+  const engine = repoText(ETS_COMMON + 'RimeEngine.ets');
+  const doInit = engine.indexOf('private async doInit(context: common.Context): Promise<boolean> {');
+  assert.ok(doInit > 0, 'RimeEngine.doInit 结构变了');
+  const root = engine.indexOf('await this.resolveRimeRoot(context);', doInit);
+  const heal = engine.indexOf('this.healMirrorOnce();', doInit);
+  const syncSettings = engine.indexOf('this.syncDeployTimeSettings(context, userDir);', doInit);
+  const deploy = engine.indexOf('await this.deployIfChanged(userDir);', doInit);
+  assert.ok(root > doInit, 'doInit 里找不到 resolveRimeRoot：heal 要求 rime root 已解析、ctx 可用');
+  assert.ok(heal > doInit, 'doInit 里没有调用自愈（healMirrorOnce）：deployIfChanged 跳过部署时坏行永远修不掉');
+  assert.ok(heal > root, 'heal 必须在 rime root 解析之后（否则 ctx/用户目录还没定，写错文件）');
+  assert.ok(syncSettings > doInit && deploy > doInit, 'doInit 里找不到设置对账/部署判定锚点');
+  assert.ok(heal < syncSettings, 'heal 必须在 syncDeployTimeSettings（第一次 patch default.custom.yaml）之前');
+  assert.ok(heal < deploy, 'heal 必须在 deployIfChanged（「要不要部署」的判定）之前');
+  // 两个调用点都在：doInit（必然路径）+ runDeployOnce（重试/手动部署路径），幂等由 mirrorHealed 保证
+  const total = engine.split('this.healMirrorOnce();').length - 1;
+  assert.equal(total, 2, `healMirrorOnce 应恰好有 2 个调用点（doInit + runDeployOnce），实际 ${total}`);
 });
