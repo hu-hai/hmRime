@@ -58,6 +58,17 @@ git -c user.name=hmRime -c user.email=hmrime@local commit -m "<type>(<scope>): <
 - 提交前必须：`build-serialized.ps1` 成功 + `scripts\test-candidate-paging.ps1` 全 PASS。
 - 中文文档用中文提交信息（`docs:` 前缀），代码用英文 subject。
 
+### 出 .app 包（上传 AGC 前）
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify-release-app.ps1 -AppPath dist\<包名>.app
+# 期望末行 RESULT: PASS、退出码 0；FAIL 就别上传
+```
+
+- **禁止用 `app_packing_tool.jar --mode app` 重打**：它会剥掉内层 hap 的 HAP 签名块（hap 少约 28.6KB），AGC 直接报 **991 非法软件包**（2026-12-17 踩过）。
+- 出包四步，缺一步就 991：① `hvigor assembleHap -p buildMode=release` 出 unsigned hap；② `hap-sign-tool sign-app` 签 **hap**；③ zip 组 `entry-default.hap` + `pac.json` + **构建原始 pack.info**（不要格式化重写，不经过 repack 工具）；④ 再对 **.app 本体** `hap-sign-tool sign-app` 签一次（DevEco 产物名带 `-signed.app` 就是这个原因；省略这步 AGC 报 991「软件包解析失败」）。
+- 签完必须 `hap-sign-tool verify-app` 分别验 hap 与 .app 两次，都要出现 `Verify success`；release profile 还必须带 `data-group-ids`（debug 有、release 可能没有），否则共享沙箱在正式包上失效。
+
 ## 代理纪律与缓存卫生
 
 （1）代理线 ≤3 条：`ui`（`pages/**`+`components/**`）、`engine-data`（`common/**`+`inputmethod/**`+`cpp/**`+`rawfile/**`+`tools/**`）、`qa`（`scripts/**`，**兼管 hdc 真机验证**，device 不再单列）；`scribe` 只在每天一个文档窗口内派一次。同类一次性任务（device-xxx、xxx-probe）合并成一批，不要为一条断言新开代理。
