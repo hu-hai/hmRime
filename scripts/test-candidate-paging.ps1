@@ -592,10 +592,24 @@ foreach ($need in @('luna_pinyin', 'double_pinyin')) {
 if ($builtinIds -contains 'double_pinyin_fuzhu') { throw 'SchemeImport.ets: BUILTIN_SCHEMAS 仍含 fuzhu（已移出随包，留着会列出点不动的方案）' }
 $rawFuzhu = @(Get-ChildItem 'entry/src/main/resources/rawfile/rime' -Filter '*fuzhu*' -ErrorAction SilentlyContinue)
 if ($rawFuzhu.Count -gt 0) { throw "rawfile/rime 仍有 fuzhu 源：$($rawFuzhu.Name -join ',')" }
-$man = Get-Content -Raw -Encoding UTF8 'entry/src/main/resources/rawfile/rime/MANIFEST.json' | ConvertFrom-Json
+# MANIFEST 只锁结构自洽，不锁数量（2026-12-18 随包新增 18 个方案后 files 会继续变）：
+# ① files 每项在 rawfile/rime 下真实存在；② 反向：dir 下所有 .yaml/.lua/.txt 都被 files 登记；
+# ③ dataVersion = 'd' + dataHash 前 12 位，且 dataHash 为 64 位小写十六进制。
+$rimeDir = Join-Path $root 'entry\src\main\resources\rawfile\rime'
+$man = Get-Content -Raw -Encoding UTF8 (Join-Path $rimeDir 'MANIFEST.json') | ConvertFrom-Json
 $manFiles = @($man.files)
+if ($manFiles.Count -eq 0) { throw 'MANIFEST.files 为空（随包数据没登记，装包后会缺方案/词库）' }
 if (@($manFiles | Where-Object { $_ -match 'fuzhu' }).Count -gt 0) { throw 'MANIFEST.files 仍列 fuzhu（生成器把删掉的文件又拷回来了）' }
-if ($manFiles.Count -ne 17) { throw "MANIFEST.files 应为 17 项（fuzhu 两 yaml 移出 + hmrime.yaml），实际 $($manFiles.Count)" }
+$manMissing = @($manFiles | Where-Object { -not (Test-Path -LiteralPath (Join-Path $rimeDir ($_ -replace '/', '\'))) })
+if ($manMissing.Count -gt 0) { throw "MANIFEST.files 列了 rawfile/rime 下不存在的文件：$($manMissing -join ', ')" }
+$diskRime = @(Get-ChildItem -LiteralPath $rimeDir -Recurse -File |
+  Where-Object { $_.Extension -eq '.yaml' -or $_.Extension -eq '.lua' -or $_.Extension -eq '.txt' } |
+  ForEach-Object { $_.FullName.Substring($rimeDir.Length + 1) -replace '\\', '/' })
+$manUnlisted = @($diskRime | Where-Object { $manFiles -notcontains $_ })
+if ($manUnlisted.Count -gt 0) { throw "rawfile/rime 下有文件未登记进 MANIFEST.files（装包后会被漏掉）：$($manUnlisted -join ', ')" }
+if ($man.dataHash -notmatch '^[0-9a-f]{64}$') { throw "MANIFEST.dataHash 应为 64 位小写十六进制，实际：$($man.dataHash)" }
+$expectVer = 'd' + $man.dataHash.Substring(0, 12)
+if ($man.dataVersion -ne $expectVer) { throw "MANIFEST.dataVersion 应为 d+dataHash 前 12 位（$expectVer），实际 $($man.dataVersion)" }
 Write-Host 'ALL LAZY FUZHU REGISTRATION TESTS PASSED'
 # ---------------------------------------------------------------------------
 # 30) 默认成对皮肤口径（2026-12-15 882ff9d）：鸿蒙墨韵·浅是默认方案，深色方案只作配对

@@ -136,22 +136,23 @@
   },
   {
     "name": "default-schemes",
-    "desc": "设置→方案页：默认方案只有明月拼音/自然码双拼；辅码改为单独导入包，不再随包",
-    "bundle": "com.huawei.hmos.settings",
-    "ability": "com.huawei.hmos.settings.MainAbility",
-    "steps": ["wait:1200", "tapNode:方案与词库", "wait:400", "tapNodeOwn:Select=", "wait:600"],
-    "maxMs": 3000,
+    "desc": "设置→方案页：「随包方案」区列出本轮新增的随包方案；当前方案下拉仍有明月拼音/自然码双拼",
+    "bundle": "org.hmrime.ime",
+    "ability": "EntryAbility",
+    "steps": ["wait:1200", "nav:方案与词库", "wait:800", "tapNodeOwn:Select=", "wait:800"],
     "expect": [],
     "reject": [],
     "layoutExpect": [
+      { "text": "随包方案" },
+      { "text": "倉頡五代" },
+      { "text": "智能ABC雙拼" },
+      { "text": "小鶴雙拼" },
+      { "text": "朙月拼音·語句流" },
       { "text": "明月拼音" },
       { "text": "自然码双拼" }
     ],
-    "layoutReject": [
-      { "text": "自然码双拼·辅码" },
-      { "text": "随包方案" }
-    ],
-    "note": "纯文本驱动（无坐标）：点开「当前方案」的 Select 下拉后 dump，断言两个默认方案都出现在列表里；reject 断言随包辅码不在列表、且「随包方案」整块不存在（辅码改成单独导入包后，随包区应为空）。设备若导入过辅码包，下拉里会出现该方案——那不是随包，先在设置页「删除导入方案」再跑，否则漏判。若 dumpLayout 抓不到 Select 的下拉浮层（ArkUI 浮层可能在独立窗口），会报 missing: 明月拼音，此时要换断言手法而不是改产品。"
+    "layoutReject": [],
+    "note": "2026-12-18 重标定（随包新增 18 个方案文件：12 个 schema + 码表）：随包方案区不再为空，改为断言该区标题 + 首屏可见的几个新方案名（倉頡五代/智能ABC雙拼/小鶴雙拼/朙月拼音·語句流），同时保留「当前方案」下拉能选到已部署的明月拼音/自然码双拼（下拉浮层与页面节点在同一次 dump 里，实测都抓得到）。载体从 com.huawei.hmos.settings 改成 org.hmrime.ime/EntryAbility：系统设置里没有「方案与词库」，旧写法实跑第一步就 tapNode not found（nodes=409）。删掉旧 reject「随包方案」（现在必须存在）；也删掉「自然码双拼·辅码」reject——本机导入过辅码包（dist/hmRime-aux-fuzhu.zip），下拉里必然有它，已不代表随包泄漏（判泄漏看「随包方案」区，辅码不在其中）。为什么不锁全 13 行：地球拼音、全拼、笔画等在第 9 行以下，滚屏才进 dump，滚屏又会把首屏行挤出，单次 dump 断言不到全部。另：旧用例写的 maxMs: 3000 是标量，脚本按 [{pattern,limit}] 数组解析，空 pattern 命中所有行又没有 ms=，必然报 FAIL——本用例不测耗时，直接去掉。"
   },
   {
     "name": "sandbox-root-private",

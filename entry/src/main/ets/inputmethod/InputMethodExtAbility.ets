@@ -216,6 +216,15 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   /** Shift 单独按一下 = 中英切换 */
   private shiftDownAt: number = 0;
   private otherKeyDuringShift: boolean = false;
+  /**
+   * 最近一次真正写进宿主编辑框的文本尾字符（只留最后 2 个，不存整段）。
+   * 用途：「数字/英文后标点自动用英文」——引擎的 commit_history 里没有数字
+   * （数字键由 ArkTS 直接 insertAndClear，不进引擎），只能在这里记。
+   * inputStart / endSession 清空，避免跨会话误判。
+   */
+  private lastCommittedTail: string = '';
+  /** 上屏序号：只用于「这次按键到底有没有真的上屏」的判定（尾字符可能恰好相同） */
+  private commitSeq: number = 0;
   /** 组合态回车被消费的时刻：用于连 keyUp 一起吃掉，避免浏览器地址栏拿 keyUp 去导航 */
   private enterConsumedAt: number = 0;
   /** 上一次「组合态提交」按键的真实 keyCode（回车与空格同码 2050 时靠它配对 keyUp） */
@@ -369,6 +378,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
         this.preeditText = '';
         this.shiftDownAt = 0;
         this.otherKeyDuringShift = false;
+        this.lastCommittedTail = '';
         // 诊断：扩展进程的 filesDir 到底是什么（app 与扩展可能不是同一个沙箱）
         hilog.info(DOMAIN, TAG, 'ext filesDir=%{public}s', this.context.filesDir);
         // 切窗口/换输入框时上一个会话可能没有 inputStop（实测切窗不触发），
@@ -883,14 +893,32 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
         this.commitDirect(upper);
         return true;
       }
-      // Shift+符号（Shift+2 = '@'、Shift+1 = '!'…）：同样不经引擎，直接写这个符号。
-      // 以前这里漏了，符号走 processSymbol 被引擎上屏一次、裸键通道再写一次数字/标点。
+      // Shift+符号（Shift+2 = '@'、Shift+1 = '!'…）：
+      //   ① 非组合态且光标前是英文/数字 → 保持半角，直接写这个符号；
+      //   ② 其余情况**送进引擎**，由 punctuator 按 punctuation.yaml 的 half_shape 上屏中文标点
+      //      （! → ！、( → （、$ → ￥、^ → ……）。以前这里一律 commitDirect 绕过引擎，
+      //      所以中文模式下 Shift+1 永远只出半角 '!'（用户报的缺陷 A）。
       const shifted: string = this.shiftSymbol(event);
       if (shifted.length > 0) {
         if (this.shiftDownAt > 0) {
           this.otherKeyDuringShift = true;
         }
-        this.commitDirect(shifted);
+        const shiftSym: number = this.toKeysym(event);
+        if (this.asciiPunctAfterAlnum(shiftSym)) {
+          this.insertAndClear(shifted);
+          return true;
+        }
+        // 组合态（正在组字）也走引擎，不绕过；sym 通道即 unicodeChar 里的上档字符
+        const seqBefore: number = this.commitSeq;
+        const consumed: boolean = shiftSym > 0 ? this.processSymbol(shiftSym) : false;
+        const afterCtx = RimeEngine.context();
+        const composing: boolean = afterCtx.preedit.length > 0 || afterCtx.candidates.length > 0;
+        // 「没反应」兜底：既没进组合态、也没真的上屏过 → 回退成直接写这个字符
+        if (!composing && this.commitSeq === seqBefore) {
+          hilog.info(DOMAIN, TAG, 'shift symbol sym=%{public}d consumed=%{public}s no commit, fallback',
+            shiftSym, String(consumed));
+          this.commitDirect(shifted);
+        }
         return true;
       }
     }
@@ -952,6 +980,15 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       this.recentKeys.clear();
       this.recentResult.clear();
       this.recentKeys.set(sym, now);
+    }
+    // 数字/英文后打标点要保持半角（"3," 不该变成 "3，"）。数字键在本文件里直接上屏
+    // （见下面「数字直插」分支），根本不进引擎，所以 lua 的 commit_history 里没有数字，
+    // 只能靠 lastCommittedTail 判。放这里（dup 去重之后）避免两条通道各插一次。
+    if (this.shiftDownAt === 0 && this.asciiPunctAfterAlnum(sym)) {
+      this.recentResult.set(sym, true);
+      hilog.info(DOMAIN, TAG, 'ascii punct after alnum sym=%{public}d', sym);
+      this.insertAndClear(String.fromCharCode(sym));
+      return true;
     }
     // 非组合态退格：librime 对「空组合」的 BackSpace 也回「已处理」，宿主收不到这个键，
     // 字就删不掉（12-14 真机三载体 0 删即此）。这种情况由 IME 自己删光标前一个字符；
@@ -1379,6 +1416,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     if (client === undefined) {
       return;
     }
+    this.noteCommitted(text);
     this.enqueueEditorOp(async () => {
       let via: string = 'sync';
       try {
@@ -1457,6 +1495,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     if (client === undefined || text.length === 0) {
       return;
     }
+    this.noteCommitted(text);
     this.enqueueEditorOp(async () => {
       try {
         client.insertTextSync(text);
@@ -1466,6 +1505,46 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       }
       this.updatePanelVisibility();
     });
+  }
+
+  /** 记「最近上屏尾字符」：只留最后 2 个字符，够判「上一个是不是英文/数字」 */
+  private noteCommitted(text: string): void {
+    if (text.length === 0) {
+      return;
+    }
+    this.lastCommittedTail = text.slice(-2);
+    this.commitSeq++;
+  }
+
+  /** 光标前最后一个字符是不是 ASCII 字母/数字（决定标点该用半角还是交给引擎） */
+  private tailIsAlnum(): boolean {
+    if (this.lastCommittedTail.length === 0) {
+      return false;
+    }
+    const c: number = this.lastCommittedTail.charCodeAt(this.lastCommittedTail.length - 1);
+    return (c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x5A) || (c >= 0x61 && c <= 0x7A);
+  }
+
+  /** 该 keysym 是否属于「数字/英文后应保持半角」的 ASCII 标点集合 */
+  private isAsciiPunctSym(sym: number): boolean {
+    const ch: string = sym > 0 && sym <= 0x7E ? String.fromCharCode(sym) : '';
+    return ch.length > 0 && ',.?;:\'"/\\[]{}()-_+=~@#$%^&*|<>'.includes(ch);
+  }
+
+  /** 非组合态 + 光标前是英文/数字 + ASCII 标点 → 该标点按半角直上屏，不进引擎 */
+  private asciiPunctAfterAlnum(sym: number): boolean {
+    // 全角模式（Ctrl+Shift+J 的 full_shape）：用户要的就是 "3," → "3，"，不能强成半角
+    if (RimeEngine.isFullShape()) {
+      return false;
+    }
+    if (!this.isAsciiPunctSym(sym)) {
+      return false;
+    }
+    if (!this.tailIsAlnum()) {
+      return false;
+    }
+    const ctx = RimeEngine.context();
+    return ctx.preedit.length === 0 && ctx.candidates.length === 0;
   }
 
   /**
@@ -2683,6 +2762,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     // 切走时可能还按着 Shift（keyUp 收不到）：复位，否则回来以后字母全变大写直上屏
     this.shiftDownAt = 0;
     this.otherKeyDuringShift = false;
+    this.lastCommittedTail = '';
     this.forceHidePanel();
     // 会话结束，平台会把面板句柄作废：这里主动销毁并复位，
     // 下次会话按需重建。留着旧句柄会在下个会话 show() 时报 12800003，
