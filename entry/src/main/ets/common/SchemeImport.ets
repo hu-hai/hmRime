@@ -411,7 +411,7 @@ export async function pickSchemeFiles(context: common.Context): Promise<string[]
   const view = new picker.DocumentViewPicker(context);
   const options = new picker.DocumentSelectOptions();
   options.maxSelectNumber = 30;
-  options.fileSuffixFilters = ['yaml', 'yml', 'txt', 'zip'];
+  options.fileSuffixFilters = ['yaml', 'yml', 'txt', 'zip', 'gram'];
   const uris: string[] = await view.select(options);
   return uris;
 }
@@ -890,6 +890,37 @@ interface PkgEntry {
 }
 
 /**
+ * zip 内嵌套文件是否要压平到 rime-user 根目录。
+ *
+ * 方案包常把 yaml 放在嵌套文件夹里，而 librime 只在数据根下找方案/补丁/语法模型，
+ * 所以 `.schema.yaml`、`.custom.yaml`、`.gram` 与通用 rime 配置（如 default.yaml）仍压平。
+ * 词库分两类：
+ *  - 主字典（与某个 `<id>.schema.yaml` / `<id>.custom.yaml` 同 id，如 custom/wanxiang_pro.dict.yaml
+ *    对应 wanxiang_pro.schema.yaml 的 `dictionary: wanxiang_pro`）必须压平到根：librime 只按
+ *    `<id>.dict.yaml` 在数据根找它，留在子目录会整份方案找不到主词库；
+ *  - 其余词库（如 dicts/zi.pro.dict.yaml）与其他资源（opencc/ 等）保留 zip 内相对路径：
+ *    万象等方案的 `import_tables:` 写的是 `dicts/zi.pro` 这种相对路径，压平后 librime 按
+ *    `ResolvePath(dict_name + ".dict.yaml")` 找不到文件，部署会直接失败。
+ * mainDictIds 由包内与 rime-user/rime-shared 已存在的 schema/custom 文件名派生（小写）。
+ */
+function flattenZipEntry(rel: string, mainDictIds: Set<string>): boolean {
+  const low: string = rel.toLowerCase();
+  if (!low.includes('/')) {
+    return false;
+  }
+  if (low.startsWith('opencc/')) {
+    return false;
+  }
+  const base: string = low.substring(low.lastIndexOf('/') + 1);
+  if (base.endsWith('.dict.yaml')) {
+    const id: string = base.substring(0, base.length - '.dict.yaml'.length);
+    return mainDictIds.has(id);
+  }
+  return base.endsWith('.schema.yaml') || base.endsWith('.custom.yaml') ||
+    base.endsWith('.gram') || base.endsWith('.yaml') || base.endsWith('.yml');
+}
+
+/**
  * 解压官方方案包。
  *
  * 官方/社区方案包通常是一层目录包着所有文件，这里把"唯一顶层目录"剥掉，
@@ -942,6 +973,39 @@ async function extractZip(context: common.Context, uri: string): Promise<Extract
   // 不能因为 strip 把 lua/ 前缀吃掉就把 .lua 铺到 rime-shared 根下。
   const stripIsLua: boolean = strip.toLowerCase() === 'lua/';
 
+  // 主字典判定集合：包内（剥掉顶层后）的 schema/custom id + rime-user/rime-shared 已存在的方案 id
+  const mainDictIds: Set<string> = new Set<string>();
+  for (const e of entries) {
+    if (!e.rel.startsWith(strip)) {
+      continue;
+    }
+    const r: string = strip.length > 0 ? e.rel.substring(strip.length) : e.rel;
+    const low: string = r.toLowerCase();
+    if (low.startsWith('lua/')) {
+      continue;
+    }
+    const b: string = low.substring(low.lastIndexOf('/') + 1);
+    if (b.endsWith('.schema.yaml')) {
+      mainDictIds.add(b.substring(0, b.length - '.schema.yaml'.length));
+    } else if (b.endsWith('.custom.yaml')) {
+      mainDictIds.add(b.substring(0, b.length - '.custom.yaml'.length));
+    }
+  }
+  for (const dir of [userDir(context), sharedDir(context)]) {
+    try {
+      for (const n of fs.listFileSync(dir)) {
+        const low: string = n.toLowerCase();
+        if (low.endsWith('.schema.yaml')) {
+          mainDictIds.add(low.substring(0, low.length - '.schema.yaml'.length));
+        } else if (low.endsWith('.custom.yaml')) {
+          mainDictIds.add(low.substring(0, low.length - '.custom.yaml'.length));
+        }
+      }
+    } catch (e) {
+      // 目录不存在就算了
+    }
+  }
+
   const target = userDir(context);
   const luaTarget = userLuaDir(context);
   const files: string[] = [];
@@ -980,11 +1044,9 @@ async function extractZip(context: common.Context, uri: string): Promise<Extract
       hilog.warn(DOMAIN, TAG, 'skip unsafe entry: %{public}s', e.raw);
       continue;
     }
-    // librime 只读 <userDataDir>/ 与 <sharedDataDir>/ 的根（方案、码表、*.custom.yaml）、
-    // 以及 opencc/ 子目录。包里方案若埋在更深一层（如 schemes/xxx.schema.yaml），原样落盘
-    // 就是"导入成功、方案却不出现"——真机上表现为「导入后无变化、也没报错」。
-    // 所以除 opencc/ 外一律压平到用户目录根（lua 已在上面单独处理）。
-    if (rel.includes('/') && !rel.startsWith('opencc/')) {
+    // 方案/补丁/语法模型/通用配置压平到用户目录根（lua 已在上面单独处理）；词库与
+    // 其他资源保留 zip 内相对路径（见 flattenZipEntry 注释），否则 import_tables 会断。
+    if (flattenZipEntry(rel, mainDictIds)) {
       const base: string = rel.substring(rel.lastIndexOf('/') + 1);
       if (base.length > 0 && base !== rel) {
         hilog.info(DOMAIN, TAG, 'flatten nested entry %{public}s -> %{public}s', rel, base);
@@ -1073,9 +1135,244 @@ function readRimeText(context: common.Context, rel: string): string {
   return '';
 }
 
-/** 校验方案依赖：dictionary 指向的码表、opencc 配置是否都在（用户目录与随包目录都算） */
-function validateSchemas(context: common.Context, ids: string[]): string[] {
+/** 把字典名规范成磁盘文件名（已带 .yaml/.txt 的保持原样） */
+function dictFileOf(name: string): string {
+  const t: string = name.trim();
+  if (t.endsWith('.yaml') || t.endsWith('.txt')) {
+    return t;
+  }
+  return `${t}.dict.yaml`;
+}
+
+/**
+ * 解析码表头部的 `import_tables:`（YAML 块序列，兼容引号、行尾注释、空行、行内 flow 写法）。
+ * 只做导入期依赖校验需要的轻量解析，不引 yaml 库。
+ */
+function parseImportTables(text: string): string[] {
+  const out: string[] = [];
+  const lines: string[] = text.split('\n');
+  let keyIndent: number = -1;
+  for (const rawLine of lines) {
+    const line: string = rawLine.replace(/\r$/, '');
+    const body: string = line.replace(/^[ \t]+/, '');
+    const indent: number = line.length - body.length;
+    const cleaned: string = stripComment(body).trimEnd();
+    if (cleaned.length === 0) {
+      continue; // 空行或纯注释行
+    }
+    if (keyIndent >= 0) {
+      const t: string = cleaned.trim();
+      // YAML 允许缩进序列（items 缩进更深）与「无缩进序列」（items 与 key 同级，以 '-' 开头）
+      if (indent > keyIndent || (indent === keyIndent && t.startsWith('-'))) {
+        if (t.startsWith('-')) {
+          const v: string = unquote(t.substring(1).trim());
+          if (v.length > 0) {
+            out.push(v);
+          }
+        }
+        continue;
+      }
+      keyIndent = -1; // 回到同级且不是序列项：import_tables 块结束，继续识别本行
+    }
+    const m: RegExpExecArray | null = /^import_tables\s*:\s*(.*)$/.exec(cleaned);
+    if (m === null) {
+      continue;
+    }
+    const inline: string = m[1].trim();
+    if (inline.length === 0) {
+      keyIndent = indent;
+    } else if (inline.startsWith('[')) {
+      const close: number = inline.lastIndexOf(']');
+      const inner: string = close > 1 ? inline.substring(1, close) : inline.substring(1);
+      for (const part of inner.split(',')) {
+        const v: string = unquote(part.trim());
+        if (v.length > 0) {
+          out.push(v);
+        }
+      }
+    } else if (!inline.startsWith('{')) {
+      const v: string = unquote(inline);
+      if (v.length > 0) {
+        out.push(v);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * 解析 schema 里的 `__include:` 目标文件名。
+ *
+ * 写法：`wanxiang_symbols:/symbol_table`、`default:/key_binder?`、`some.yaml`。
+ * librime 的 CreateReference 用第一个 `:` 切「资源 id : 本地路径」，末尾 `?` 是可选项标记；
+ * 资源 id 不含 `.yaml` 时 ToFilePath 会自动补 `.yaml`，所以这里去掉 `:路径` 与 `?` 后补后缀。
+ * 只解析标量或行内 flow 列表，不展开被 include 文件的内部 include。
+ */
+function parseIncludeTargets(text: string): string[] {
+  const out: string[] = [];
+  for (const rawLine of text.split('\n')) {
+    const body: string = rawLine.replace(/\r$/, '').replace(/^[ \t]+/, '');
+    const cleaned: string = stripComment(body).trim();
+    const m: RegExpExecArray | null = /^__include\s*:\s*(.+)$/.exec(cleaned);
+    if (m === null) {
+      continue;
+    }
+    const raw: string = unquote(m[1].trim());
+    if (raw.length === 0) {
+      continue;
+    }
+    const parts: string[] = raw.startsWith('[')
+      ? raw.replace(/^\[|\]$/g, '').split(',') : [raw];
+    for (const part of parts) {
+      let v: string = unquote(part.trim());
+      if (v.endsWith('?')) {
+        v = v.substring(0, v.length - 1);
+      }
+      const colon: number = v.indexOf(':');
+      if (colon >= 0) {
+        v = v.substring(0, colon);
+      }
+      v = v.trim();
+      if (v.length === 0) {
+        continue;
+      }
+      if (!v.endsWith('.yaml')) {
+        v = `${v}.yaml`;
+      }
+      if (out.indexOf(v) < 0) {
+        out.push(v);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * 解析 `schema/dependencies:` 里的方案 id 列表（YAML 块序列，也兼容行内 flow 列表）。
+ * 只在 `schema:` 块内识别，避免误吃别的同名键。
+ */
+function parseSchemaDependencies(text: string): string[] {
+  const out: string[] = [];
+  const lines: string[] = text.split('\n');
+  let inSchema: boolean = false;
+  let schemaIndent: number = -1;
+  let depIndent: number = -1;
+  for (const rawLine of lines) {
+    const line: string = rawLine.replace(/\r$/, '');
+    const body: string = line.replace(/^[ \t]+/, '');
+    const indent: number = line.length - body.length;
+    const cleaned: string = stripComment(body).trimEnd();
+    if (cleaned.length === 0) {
+      continue;
+    }
+    if (depIndent >= 0) {
+      const t: string = cleaned.trim();
+      if (indent > depIndent || (indent === depIndent && t.startsWith('-'))) {
+        if (t.startsWith('-')) {
+          const v: string = unquote(t.substring(1).trim());
+          if (v.length > 0) {
+            out.push(v);
+          }
+        }
+        continue;
+      }
+      depIndent = -1;
+    }
+    if (inSchema && indent <= schemaIndent) {
+      inSchema = false;
+    }
+    if (!inSchema) {
+      if (/^schema\s*:\s*$/.test(cleaned)) {
+        inSchema = true;
+        schemaIndent = indent;
+      }
+      continue;
+    }
+    const m: RegExpExecArray | null = /^dependencies\s*:\s*(.*)$/.exec(cleaned);
+    if (m === null) {
+      continue;
+    }
+    const inline: string = m[1].trim();
+    if (inline.length > 0) {
+      if (inline.startsWith('[')) {
+        const inner: string = inline.replace(/^\[|\]$/g, '');
+        for (const part of inner.split(',')) {
+          const v: string = unquote(part.trim());
+          if (v.length > 0) {
+            out.push(v);
+          }
+        }
+      }
+    } else {
+      depIndent = indent;
+    }
+  }
+  return out;
+}
+
+/**
+ * 导入期判一个码表文件是否存在：rime-user / rime-shared / 随包清单任一处命中，
+ * 或已有预编译的 `<name>.table.bin` 也算在（librime 会按源文件更新表）。
+ */
+function dictPresent(context: common.Context, file: string): boolean {
+  if (existsInRime(context, file) || bundledHas(context, file)) {
+    return true;
+  }
+  const base: string = file.endsWith('.dict.yaml')
+    ? file.substring(0, file.length - '.dict.yaml'.length) : file;
+  const bin: string = `${base}.table.bin`;
+  return existsInRime(context, bin) || bundledHas(context, bin);
+}
+
+/** 读码表文本：user/shared 优先，其次随包 rawfile（仅清单里存在的文件） */
+function readDictText(context: common.Context, rel: string): string {
+  const text: string = readRimeText(context, rel);
+  if (text.length > 0 || !bundledHas(context, rel)) {
+    return text;
+  }
+  try {
+    const raw = context.resourceManager.getRawFileContentSync(`rime/${rel}`);
+    return util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(raw.buffer));
+  } catch (e) {
+    return '';
+  }
+}
+
+/**
+ * 递归校验一个码表的 import_tables 闭包：缺失的 import 记入 missing，
+ * 存在的继续展开（防多层依赖）；visited 防止 A→B→A 的循环 import。
+ */
+function checkDictImports(context: common.Context, dictFile: string, missing: string[],
+  visited: Set<string>): void {
+  if (visited.has(dictFile)) {
+    return;
+  }
+  visited.add(dictFile);
+  const text: string = readDictText(context, dictFile);
+  if (text.length === 0) {
+    return;
+  }
+  for (const item of parseImportTables(text)) {
+    const file: string = dictFileOf(item);
+    if (!dictPresent(context, file)) {
+      const msg: string = `${dictFile} 缺 ${file}`;
+      if (missing.indexOf(msg) < 0) {
+        missing.push(msg);
+      }
+      continue;
+    }
+    checkDictImports(context, file, missing, visited);
+  }
+}
+
+/**
+ * 校验方案依赖：dictionary 指向的码表及其 import_tables 闭包、opencc 配置是否都在
+ * （用户目录、随包目录、随包清单都算）。importedDicts 为本次导入的 *.dict.yaml，
+ * 即使没被 schema 直接引用也要做闭包校验（如被 import_tables 引用）。
+ */
+function validateSchemas(context: common.Context, ids: string[], importedDicts: string[]): string[] {
   const missing: string[] = [];
+  const visited: Set<string> = new Set<string>();
   for (const id of ids) {
     const text: string = readRimeText(context, `${id}.schema.yaml`);
     if (text.length === 0) {
@@ -1092,15 +1389,42 @@ function validateSchemas(context: common.Context, ids: string[]): string[] {
       m = dRe.exec(text);
     }
     for (const d of dicts) {
-      const file: string = d.endsWith('.yaml') || d.endsWith('.txt') ? d : `${d}.dict.yaml`;
-      if (!existsInRime(context, file) && !bundledHas(context, file)) {
-        missing.push(`${id}.schema.yaml 缺 ${file}`);
+      const file: string = dictFileOf(d);
+      if (!dictPresent(context, file)) {
+        const msg: string = `${id}.schema.yaml 缺 ${file}`;
+        if (missing.indexOf(msg) < 0) {
+          missing.push(msg);
+        }
+        continue;
       }
+      checkDictImports(context, file, missing, visited);
     }
     const occ: string = scalar(text, 'opencc_config');
     if (occ.length > 0 && !existsInRime(context, `opencc/${occ}`) && !bundledHas(context, `opencc/${occ}`)) {
       missing.push(`${id}.schema.yaml 缺 opencc/${occ}`);
     }
+    // __include 目标文件缺失会让 SchemaRegistry::Create 返回空 → 部署整体失败
+    for (const inc of parseIncludeTargets(text)) {
+      if (!existsInRime(context, inc) && !bundledHas(context, inc)) {
+        const msg: string = `${id}.schema.yaml 缺 ${inc}`;
+        if (missing.indexOf(msg) < 0) {
+          missing.push(msg);
+        }
+      }
+    }
+    // schema/dependencies 里的方案 id：缺失只影响功能不阻断部署，一并提示
+    for (const dep of parseSchemaDependencies(text)) {
+      const depFile: string = dep.endsWith('.yaml') ? dep : `${dep}.schema.yaml`;
+      if (!existsInRime(context, depFile) && !bundledHas(context, depFile)) {
+        const msg: string = `${id}.schema.yaml 缺 ${depFile}`;
+        if (missing.indexOf(msg) < 0) {
+          missing.push(msg);
+        }
+      }
+    }
+  }
+  for (const d of importedDicts) {
+    checkDictImports(context, d, missing, visited);
   }
   return missing;
 }
@@ -1607,10 +1931,14 @@ export async function importSchemeFiles(context: common.Context, uris: string[])
 
   // 落盘校验：解压/拷贝"成功"但文件是 0 字节时（存储不足、源文件被占用），
   // 后面 scanSchemas 不会列它，用户看到的就是「导入后没变化」——这里明确报出来。
+  // .gram 语法模型文件额外要求 ≥32 字节（不足说明文件已损坏或不完整）。
   for (const n of written) {
     try {
-      if (fs.statSync(`${dir}/${n}`).size <= 0) {
+      const sz: number = fs.statSync(`${dir}/${n}`).size;
+      if (sz <= 0) {
         report.missing.push(`${n} 落盘为空（可能存储空间不足），请重试`);
+      } else if (n.toLowerCase().endsWith('.gram') && sz < 32) {
+        report.missing.push(`${n} 语法模型文件太小（${sz} 字节），可能已损坏`);
       }
     } catch (e) {
       report.missing.push(`${n} 未落盘，请重试`);
@@ -1630,7 +1958,8 @@ export async function importSchemeFiles(context: common.Context, uris: string[])
       ids.push(base);
     }
   }
-  report.missing = report.missing.concat(validateSchemas(context, ids));
+  const importedDicts: string[] = written.filter((n: string) => n.toLowerCase().endsWith('.dict.yaml'));
+  report.missing = report.missing.concat(validateSchemas(context, ids, importedDicts));
 
   if (ids.length > 0) {
     // 落盘后立刻确认「导入写到的根」= 「引擎会读的根」（2026-12-15 现场出现两边分叉）
@@ -1664,13 +1993,37 @@ export async function importSchemeFiles(context: common.Context, uris: string[])
    * package.loaded 缓存，重新部署也不会重新加载脚本，需要重启扩展进程才换成新版本。
    */
   const deployInputs: string[] = written.filter((n: string) => isDeployInput(n));
+  const gramFiles: string[] = written.filter((n: string) => n.toLowerCase().endsWith('.gram'));
+  // 检测导入的方案是否依赖语法模型（.schema.yaml 中包含 grammar: 字段）。
+  // 分批导入（先 gram 后方案）时 gramFiles 为空但仍需跳过部署，
+  // 因为万向方案依赖的 octagram 插件在 workspace_update 期间无法完成编译。
+  let grammarSchema: boolean = false;
+  if (gramFiles.length === 0) {
+    for (const n of written) {
+      if (n.toLowerCase().endsWith('.schema.yaml') || n.toLowerCase().endsWith('.custom.yaml')) {
+        try {
+          const content: string = fs.readTextSync(`${userDir(context)}/${n}`);
+          if (content.indexOf('grammar:') >= 0) {
+            grammarSchema = true;
+            break;
+          }
+        } catch (e) {
+          // can't read
+        }
+      }
+    }
+  }
   const needDeploy: boolean = deployInputs.length > 0;
-  if (needDeploy) {
+  // .gram 语法模型文件与方案（含 grammar: 引用的方案）不触发全量部署：
+  // 全量部署会删掉已有方案的 build/default.yaml 导致内置方案也失效（2026-12-22 万象 #01）。
+  const skipDeployForGram: boolean = (gramFiles.length > 0 || grammarSchema) && deployInputs.length > 0;
+  if (needDeploy && !skipDeployForGram) {
     requestRedeploy(context);
   }
   report.ok = report.missing.length === 0 && report.conflicts.length === 0;
   const names: string[] = report.schemas.map((s: SchemaEntry) => s.label);
   const luaNote: string = report.lua.length > 0 ? `，lua 脚本 ${report.lua.length} 个` : '';
+  const gramNote: string = gramFiles.length > 0 ? `，语法模型 ${gramFiles.join('、')}` : '';
   const conflictNote: string = report.conflicts.length > 0
     ? `；${report.conflicts.length} 个方案与内置同名（${report.conflicts.join('、')}），已跳过不覆盖`
     : '';
@@ -1678,18 +2031,22 @@ export async function importSchemeFiles(context: common.Context, uris: string[])
   const bareTxt: number = written.filter((n: string) => n.toLowerCase().endsWith('.txt') && !isDocFile(n)).length;
   const txtNote: string = (bareTxt > 0 && !needDeploy) ? `另有 ${bareTxt} 个 .txt；若是码表请手动点「重新部署」。` : '';
   if (report.missing.length > 0) {
-    report.message = `已导入 ${report.imported.length} 个文件${luaNote}，但有 ${report.missing.length} 处依赖缺失，` +
+    report.message = `已导入 ${report.imported.length} 个文件${luaNote}${gramNote}，但有 ${report.missing.length} 处依赖缺失，` +
       '部署会失败；补齐后再点「重新部署」。';
   } else if (!needDeploy) {
     if (report.lua.length > 0) {
-      report.message = `已导入 lua 脚本 ${report.lua.length} 个（不重建码表，无需部署）。` +
+      report.message = `已导入 lua 脚本 ${report.lua.length} 个${gramNote}（不重建码表，无需部署）。` +
         '若脚本与已加载的模块同名，重启输入法后生效。';
+    } else if (gramFiles.length > 0) {
+      report.message = `已导入语法模型 ${gramFiles.join('、')}，切换到对应方案即可生效。`;
     } else {
       report.message = `已导入 ${report.imported.length} 个文件，没有需要部署的内容。`;
     }
     report.message = report.message + txtNote;
   } else {
-    report.message = `已导入 ${report.imported.length} 个文件${luaNote}，已触发部署。当前方案：${names.join('、')}；` +
+    report.message = `已导入 ${report.imported.length} 个文件${luaNote}${gramNote}，` +
+      (skipDeployForGram ? '方案依赖语法模型，切换到对应方案时按需编译。' : '已触发部署。') +
+      `当前方案：${names.join('、')}；` +
       '在设置页「输入方案」里选择后即可使用。';
   }
   if (needDeploy && ids.length === 0) {

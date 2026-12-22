@@ -1159,8 +1159,11 @@ class RimeEngineImpl {
     // 这一行（单行 ≤200 字符）加上 deploy artifacts 就是判据，不用再翻大段日志。
     hilog.info(DOMAIN, TAG, 'deploy schema list: %{public}s lazyPending=[%{public}s] userSchemaFiles=%{public}d',
       this.schemaListSourceSummary(), this.lazyPendingIds(userDir).join(','), this.countUserSchemaFiles(userDir));
+    // 保护带：先备份上次可用的 build 并打 marker（必须在 staleListedIds 之前，
+    // 否则备份的是已被删除的空 build，回滚时恢复空备份 → 所有方案产物丢失）。
+    beginDeployGuard(userDir);
     // 补丁里有、build/default.yaml 里没有的方案：不是产物缺失，而是本次部署没编译它。
-    // 先删掉 build/default.yaml 逼 librime 重新合并配置（ConfigFileUpdate 只在
+    // 删掉 build/default.yaml 逼 librime 重新合并配置（ConfigFileUpdate 只在
     // 「读不到/版本或时间戳变化」时重写，补丁新增项本身不会触发重写）。
     const stale: string[] = this.staleListedIds(userDir);
     if (stale.length > 0) {
@@ -1169,9 +1172,6 @@ class RimeEngineImpl {
         this.listedSchemas().join(','), this.buildIdsText(userDir), stale.join(','));
       this.removeFile(`${userDir}/build/default.yaml`);
     }
-    // 保护带：先备份上次可用的 build 并打 marker。失败或被打断都能回到可用状态，
-    // 不再出现「部署失败 → 停在半成品 build → 打字没候选 → 只能重启碰运气」。
-    beginDeployGuard(userDir);
     panelStorage.setOrCreate(KEY_STATUS, '部署中…（首次约需 2 分钟）');
     // 进度提示：deployEngine 是同步阻塞的（真机实测一次部署 40~60s 才 resolve），
     // 中间 JS 线程可以跑定时器 —— 用它显示已耗时，用户能看到"还在动"。
@@ -1375,7 +1375,9 @@ class RimeEngineImpl {
     const gaps: string[] = [];
     const buildDefault: string = `${userDir}/build/default.yaml`;
     let text: string = '';
-    if (this.fileSize(buildDefault) < 64) {
+    const bdSize: number = this.fileSize(buildDefault);
+    hilog.info(DOMAIN, TAG, 'deploy gaps: buildDefault=%{public}d bytes', bdSize);
+    if (bdSize < 64) {
       gaps.push('build/default.yaml 缺失或过小');
     } else {
       try {
@@ -1395,6 +1397,8 @@ class RimeEngineImpl {
     // 全量查——判据失效时宁可多报，也不能静默跳过全部检查。
     const buildIds: string[] = this.schemaIdsInText(text);
     const judgeIds: string[] = buildIds.length > 0 ? buildIds : this.listedSchemas();
+    hilog.info(DOMAIN, TAG, 'deploy gaps judge: buildIds=[%{public}s] judgeIds=[%{public}s]',
+      buildIds.join(','), judgeIds.join(','));
     if (buildIds.length === 0) {
       hilog.info(DOMAIN, TAG, 'deploy judge: build/default.yaml 无可用 schema_list，按 listed=[%{public}s] 全量查',
         judgeIds.join(','));
@@ -1415,12 +1419,21 @@ class RimeEngineImpl {
       if (!hasSource) {
         continue;
       }
-      if (this.fileSize(`${userDir}/build/${id}.schema.yaml`) >= 32) {
+      // 诊断：记录每个 schema 的 build 产物
+      const bSchema: number = this.fileSize(`${userDir}/build/${id}.schema.yaml`);
+      const bPrism: number = this.fileSize(`${userDir}/build/${id}.prism.bin`);
+      const bTable: number = this.fileSize(`${userDir}/build/${id}.table.bin`);
+      const dDict: number = this.fileSize(`${userDir}/${id}.dict.yaml`);
+      hilog.info(DOMAIN, TAG, 'deploy diag schema=%{public}s src=%{public}d build_schema=%{public}d prism=%{public}d table=%{public}d dict=%{public}d',
+        id, hasSource ? 1 : 0, bSchema, bPrism, bTable, dDict);
+      if (bSchema >= 32) {
         continue;
       }
       // 懒待编译（随包、但默认不登记的方案，如 double_pinyin_fuzhu）：按设计这次部署
       // **不会**产出它，用户首次选中时才有自己的编译流程。判它缺失会让部署永远失败。
-      if (this.isLazyPending(id, userDir)) {
+      // 导入方案（有源文件但不在内置清单）：同样不参与全量部署，只在首次切换时编译。
+      const imported: boolean = hasSource && BUILTIN_SCHEMA_IDS.indexOf(id) < 0;
+      if (this.isLazyPending(id, userDir) || imported) {
         pending.push(id);
       } else {
         missingBuilt.push(id);
@@ -1430,6 +1443,8 @@ class RimeEngineImpl {
       hilog.info(DOMAIN, TAG, '未编译方案(待懒编译) lazyPending=[%{public}s] [log only, not a failure]', pending.join(','));
     }
     if (missingBuilt.length > 0) {
+      hilog.info(DOMAIN, TAG, 'deploy gaps: missingBuilt=[%{public}s]',
+        missingBuilt.join(','));
       gaps.push('未编译方案(缺失) ' + missingBuilt.join(','));
     }
     return gaps;
@@ -1497,7 +1512,8 @@ class RimeEngineImpl {
       if (buildIds.indexOf(id) >= 0 || out.indexOf(id) >= 0) {
         continue;
       }
-      if (!this.schemaSourcePresent(id, userDir) || this.isLazyPending(id, userDir)) {
+      if (!this.schemaSourcePresent(id, userDir) || this.isLazyPending(id, userDir) ||
+          BUILTIN_SCHEMA_IDS.indexOf(id) < 0) {
         continue;
       }
       out.push(id);
