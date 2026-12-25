@@ -5,6 +5,12 @@
 
 ## 构建与设备
 
+> **本机（鸿蒙 2in1，serial `127.0.0.1:<port>`）一律用迁移后的命令，不跑 `.ps1`**：
+> 构建 `devecocli build --build-mode debug`；装机启动 `devecocli run --skip-build --device 127.0.0.1:<port>`；
+> 日志 `devecocli log --keyword <k> --from 10m`；UI `devecocli ui ...`；静态测试 `python3 scripts/test-candidate-paging.py`。
+> 完整对照与迁移状态见 [`docs/本机脚本迁移对照.md`](docs/本机脚本迁移对照.md)（未迁移的 `.ps1` 标 ⏳，用 devecocli 替代的标 🔁）。
+> 下面的 PowerShell 命令仅用于 Windows 打包机或历史兼容。
+
 ```powershell
 # 构建（互斥锁，双方/多代理并行时必须用 serialized）
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-serialized.ps1 -Task assembleHap -Mode release
