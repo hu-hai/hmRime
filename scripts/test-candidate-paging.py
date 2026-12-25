@@ -1,0 +1,409 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+HarmonyOS-side port of scripts/test-candidate-paging.ps1.
+
+Why: the old regression gate is PowerShell (Windows only). This port runs on the
+HarmonyOS PC / any host with python3 + node (node needs --experimental-strip-types,
+v22+). It keeps the core behavioural test (slice the real paging methods out of
+RimeEngine.ets and exercise them against a fake RimeContext with node) and the
+active static invariants, and adds the 2026-12-25 schema-registry invariants.
+
+Usage:  python3 scripts/test-candidate-paging.py
+Exit:   0 = all PASS, 1 = failures printed.
+"""
+import os
+import re
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FAILS = []
+
+
+def read(rel):
+    with open(os.path.join(ROOT, rel), encoding='utf-8') as f:
+        return f.read()
+
+
+def check(cond, msg):
+    if not cond:
+        FAILS.append(msg)
+
+
+def has(text, needle, msg):
+    check(needle in text, msg)
+
+
+def hasnot(text, needle, msg):
+    check(needle not in text, msg)
+
+
+def section(name):
+    print('--- ' + name)
+
+
+# ---------------------------------------------------------------- core paging test (node)
+def run_node_paging():
+    section('candidate paging (node, sliced from RimeEngine.ets)')
+    engine = read('entry/src/main/ets/common/RimeEngine.ets')
+
+    m = re.search(r'(?ms)^export interface CandidatePage \{.*?^\}', engine)
+    if not m:
+        FAILS.append('CandidatePage interface not found')
+        return
+    iface = m.group(0)
+
+    start = engine.find('  limit(): number')
+    end = engine.find('  ensureReady(', start)
+    if start < 0 or end < 0:
+        FAILS.append('paging method markers not found')
+        return
+    body = engine[start:end]
+    for marker in ('pageNext', 'pagePrev', 'selectFromDigit', 'selectAt', 'buildView'):
+        if marker not in body:
+            FAILS.append('paging slice missing ' + marker)
+    for gone in ('windowOffset', 'pageTexts', 'firstIndex', 'syncBuffer', 'resetView'):
+        if gone in body:
+            FAILS.append("stale buffer reference '%s' came back" % gone)
+
+    ps = engine.find('  selectFromPanel(index: number): void {')
+    if ps < 0:
+        FAILS.append('selectFromPanel not found')
+        return
+    pe = engine.find('\n  }', ps)
+    if pe < 0:
+        FAILS.append('selectFromPanel end not found')
+        return
+    panel = engine[ps:pe + 4]
+
+    stub = STUB
+    tests = TESTS
+    content = iface + '\n' + stub + panel + '\n' + body + '\n}\n' + tests
+
+    tmpdir = os.path.join(ROOT, 'scripts', '.tmp')
+    os.makedirs(tmpdir, exist_ok=True)
+    tmp = os.path.join(tmpdir, 'candidate-paging-test.ts')
+    with open(tmp, 'w', encoding='utf-8') as f:
+        f.write(content)
+    try:
+        r = subprocess.run(
+            ['node', '--experimental-strip-types', '--no-warnings', tmp],
+            cwd=ROOT, capture_output=True, text=True)
+        out = (r.stdout or '') + (r.stderr or '')
+        if r.returncode != 0 or 'ALL CANDIDATE-PAGING TESTS PASSED' not in out:
+            FAILS.append('node paging test failed (exit %d):\n%s' % (r.returncode, out.strip()[:2000]))
+        else:
+            print(out.strip().splitlines()[-1])
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
+# ---------------------------------------------------------------- static invariants
+def run_static():
+    engine = read('entry/src/main/ets/common/RimeEngine.ets')
+    ext = read('entry/src/main/ets/inputmethod/InputMethodExtAbility.ets')
+    layout = read('entry/src/main/ets/common/KeyboardLayout.ets')
+    bus = read('entry/src/main/ets/common/KeyboardBus.ets')
+    status = read('entry/src/main/ets/inputmethod/pages/StatusBar.ets')
+    skin = read('entry/src/main/ets/common/Skin.ets')
+    settings = read('entry/src/main/ets/pages/Settings.ets')
+    schemes = read('entry/src/main/ets/common/SchemeImport.ets')
+    registry = read('entry/src/main/ets/common/SchemaRegistry.ets')
+
+    section('paging guards (2026-12-25: Ctrl+` menu can page)')
+    has(engine, '(cur.preedit.length === 0 && cur.candidates.length === 0)', 'pageNext/pagePrev must allow candidates without preedit')
+    has(ext, '(sym === XK_COMMA || sym === XK_PERIOD) && RimeEngine.context().candidates.length > 0',
+        'comma/period paging must be gated by candidates, not preedit')
+    hasnot(ext, 'XK_SEMICOLON', 'semicolon must keep punctuator behaviour')
+    hasnot(read('entry/src/main/resources/rawfile/rime/default.yaml'), 'paging_with_comma_period',
+            'rime key_binder must not page on comma/period')
+
+    section('schema registry / consistency (2026-12-25)')
+    has(registry, 'export function reconcileSchemas(', 'SchemaRegistry: reconcileSchemas missing')
+    has(registry, 'export function currentEffectiveSchema(', 'SchemaRegistry: currentEffectiveSchema missing')
+    has(registry, 'function rawfileSchemaText(', 'SchemaRegistry: rawfileSchemaText missing')
+    has(registry, 'previously_selected_schema', 'SchemaRegistry must read user.yaml previously_selected_schema')
+    has(schemes, 'function schemaRecords(', 'SchemeImport: schemaRecords helper missing')
+    has(schemes, 'export function allSchemaEntries(', 'SchemeImport: allSchemaEntries missing')
+    has(schemes, 'export function scanSchemas(', 'SchemeImport: scanSchemas missing')
+    has(settings, 'allSchemaEntries(this.ctx)', 'settings page must use allSchemaEntries')
+    has(engine, 'setActiveSchema(', 'RimeEngine must set registry active on switch')
+    has(engine, 'private async applySavedModes', 'RimeEngine: applySavedModes missing')
+
+    section('candidate preedit / host preview')
+    has(ext, 'private previewOk: boolean = false;', 'host preview must stay disabled (panel-only preedit)')
+
+    section('keyboard layers')
+    sym_start = layout.find('export function buildSymbolRows')
+    sym_end = layout.find('export const KEY_HEIGHT_VP')
+    check(sym_start >= 0 and sym_end >= 0, 'symbol layer markers not found')
+    if sym_start >= 0 and sym_end >= 0:
+        sym = layout[sym_start:sym_end]
+        has(sym, "'1', '2', '3', '4', '5', '6', '7', '8', '9', '0'", 'symbol layer must start with a digit row')
+        has(sym, 'return [r0, r1, r2, r3, r4]', 'symbol layer must have 5 rows')
+    has(ext, 'requestKeyboardLayer(!numeric)', 'extension must switch keyboard layer by input pattern')
+    has(ext, 'if (p !== this.lastPattern)', 'layer push must be gated by input pattern change')
+    has(ext, 'this.lastPattern = -1;', 'inputStart must reset lastPattern')
+    has(ext, 'if (wasKeyboard) {', 'forceHidePanel must restore candidate panel size')
+    has(bus, 'let wantedLetterLayer: boolean = true;', 'keyboard bus must remember wanted layer')
+    has(bus, '  h(wantedLetterLayer);', 'registerKeyboardLayerHandler must replay wanted layer')
+    has(bus, '  wantedLetterLayer = letterLayer;', 'requestKeyboardLayer must store wanted layer')
+
+    section('soft keyboard gate')
+    has(layout, 'export const SOFT_KEYBOARD_ENABLED: boolean = false;', 'soft keyboard must stay disabled')
+    has(ext, 'if (!SOFT_KEYBOARD_ENABLED) {', 'extension entry points must be guarded')
+    has(status, 'if (SOFT_KEYBOARD_ENABLED) {', 'status bar keyboard chip must be gated')
+
+    section('keycode fallback')
+    has(ext, 'return this.keyCodeToSym(code);', 'toKeysym must fall back to keyCodeToSym')
+
+    section('schema restore / switch')
+    has(engine, 'await this.restoreSchema(s.schema)', 'restoreSchema must be awaited')
+    check(re.search(r'(?s)private async switchSchema\(.*?attempt < 2', engine) is not None, 'schema switch needs 2 retries')
+    check(re.search(r'(?s)private async switchSchema\(.*?await this\.sleep\(200\)', engine) is not None, 'schema switch needs 200ms gap')
+    check(re.search(r'(?s)private deployGuardSchemas\(.*?currentSettings\(\)\.schema', engine) is not None, 'deploy guard must include wanted schema')
+    has(engine, 'this.deployGuardSchemas(userDir)', 'deployGuardSchemas not wired')
+    has(engine, 'private schemaSourcePresent(', 'schemaSourcePresent missing')
+    check(len(re.findall(r'this\.reportSchemaSwitchFailure\(', engine)) >= 2, 'schema switch failure must be reported from both paths')
+    has(engine, '方案「', 'failure message must be user visible')
+
+    section('skin panel')
+    has(skin, 'export function saveSkinText(', 'Skin.ets: saveSkinText missing')
+    has(skin, 'export function writeSkinRaw(', 'Skin.ets: writeSkinRaw missing')
+    has(skin, 'export function skinText(', 'Skin.ets: skinText missing')
+    has(skin, 'export const DEFAULT_SKIN_ID: string = \'harmony_ink_light\';', 'Skin.ets: DEFAULT_SKIN_ID missing')
+    has(settings, 'writeSkinRaw(this.ctx', 'Settings.ets: skin save must write raw YAML')
+    hasnot(settings, 'saveSkinText(this.ctx', 'Settings.ets: skin save must not re-serialize')
+
+    section('builtin / fuzhu packaging')
+    bm = re.search(r'export const BUILTIN_SCHEMAS: SchemaEntry\[\] = \[(.*?)\];', schemes, re.S)
+    check(bm is not None, 'BUILTIN_SCHEMAS array not found')
+    if bm:
+        ids = re.findall(r"id:\s*'([A-Za-z0-9_]+)'", bm.group(1))
+        check(len(ids) == 2, 'BUILTIN_SCHEMAS should have 2 items, got %s' % ','.join(ids))
+        for need in ('luna_pinyin', 'double_pinyin'):
+            check(need in ids, 'BUILTIN_SCHEMAS missing ' + need)
+        check('double_pinyin_fuzhu' not in ids, 'BUILTIN_SCHEMAS must not contain fuzhu')
+    raw_dir = os.path.join(ROOT, 'entry/src/main/resources/rawfile/rime')
+    fuzhu = [n for n in os.listdir(raw_dir) if 'fuzhu' in n]
+    check(len(fuzhu) == 0, 'rawfile/rime still has fuzhu files: %s' % ','.join(fuzhu))
+
+    section('MANIFEST consistency')
+    import json
+    man = json.loads(read('entry/src/main/resources/rawfile/rime/MANIFEST.json'))
+    files = man.get('files', [])
+    check(len(files) > 0, 'MANIFEST.files empty')
+    check(not any('fuzhu' in f for f in files), 'MANIFEST.files still lists fuzhu')
+    missing = [f for f in files if not os.path.exists(os.path.join(raw_dir, f))]
+    check(not missing, 'MANIFEST.files lists missing files: %s' % ','.join(missing))
+    disk = []
+    for dirpath, _, names in os.walk(raw_dir):
+        for n in names:
+            if n.endswith('.yaml') or n.endswith('.lua') or n.endswith('.txt'):
+                rel = os.path.relpath(os.path.join(dirpath, n), raw_dir).replace('\\', '/')
+                disk.append(rel)
+    unlisted = [f for f in disk if f not in files]
+    check(not unlisted, 'rawfile/rime has files not in MANIFEST.files: %s' % ','.join(unlisted))
+    dh = man.get('dataHash', '')
+    check(re.fullmatch(r'[0-9a-f]{64}', dh) is not None, 'MANIFEST.dataHash must be 64 lowercase hex')
+    if re.fullmatch(r'[0-9a-f]{64}', dh):
+        expect = 'd' + dh[:12]
+        check(man.get('dataVersion') == expect, 'MANIFEST.dataVersion should be %s, got %s' % (expect, man.get('dataVersion')))
+
+
+# ---------------------------------------------------------------- embedded TS (verbatim from .ps1)
+STUB = r"""
+import assert from 'node:assert/strict';
+
+// ---- napi / hilog stubs (the extracted code calls these bare) ----
+const MAX_PAGE_SIZE = 9;
+const hilog = { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} };
+
+let enginePages = [];
+let enginePage = 0;
+let selected = -1;
+let processKeys = 0;
+let panelled = -1;
+
+function cur() { return enginePages[enginePage] ?? []; }
+
+const processKey = (code, _mask) => {
+  processKeys++;
+  if (code === 0xFF56) {
+    if (enginePage >= enginePages.length - 1) { return false; }
+    enginePage++;
+    return true;
+  }
+  if (code === 0xFF55) {
+    if (enginePage <= 0) { return false; }
+    enginePage--;
+    return true;
+  }
+  return false;
+};
+
+const PAGE = 9;
+
+const selectCandidateOnCurrentPage = (k) => {
+  if (k < 0 || k >= cur().length) { return false; }
+  selected = k;
+  panelled = enginePage * PAGE + k;
+  return true;
+};
+
+class Fake {
+  ready = true;
+  candidateLimit = 5;
+  publishes = 0;
+  preedit = '';
+  lastErrorText = '';
+
+  context() {
+    return {
+      preedit: this.preedit,
+      page: enginePage,
+      isLastPage: enginePage >= enginePages.length - 1,
+      candidates: cur().map((c) => ({ text: c.text, comment: c.comment }))
+    };
+  }
+  publish() { this.publishes++; }
+  flushCommit() { }
+"""
+
+TESTS = r"""
+
+function pageOf(n, prefix) {
+  const out = [];
+  for (let i = 1; i <= n; i++) { out.push({ text: prefix + i }); }
+  return out;
+}
+
+function load(pages, limit) {
+  enginePages = pages;
+  enginePage = 0;
+  selected = -1;
+  processKeys = 0;
+  const f = new Fake();
+  f.preedit = 'ni';
+  if (limit !== undefined) { f.setCandidateLimit(limit); }
+  return f;
+}
+
+const f = load([pageOf(5, 'c'), pageOf(4, 'd')]);
+const v1 = f.view();
+assert.deepEqual(v1.candidates, ['c1', 'c2', 'c3', 'c4', 'c5']);
+assert.equal(v1.page, 0);
+assert.equal(v1.hasPrev, false);
+assert.equal(v1.hasMore, true);
+
+const p2 = f.pageNext();
+assert.equal(enginePage, 1, 'pageNext must move the engine page');
+assert.equal(p2.page, 1);
+assert.deepEqual(p2.candidates, ['d1', 'd2', 'd3', 'd4']);
+assert.equal(p2.hasMore, false);
+assert.equal(p2.hasPrev, true);
+assert.equal(f.publishes, 1, 'pageNext must publish the new page once');
+assert.equal(processKeys, 1);
+
+assert.equal(f.pageNext(), null);
+assert.equal(enginePage, 1);
+
+const p1 = f.pagePrev();
+assert.equal(enginePage, 0);
+assert.deepEqual(p1.candidates, ['c1', 'c2', 'c3', 'c4', 'c5']);
+assert.equal(f.publishes, 2);
+
+assert.equal(f.pagePrev(), null);
+assert.equal(enginePage, 0);
+
+selected = -1;
+assert.equal(f.selectFromDigit(2), true);
+assert.equal(selected, 1);
+selected = -1;
+assert.equal(f.selectFromDigit(9), false);
+assert.equal(f.selectFromDigit(0), false);
+
+enginePage = 1;
+selected = -1;
+assert.equal(f.selectFromDigit(1), true);
+assert.equal(selected, 0);
+selected = -1;
+assert.equal(f.selectFromDigit(5), false);
+
+const g = load([pageOf(5, 'c')]);
+g.preedit = '';
+selected = -1;
+assert.equal(g.selectFromDigit(1), false);
+
+const h = load([pageOf(5, 'c')]);
+h.preedit = '';
+assert.equal(h.pageNext(), null);
+assert.equal(processKeys, 0);
+
+const k = load([pageOf(9, 'c')], 9);
+const v9 = k.view();
+assert.equal(v9.candidates.length, 9);
+assert.equal(v9.hasMore, false);
+
+const m = load([pageOf(5, 'c')], 99);
+assert.equal(m.limit(), 9);
+m.setCandidateLimit(0);
+assert.equal(m.limit(), 1);
+
+const q = load([pageOf(3, 'c')]);
+q.setCandidateLimit(3);
+assert.equal(q.publishes, 1);
+
+const n = load([pageOf(5, 'c'), pageOf(4, 'd')]);
+const n2 = n.pageNext();
+assert.deepEqual(n2.candidates, ['d1', 'd2', 'd3', 'd4']);
+selected = -1;
+assert.equal(n.selectFromDigit(4), true);
+assert.equal(selected, 3);
+
+const stale = load([pageOf(9, 'c'), pageOf(9, 'd')], 5);
+assert.equal(stale.view().candidates.length, 5);
+assert.equal(stale.pageNext(), null);
+assert.equal(enginePage, 0);
+assert.equal(stale.pagePrev(), null);
+assert.equal(stale.selectFromDigit(6), false);
+assert.equal(stale.selectFromDigit(5), true);
+
+const synced = load([pageOf(5, 'c'), pageOf(5, 'd')], 5);
+assert.equal(synced.pageNext().page, 1);
+
+const p = load([pageOf(5, 'c'), pageOf(5, 'd')]);
+selected = -1;
+p.selectFromPanel(2);
+assert.equal(selected, 2);
+selected = -1;
+p.selectFromPanel(5);
+assert.equal(selected, -1);
+
+const pageTwo = load([pageOf(5, 'c'), pageOf(5, 'd')]);
+enginePage = 1;
+panelled = -1;
+assert.equal(pageTwo.selectFromDigit(1), true);
+assert.equal(panelled, 9);
+
+console.log('ALL CANDIDATE-PAGING TESTS PASSED');
+"""
+
+
+def main():
+    run_node_paging()
+    run_static()
+    if FAILS:
+        print('\nFAILED:')
+        for f in FAILS:
+            print('  - ' + f)
+        sys.exit(1)
+    print('\nALL HARMONY CANDIDATE-PAGING TESTS PASSED')
+
+
+if __name__ == '__main__':
+    main()

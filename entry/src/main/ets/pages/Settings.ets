@@ -23,7 +23,8 @@ import { exportUserDict } from '../common/Backup';
 import { UserDictRequest, UserDictResult, writeRequest, readResult, saveImportText } from '../common/UserDict';
 import { scanSchemas, pickSchemeFiles, importSchemeFiles, ImportReport, SchemaEntry, removeSchema,
   friendlyImportError, pickConfigFile, importConfigFile, fileNameFromUri, ConfigImportResult,
-  bundledSchemas, BundledSchema, BUILTIN_SCHEMA_IDS } from '../common/SchemeImport';
+  bundledSchemas, BundledSchema, allSchemaEntries } from '../common/SchemeImport';
+import { prepareSharedDir } from '../common/SharedDir';
 import { util } from '@kit.ArkTS';
 import { readTextOrEmpty } from '../common/RimeConfigWriter';
 import fs from '@ohos.file.fs';
@@ -109,6 +110,10 @@ struct Settings {
   @State userDictHint: string = '';
   /** 输入方案列表（含导入的外部方案；空则回落到内置 SCHEMAS） */
   @State schemas: SchemaEntry[] = [];
+  /** 全量方案（内置+随包+导入），统一列表渲染用 */
+  @State allSchemas: SchemaEntry[] = [];
+  /** 当前实际生效的方案 id（注册表镜像，引擎为权威） */
+  @State activeSchemaId: string = '';
   /**
    * 随包但还没部署的方案（rawfile 里有、部署目录里没有，scanSchemas 扫不到）。
    * 例如「笔画」：设置页在扩展进程之外，看不到扩展进程的部署目录，只能靠 engine-data
@@ -182,8 +187,15 @@ struct Settings {
       adoptSettings(next);
       this.reload();
     });
-    requestSettings();
-    this.reload();
+    // 先解析共享沙箱（data-group-id），再读设置：否则会先读私有根（filesDir）里的旧文件，
+    // 与扩展进程（组目录）看到的不一致 —— 真机「当前方案显示 cangjie5、实际是自然码」就是这。
+    prepareSharedDir(this.ctx).then(() => {
+      requestSettings();
+      this.reload();
+    }).catch(() => {
+      requestSettings();
+      this.reload();
+    });
     // 诊断用：setup() 注册模块后查 lua_translator / lua_filter 是否在 registry 里。
     // 原在 EntryAbility.onCreate 做（那时属"同意前动引擎"）；现在无隐私门槛，直接在启动段执行。
     try {
@@ -248,7 +260,8 @@ struct Settings {
   }
 
   private reload(): void {
-    const s: RimeSettings = loadSettings(this.ctx);
+    // force=true：以本页自己的设置文件为准，不被扩展进程发来的旧快照（adoptSettings 覆盖的 cache）盖掉
+    const s: RimeSettings = loadSettings(this.ctx, true);
     this.candidateLimit = s.candidateLimit;
     this.fontSize = s.fontSize;
     this.darkMode = s.darkMode;
@@ -284,6 +297,11 @@ struct Settings {
   private refreshSchemas(): void {
     // 随包未部署的方案是异步取的（要读 rawfile），先不阻塞已部署列表的同步渲染
     this.refreshBundledSchemas();
+    // 统一列表：内置+随包+导入全量，带来源/状态
+    this.allSchemas = allSchemaEntries(this.ctx);
+    // 「当前」以本页设置文件（reload 刚 force 读过）的 schema 为准：设置进程和引擎可能不共用
+    // 同一个 rime 根，注册表里的 active 可能是另一份旧值（真机：显示 cangjie5、实际自然码）。
+    this.activeSchemaId = this.schemaId;
     const found: SchemaEntry[] = scanSchemas(this.ctx);
     if (found.length === 0) {
       this.schemas = SCHEMAS.filter((sc: SchemaInfo) => ENABLED_SCHEMAS.indexOf(sc.id) >= 0)
@@ -1058,10 +1076,10 @@ struct Settings {
     this.phrasesHint = `共 ${countPhrases(this.phrasesText)} 条`;
   }
 
-  /** 长按方案：确认后删除（内置方案不可删） */
+  /** 长按方案：确认后删除（只有导入方案可删） */
   private confirmRemoveSchema(sc: SchemaEntry): void {
-    if (BUILTIN_SCHEMA_IDS.indexOf(sc.id) >= 0) {
-      this.hint = `${sc.label} 是内置方案，不能删除`;
+    if (sc.source !== 'imported') {
+      this.hint = `${sc.label} 是${sc.source === 'bundled' ? '随包' : '内置'}方案，不能删除`;
       return;
     }
     if (sc.id === this.schemaId) {
@@ -1157,15 +1175,72 @@ struct Settings {
     return out;
   }
 
-  /** 可删除的方案（内置不给删） */
-  private deletableSchemas(): SchemaEntry[] {
-    const out: SchemaEntry[] = [];
-    for (const sc of this.schemas) {
-      if (BUILTIN_SCHEMA_IDS.indexOf(sc.id) < 0) {
-        out.push(sc);
+  /** 来源徽标：内置 / 随包 / 已导入 */
+  private sourceTag(sc: SchemaEntry): string {
+    if (sc.source === 'imported') {
+      return '已导入';
+    }
+    if (sc.source === 'bundled') {
+      return '随包';
+    }
+    return '内置';
+  }
+
+  /** 统一列表里的状态文案：当前 / 待编译 / 未启用 / 需语法模型 */
+  private schemaStateText(sc: SchemaEntry): string {
+    if (sc.id === this.activeSchemaId) {
+      return '当前';
+    }
+    if (sc.gramDeps !== undefined && sc.gramDeps.length > 0) {
+      return '需语法模型（暂未启用）';
+    }
+    if (sc.source === 'builtin') {
+      return '已启用';
+    }
+    if (sc.built === true) {
+      return sc.listed === true ? '已启用' : '已编译';
+    }
+    if (sc.listed === true) {
+      return '待编译';
+    }
+    return '未启用';
+  }
+
+  /** 点统一列表的一行：已编译的直接切；随包未编译的登记 + 懒编译；导入的切。 */
+  private pickSchemaEntry(sc: SchemaEntry): void {
+    if (sc.id === this.activeSchemaId && sc.built !== false) {
+      return;
+    }
+    this.schemaId = sc.id;
+    // 已编译/内置：乐观地把「当前」移过去（引擎切换是异步的，稍后 refresh 再校正）
+    if (sc.built === true || sc.source === 'builtin') {
+      this.activeSchemaId = sc.id;
+    }
+    this.apply(this.next(2, 0, sc.id), '方案 ' + sc.label);
+    if (sc.source === 'bundled' && sc.built !== true) {
+      promptAction.showToast({ message: '首次使用该方案需编译，约 15 秒' });
+    }
+    // 选完方案回到上一层（本列表在子页里，选完没必要停留在列表）
+    if (this.pathStack.size() > 1) {
+      this.pathStack.pop();
+    }
+    // 部署/切换是异步的：稍后刷新「当前/待编译」状态
+    setTimeout(() => { this.refreshSchemas(); }, 4000);
+  }
+
+  /** 当前方案在主页上的展示文案（找不到就用 id/未配置） */
+  private currentSchemaDisplay(): string {
+    for (const sc of this.allSchemas) {
+      if (sc.id === this.activeSchemaId) {
+        return sc.label;
       }
     }
-    return out;
+    for (const sc of this.schemas) {
+      if (sc.id === this.activeSchemaId) {
+        return sc.label;
+      }
+    }
+    return this.activeSchemaId.length > 0 ? this.activeSchemaId : '未配置';
   }
 
   private schemaLabel(): string {
@@ -1401,7 +1476,7 @@ build() {
       NavDestination() {
         this.schemaPanel()
       }
-      .title('管理方案')
+      .title('全部方案')
     } else if (name === 'customdir') {
       NavDestination() {
         this.customFilesPanel()
@@ -1448,35 +1523,17 @@ build() {
       }
       ListItem() {
         Column() {
-          PcRow({ label: '当前方案' }) {
-            Select(this.schemaOptions())
-              .selected(this.schemaIndex())
-              .value(this.schemaLabel())
-              .font({ size: $r('sys.float.ohos_id_text_size_body2') })
-              .optionFont({ size: $r('sys.float.ohos_id_text_size_body2') })
-              .onSelect((index: number, value: string) => {
-                if (index < 0 || index >= this.schemas.length) {
-                  return;
-                }
-                const sc: SchemaEntry = this.schemas[index];
-                this.schemaId = sc.id;
-                this.apply(this.next(2, 0, sc.id), '方案 ' + sc.label);
-              })
-          }
+          // 一级：只显示当前方案，点开进二级「全部方案」列表（参考皮肤：一行 → 子页）
+          PcLinkRow({
+            label: '当前方案',
+            value: this.currentSchemaDisplay(),
+            onTap: () => { this.openSub('schema'); }
+          })
           this.rowSep()
           PcLinkRow({
             label: '导入方案',
             value: 'zip / yaml / txt',
             onTap: () => { this.importSchemes(); }
-          })
-          this.rowSep()
-          PcLinkRow({
-            label: '管理方案',
-            value: '删除导入方案',
-            onTap: () => {
-              this.showSchemaManage = true;
-              this.openSub('schema');
-            }
           })
           if (this.importHint.length > 0) {
             this.rowSep()
@@ -1490,81 +1547,6 @@ build() {
         }
         .width('100%')
         .cardShell()
-      }
-      if (this.bundledUndeployed().length > 0) {
-        ListItem() {
-          this.sectionTitle('随包方案')
-        }
-        ListItem() {
-          Column() {
-            // 主文案=方案名；pendingCompile（还没编出产物）时第二行给次级色副标题提示耗时。
-            // 行高保持 46vp 不变；hover/focus 复用皮肤行那套（interactive_hover + 2vp 描边）。
-            ForEach(this.bundledUndeployed(), (b: BundledSchema, index: number) => {
-              if (index > 0) {
-                this.rowSep()
-              }
-              Row({ space: 8 }) {
-                Column({ space: 2 }) {
-                  Text(this.bundledLabel(b))
-                    .fontSize($r('sys.float.ohos_id_text_size_body1'))
-                    .fontColor($r('sys.color.font_primary'))
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  if (b.pendingCompile) {
-                    Text(this.bundledSubtitle(b))
-                      .fontSize($r('sys.float.ohos_id_text_size_caption'))
-                      .fontColor($r('sys.color.font_secondary'))
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  }
-                }
-                .layoutWeight(1)
-                .alignItems(HorizontalAlign.Start)
-                // 实测 SymbolGlyph 测量宽度≈fontSize（8vp），外面套 16vp 容器包不住；改用系统 media 箭头 + Image 显式 16vp
-                Image($r('sys.media.ohos_ic_public_arrow_right'))
-                  .width(16)
-                  .height(16)
-                  .objectFit(ImageFit.Contain)
-                  .fillColor($r('sys.color.font_tertiary'))
-              }
-              .width('100%')
-              .height(46)
-              .padding({ left: 8, right: 8 })
-              .borderRadius($r('sys.float.corner_radius_level8'))
-              .backgroundColor(this.hoverBundledId === b.id ? $r('sys.color.interactive_hover') : Color.Transparent)
-              .border({
-                width: this.focusedBundledId === b.id ? 2 : 0,
-                color: $r('sys.color.comp_background_emphasize'),
-                radius: $r('sys.float.corner_radius_level8')
-              })
-              .onHover((isHover: boolean) => {
-                if (isHover) {
-                  this.hoverBundledId = b.id;
-                } else if (this.hoverBundledId === b.id) {
-                  this.hoverBundledId = '';
-                }
-              })
-              .focusable(true)
-              .onFocus(() => { this.focusedBundledId = b.id; })
-              .onBlur(() => {
-                if (this.focusedBundledId === b.id) {
-                  this.focusedBundledId = '';
-                }
-              })
-              .onKeyEvent((event: KeyEvent) => {
-                if (event.type === KeyType.Down &&
-                  (event.keyCode === KeyCode.KEYCODE_ENTER || event.keyCode === KeyCode.KEYCODE_NUMPAD_ENTER ||
-                    event.keyCode === KeyCode.KEYCODE_SPACE)) {
-                  this.pickBundledSchema(b);
-                  event.stopPropagation();
-                }
-              })
-              .onClick(() => { this.pickBundledSchema(b); })
-            }, (b: BundledSchema) => b.id)
-          }
-          .width('100%')
-          .cardShell()
-        }
       }
       ListItem() {
         this.sectionTitle('词库')
@@ -2537,34 +2519,51 @@ build() {
   @Builder schemaPanel() {
     Scroll() {
       Column({ space: $r('sys.float.padding_level2') }) {
-        Text('从「方案与词库 → 管理方案」进入。内置方案不可删除；删除只删方案文件，码表保留。')
+        Text('内置 / 随包方案不可删除；只有「已导入」方案可删（只删方案文件，码表保留）。点一行切换/启用。')
           .fontSize($r('sys.float.ohos_id_text_size_caption'))
           .fontColor($r('sys.color.font_secondary'))
           .width('100%')
-        if (this.deletableSchemas().length === 0) {
-          Text('没有可删除的导入方案')
-            .fontSize($r('sys.float.ohos_id_text_size_body2'))
+        if (this.allSchemas.length === 0) {
+          Text('暂无方案')
+            .fontSize($r('sys.float.ohos_id_text_size_caption'))
             .fontColor($r('sys.color.font_secondary'))
             .width('100%')
-            .padding({ top: $r('sys.float.padding_level4') })
         } else {
-          ForEach(this.deletableSchemas(), (sc: SchemaEntry) => {
-            Row() {
-              Text(sc.label)
-                .fontSize($r('sys.float.ohos_id_text_size_body1'))
-                .fontColor($r('sys.color.font_primary'))
-                .layoutWeight(1)
-              Text('删除')
-                .fontSize($r('sys.float.ohos_id_text_size_caption'))
-                .fontColor($r('sys.color.warning'))
+          ForEach(this.allSchemas, (sc: SchemaEntry) => {
+            Row({ space: 8 }) {
+              Row({ space: 8 }) {
+                Text(this.sourceTag(sc))
+                  .fontSize($r('sys.float.ohos_id_text_size_caption'))
+                  .fontColor($r('sys.color.font_secondary'))
+                  .width(56)
+                Text(sc.label)
+                  .fontSize($r('sys.float.ohos_id_text_size_body1'))
+                  .fontColor($r('sys.color.font_primary'))
+                  .layoutWeight(1)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                Text(this.schemaStateText(sc))
+                  .fontSize($r('sys.float.ohos_id_text_size_caption'))
+                  .fontColor(sc.id === this.activeSchemaId
+                    ? $r('sys.color.comp_background_emphasize') : $r('sys.color.font_secondary'))
+                  .maxLines(1)
+              }
+              .layoutWeight(1)
+              .height('100%')
+              .onClick(() => { this.pickSchemaEntry(sc); })
+              if (sc.source === 'imported' && sc.id !== this.activeSchemaId) {
+                Text('删除')
+                  .fontSize($r('sys.float.ohos_id_text_size_caption'))
+                  .fontColor($r('sys.color.warning'))
+                  .onClick(() => { this.confirmRemoveSchema(sc); })
+              }
             }
             .width('100%')
             .height(48)
             .padding({ left: 12, right: 12 })
             .borderRadius($r('sys.float.corner_radius_level8'))
-            .backgroundColor($r('app.color.hm_page_bg'))
-            .focusable(true)
-            .onClick(() => { this.confirmRemoveSchema(sc); })
+            .backgroundColor(sc.id === this.activeSchemaId
+              ? $r('sys.color.interactive_hover') : $r('app.color.hm_page_bg'))
           }, (sc: SchemaEntry) => sc.id)
         }
         Button('导入方案')

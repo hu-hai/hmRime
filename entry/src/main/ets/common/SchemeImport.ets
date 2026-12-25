@@ -7,14 +7,24 @@ import { loadSettings, saveSettings, RimeSettings } from './Settings';
 import { BUILTIN_SCHEMA_IDS as REGISTERED_SCHEMA_IDS, DEFAULT_CUSTOM, PatchBlock, atomicWriteText, ensureDir,
   patchKeysAt, readPatchBlocks, readTextOrEmpty, rimeFilesRoot, rimeRootDiagnostics, rimeSharedDir, rimeUserDir,
   stripComment, unquote, userDefaultCustomPath } from './RimeConfigWriter';
+import { SchemaSource, SchemaRecord, reconcileSchemas, readRegistry, forgetSchema } from './SchemaRegistry';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/Scheme';
 
-/** 外部导入的一个方案（来自 rime-shared 里的 *.schema.yaml） */
+/** 方案条目：id + 显示名 + 来源 + 状态（内置/随包/导入统一用这一个结构） */
 export interface SchemaEntry {
   id: string;
   label: string;
+  source?: SchemaSource;
+  /** 是否已登记进 schema_list */
+  listed?: boolean;
+  /** build/ 里是否已有编译产物 */
+  built?: boolean;
+  /** 依赖的 lua 脚本 */
+  luaDeps?: string[];
+  /** 依赖的语法模型（暂未启用） */
+  gramDeps?: string[];
 }
 
 /**
@@ -132,14 +142,6 @@ function scalar(text: string, key: string): string {
   return m[1].trim().replace(/^['"]|['"]$/g, '');
 }
 
-function schemaLabel(id: string, text: string): string {
-  const name = scalar(text, 'name');
-  const base = name.length > 0 ? name : id;
-  // 官方方案的 name 多带 "- 某某" 后缀，取首段更清爽
-  const cut = base.indexOf(' - ');
-  return cut > 0 ? base.substring(0, cut) : base;
-}
-
 /**
  * 会被 librime 真正部署的方案 id = default.yaml 的 schema_list，被 default.custom.yaml 的
  * patch 覆盖（librime 只编译启用列表里的方案）。
@@ -225,87 +227,74 @@ function deployedSchemaIds(context: common.Context): string[] {
  *  3. `rime-shared` 里没登记进 schema_list 的 yaml（如随包附带的 `stroke.schema.yaml`）
  *     继续不列：那是「随包但未启用」，选了引擎 `selectSchema` 会失败、候选还是原方案。
  */
+/** 读方案记录；注册表为空、或随包名称还是 id（旧缓存）时强制 reconcile 一次 */
+function schemaRecords(context: common.Context): SchemaRecord[] {
+  const reg = readRegistry(context);
+  let need: boolean = reg.entries.length === 0;
+  if (!need) {
+    for (const e of reg.entries) {
+      if (e.source === 'bundled' && e.name === e.id) {
+        need = true;
+        break;
+      }
+    }
+  }
+  return need ? reconcileSchemas(context).entries : reg.entries;
+}
+
 export function scanSchemas(context: common.Context): SchemaEntry[] {
+  const entries: SchemaRecord[] = schemaRecords(context);
   const out: SchemaEntry[] = [];
-  const seen: string[] = [];
-  const deployed: string[] = deployedSchemaIds(context);
-  // id -> 所在目录（先扫用户目录，后扫随包目录不覆盖，保证「用户目录优先」）
-  const files: Map<string, string> = new Map<string, string>();
-  const user: string = userDir(context);
-  for (const dir of [user, sharedDir(context)]) {
-    let names: string[] = [];
-    try {
-      names = fs.listFileSync(dir);
-    } catch (e) {
-      // 用户目录可能还没建（没导入过东西），跳过
-      continue;
-    }
-    for (const n of names) {
-      if (!n.endsWith('.schema.yaml')) {
-        continue;
-      }
-      const id: string = n.substring(0, n.length - '.schema.yaml'.length);
-      if (id.length > 0 && !files.has(id)) {
-        files.set(id, dir);
+  for (const e of entries) {
+    if (e.source === 'builtin') {
+      out.push({ id: e.id, label: builtinLabel(e.id), source: 'builtin' } as SchemaEntry);
+    } else if (e.source === 'imported') {
+      // 导入方案一旦登记过就进切换列表（哪怕产物还在编译中），与旧行为一致
+      out.push({ id: e.id, label: e.name.length > 0 ? e.name : e.id, source: 'imported' } as SchemaEntry);
+    } else {
+      // 随包方案：只有「已登记 + 已编译」才能直接切；其余交给「随包方案」卡片懒编译
+      if (e.listed && e.built) {
+        out.push({ id: e.id, label: e.name.length > 0 ? e.name : e.id, source: 'bundled' } as SchemaEntry);
       }
     }
   }
+  hilog.info(DOMAIN, TAG, 'scanSchemas listed=%{public}s',
+    out.map((s: SchemaEntry) => s.id).join(','));
+  return out;
+}
 
+/** 内置方案的显示名（唯一真源 BUILTIN_SCHEMAS） */
+function builtinLabel(id: string): string {
   for (const b of BUILTIN_SCHEMAS) {
-    if (seen.indexOf(b.id) >= 0) {
-      continue;
+    if (b.id === id) {
+      return b.label;
     }
-    let label: string = b.label;
-    const dir: string | undefined = files.get(b.id);
-    if (dir !== undefined) {
-      try {
-        label = schemaLabel(b.id, readText(`${dir}/${b.id}.schema.yaml`));
-      } catch (e) {
-        // 读不出就用表里的名字
-      }
-    }
-    seen.push(b.id);
-    out.push({ id: b.id, label: label } as SchemaEntry);
   }
+  return id;
+}
 
-  const extra: SchemaEntry[] = [];
-  files.forEach((dir: string, id: string) => {
-    if (seen.indexOf(id) >= 0) {
-      return;
-    }
-    // 随包目录（rime-shared）里的方案：只有「已登记 + 已有产物」才算可用，才进切换列表；
-    // 未登记、或登记了但还没编译的（懒待编译）不列 —— 那是设置页「随包方案」的入口，
-    // 由 bundledSchemas 带 pendingCompile 交给 UI（2026-12-15：只看登记不看产物，
-    // 会让「登记了但没编出来」的方案既不可切换也不可重选）。
-    if (dir !== user) {
-      if (deployed.indexOf(id) < 0) {
-        return;
-      }
-      let built: boolean = false;
-      try {
-        built = fs.statSync(`${user}/build/${id}.schema.yaml`).size >= 32;
-      } catch (e) {
-        built = false;
-      }
-      if (!built) {
-        return;
-      }
-    }
-    let label: string = id;
-    try {
-      label = schemaLabel(id, readText(`${dir}/${id}.schema.yaml`));
-    } catch (e) {
-      // 读不出就退回 id
-    }
-    extra.push({ id: id, label: label } as SchemaEntry);
-  });
-  extra.sort((a: SchemaEntry, b: SchemaEntry) => a.id.localeCompare(b.id));
-  for (const e of extra) {
-    seen.push(e.id);
-    out.push(e);
+/**
+ * 全量方案列表（内置 + 随包 + 导入），供设置页「统一方案列表」渲染。
+ * 与 scanSchemas 的区别：scanSchemas 只给「可直接切换」的已启用方案；这里把
+ * 未启用/待编译的随包方案也一并列出，UI 按 source/listed/built 显示徽标与状态。
+ */
+export function allSchemaEntries(context: common.Context): SchemaEntry[] {
+  const entries: SchemaRecord[] = schemaRecords(context);
+  const out: SchemaEntry[] = [];
+  for (const e of entries) {
+    const label: string = e.source === 'builtin'
+      ? builtinLabel(e.id)
+      : (e.name.length > 0 ? e.name : e.id);
+    out.push({
+      id: e.id,
+      label: label,
+      source: e.source,
+      listed: e.listed,
+      built: e.built,
+      luaDeps: e.luaDeps,
+      gramDeps: e.gramDeps
+    } as SchemaEntry);
   }
-  hilog.info(DOMAIN, TAG, 'scanSchemas deployed=%{public}d onDisk=%{public}d listed=%{public}s',
-    deployed.length, files.size, out.map((s: SchemaEntry) => s.id).join(','));
   return out;
 }
 
@@ -343,64 +332,20 @@ export interface BundledSchema {
  * 失败（rawfile 读不到等）只打 warn 并返回空数组，绝不抛给调用方。
  */
 export async function bundledSchemas(context: common.Context): Promise<BundledSchema[]> {
+  const entries: SchemaRecord[] = schemaRecords(context);
   const out: BundledSchema[] = [];
-  let names: string[] = [];
-  try {
-    names = await context.resourceManager.getRawFileList('rime');
-  } catch (e) {
-    hilog.warn(DOMAIN, TAG, 'bundledSchemas: list rawfile/rime failed: %{public}s', JSON.stringify(e));
-    return out;
-  }
-
-  // 只看用户目录：这里的同名 yaml 才是「用户自己导入/放进去的方案」，
-  // rime-shared 里的同名文件是随包副本，不算用户导入（见函数注释）。
-  const user: string = userDir(context);
-  const userOnDisk: string[] = [];
-  try {
-    for (const n of fs.listFileSync(user)) {
-      userOnDisk.push(n);
-    }
-  } catch (e) {
-    // 用户目录可能还没建（没导入过东西），跳过
-  }
-  const deployed: string[] = deployedSchemaIds(context);
-
-  for (const n of names) {
-    if (!n.endsWith('.schema.yaml')) {
+  for (const e of entries) {
+    if (e.source !== 'bundled') {
       continue;
-    }
-    const id: string = n.substring(0, n.length - '.schema.yaml'.length);
-    if (id.length === 0) {
-      continue;
-    }
-    if (BUILTIN_SCHEMA_IDS.indexOf(id) >= 0) {
-      continue;
-    }
-    if (userOnDisk.indexOf(n) >= 0) {
-      continue;
-    }
-    let name: string = id;
-    try {
-      const bytes: Uint8Array = context.resourceManager.getRawFileContentSync(`rime/${n}`);
-      name = schemaLabel(id, util.TextDecoder.create('utf-8').decodeToString(bytes));
-    } catch (e) {
-      hilog.warn(DOMAIN, TAG, 'bundledSchemas: read rime/%{public}s failed', n);
-    }
-    let built: boolean = false;
-    try {
-      built = fs.statSync(`${user}/build/${id}.schema.yaml`).size >= 32;
-    } catch (e) {
-      built = false;
     }
     out.push({
-      id: id,
-      name: name,
-      listed: deployed.indexOf(id) >= 0,
-      built: built,
-      pendingCompile: !built
+      id: e.id,
+      name: e.name.length > 0 ? e.name : e.id,
+      listed: e.listed,
+      built: e.built,
+      pendingCompile: !e.built
     } as BundledSchema);
   }
-  out.sort((a: BundledSchema, b: BundledSchema) => a.id.localeCompare(b.id));
   hilog.info(DOMAIN, TAG, 'bundledSchemas = %{public}s',
     out.map((s: BundledSchema) => `${s.id}:${s.name}(listed=${String(s.listed)},built=${String(s.built)})`).join(','));
   return out;
@@ -1502,6 +1447,8 @@ export function removeSchema(context: common.Context, id: string): boolean {
   if (!removed) {
     return false;
   }
+  forgetSchema(context, id);
+  reconcileSchemas(context);
   hilog.info(DOMAIN, TAG, 'schema removed: %{public}s', id);
   return true;
 }
@@ -1637,7 +1584,8 @@ export async function importSchemeFiles(context: common.Context, uris: string[])
     hilog.info(DOMAIN, TAG, 'import root: %{public}s', rimeRootDiagnostics(context));
     registerSchemas(context, ids);
   }
-  // 放在 registerSchemas 之后：新方案刚登记进 schema_list，这里才扫得到（scanSchemas 只列已启用的）
+  // 刷新注册表（记录来源/依赖），再扫已启用列表
+  reconcileSchemas(context);
   report.schemas = scanSchemas(context);
 
   if (report.imported.length === 0) {
@@ -1665,12 +1613,15 @@ export async function importSchemeFiles(context: common.Context, uris: string[])
    */
   const deployInputs: string[] = written.filter((n: string) => isDeployInput(n));
   const needDeploy: boolean = deployInputs.length > 0;
+  // gram 语法模型：接口预留，暂不实现。文件已落盘，但 octagram 未编译进引擎、也不触发部署。
+  const gramFiles: string[] = written.filter((n: string) => n.toLowerCase().endsWith('.gram'));
   if (needDeploy) {
     requestRedeploy(context);
   }
   report.ok = report.missing.length === 0 && report.conflicts.length === 0;
   const names: string[] = report.schemas.map((s: SchemaEntry) => s.label);
   const luaNote: string = report.lua.length > 0 ? `，lua 脚本 ${report.lua.length} 个` : '';
+  const gramNote: string = gramFiles.length > 0 ? `，语法模型 ${gramFiles.length} 个（暂未启用）` : '';
   const conflictNote: string = report.conflicts.length > 0
     ? `；${report.conflicts.length} 个方案与内置同名（${report.conflicts.join('、')}），已跳过不覆盖`
     : '';
@@ -1678,18 +1629,18 @@ export async function importSchemeFiles(context: common.Context, uris: string[])
   const bareTxt: number = written.filter((n: string) => n.toLowerCase().endsWith('.txt') && !isDocFile(n)).length;
   const txtNote: string = (bareTxt > 0 && !needDeploy) ? `另有 ${bareTxt} 个 .txt；若是码表请手动点「重新部署」。` : '';
   if (report.missing.length > 0) {
-    report.message = `已导入 ${report.imported.length} 个文件${luaNote}，但有 ${report.missing.length} 处依赖缺失，` +
+    report.message = `已导入 ${report.imported.length} 个文件${luaNote}${gramNote}，但有 ${report.missing.length} 处依赖缺失，` +
       '部署会失败；补齐后再点「重新部署」。';
   } else if (!needDeploy) {
     if (report.lua.length > 0) {
-      report.message = `已导入 lua 脚本 ${report.lua.length} 个（不重建码表，无需部署）。` +
+      report.message = `已导入 lua 脚本 ${report.lua.length} 个${gramNote}（不重建码表，无需部署）。` +
         '若脚本与已加载的模块同名，重启输入法后生效。';
     } else {
-      report.message = `已导入 ${report.imported.length} 个文件，没有需要部署的内容。`;
+      report.message = `已导入 ${report.imported.length} 个文件${gramNote}，没有需要部署的内容。`;
     }
     report.message = report.message + txtNote;
   } else {
-    report.message = `已导入 ${report.imported.length} 个文件${luaNote}，已触发部署。当前方案：${names.join('、')}；` +
+    report.message = `已导入 ${report.imported.length} 个文件${luaNote}${gramNote}，已触发部署。当前方案：${names.join('、')}；` +
       '在设置页「输入方案」里选择后即可使用。';
   }
   if (needDeploy && ids.length === 0) {

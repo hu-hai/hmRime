@@ -247,12 +247,15 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   private inlinePreedit: boolean = false;
   /**
    * 宿主是否接受官方「预上屏」（setPreviewTextSync）。
-   * 这是 IME Kit 唯一推荐的组合态通道：组合态由宿主自己渲染，上屏时 insertText
-   * 会「替换并终结」预上屏，所以完全不需要把拼音写成真实文本再删除。
-   * 首次调用抛 12800011（宿主未声明 isTextPreviewSupported）就置 false，
-   * 之后退化成「零预上屏」：拼音只画在我们的候选窗里，宿主正文一个字都不碰。
+   *
+   * 默认**关闭**（面板内显示组合串）。原因（真机 2026-12-25）：
+   * 不少 PC/Web 类编辑框对 setPreviewTextSync 不报错、但并没把它当独立的“组合串”，
+   * 而是把拼音**当成正文写进去**；提交候选后预上屏清不掉，正文就残留 `ccece sce` 这类
+   * 夹带拼音；同时预上屏区会反复重设，导致鼠标点选光标失败、左方向键只能走一格。
+   * 关掉后拼音只在候选窗显示（与桌面 Rime/Weasel 一致），宿主正文零改动，insertText
+   * 提交即干净。需要内联预上屏的机型可把它改回 true。
    */
-  private previewOk: boolean = true;
+  private previewOk: boolean = false;
   /**
    * 当前编辑框的 enterKeyType：只有明确 NEWLINE（多行）时才自己插 '\n'。
    * Search 的回车可能是「触发搜索」，不能按多行处理。
@@ -1029,7 +1032,7 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     // 组合态 `,` 回翻、`.` 前翻。和 `=`/`-` 一样改由这里拦下来走引擎同一套
     // pageNext/pagePrev：交给 rime 的 key_binder 会绕开「面板页号同步」，错配期整页跳。
     // `;`/`'` 官方 key_bindings 里没有绑定，保持标点上屏，不动。
-    if ((sym === XK_COMMA || sym === XK_PERIOD) && RimeEngine.context().preedit.length > 0) {
+    if ((sym === XK_COMMA || sym === XK_PERIOD) && RimeEngine.context().candidates.length > 0) {
       const punctPage: CandidatePage | null =
         sym === XK_PERIOD ? RimeEngine.pageNext() : RimeEngine.pagePrev();
       hilog.info(DOMAIN, TAG, 'page %{public}s moved=%{public}s (key %{public}s)',
@@ -1057,9 +1060,9 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     // pageNext/pagePrev 返回 null = 没有更多（或不在组合态），这时**吞掉按键**（返回 true）：
     // 否则 PageUp/PageDown 会跑去滚宿主页面。
     if (sym === XK_NEXT || sym === XK_PRIOR) {
-      const preedit: string = RimeEngine.context().preedit;
-      if (preedit.length === 0) {
-        // 非组合态：翻页键还给宿主（浏览器/编辑器靠它滚页）
+      // 有候选就能翻（组合态，或 Ctrl+` 方案选单：菜单 preedit 为空但有候选列表）
+      if (RimeEngine.context().candidates.length === 0) {
+        // 非组合态也无候选：翻页键还给宿主（浏览器/编辑器靠它滚页）
         this.recentResult.set(sym, false);
         return false;
       }

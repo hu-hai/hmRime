@@ -14,7 +14,8 @@ import {
   beginDeployGuard, commitDeployGuard, rollbackDeployGuard, healInterruptedDeploy, fileSha256
 } from './EngineData';
 import { syncFuzzyPatches, BUILTIN_SCHEMAS, BUILTIN_SCHEMA_IDS, SchemaEntry, ensureSchemaListed } from './SchemeImport';
-import { currentSettings, healOutdatedMirror, loadSettings, pendingLazySchema, persistWantedSchema, saveSettings, schemaIdsInUserPatch, RimeSettings } from './Settings';
+import { currentSettings, healOutdatedMirror, loadSettings, pendingLazySchema, persistWantedSchema, publishSnapshot, saveSettings, schemaIdsInUserPatch, RimeSettings } from './Settings';
+import { reconcileSchemas, setActiveSchema } from './SchemaRegistry';
 import {
   PatchBlock, patchKeysAt, privateRimeUserDir, rimeFilesRoot, rimeRootDiagnostics, rimeUserDir, userSchemaProbe, MAX_PAGE_SIZE
 } from './RimeConfigWriter';
@@ -230,6 +231,8 @@ class RimeEngineImpl {
   private deployTask: Promise<boolean> | null = null;
   /** 懒编译方案（笔画）正在现场部署：期间重复的设置事件不再叠加部署 */
   private lazySchemaDeploying: boolean = false;
+  /** 上次已写入注册表的 active schema（避免每次按键都读/写注册表文件） */
+  private lastSyncedActive: string = '';
   /**
    * 本次懒部署的**目标方案**：它必须参与这次部署，不能被「懒待编译跳过」的判据挡掉。
    *
@@ -360,7 +363,9 @@ class RimeEngineImpl {
       return null;
     }
     const cur: RimeContext = this.context();
-    if (cur.preedit.length === 0 || cur.isLastPage || !this.pageSynced(cur)) {
+    // 允许「无 preedit 但有候选」的场景翻页：Ctrl+` 的方案选单就是这种（菜单不是组合串，
+    // preedit 为空、candidates 是方案列表）。非组合态且无候选才交还宿主（滚页）。
+    if ((cur.preedit.length === 0 && cur.candidates.length === 0) || cur.isLastPage || !this.pageSynced(cur)) {
       return null;
     }
     const consumed: boolean = processKey(0xFF56, 0);
@@ -379,7 +384,7 @@ class RimeEngineImpl {
       return null;
     }
     const cur: RimeContext = this.context();
-    if (cur.preedit.length === 0 || cur.page <= 0 || !this.pageSynced(cur)) {
+    if ((cur.preedit.length === 0 && cur.candidates.length === 0) || cur.page <= 0 || !this.pageSynced(cur)) {
       return null;
     }
     const consumed: boolean = processKey(0xFF55, 0);
@@ -760,6 +765,12 @@ class RimeEngineImpl {
       }
       // 恢复上次的输入状态（相当于 Rime 里「配置改完重新部署后按配置生效」）
       await this.applySavedModes();
+      // 部署后重建方案注册表（built/listed/source 已就位），供设置页/管理界面读同一份真值
+      try {
+        reconcileSchemas(context);
+      } catch (e) {
+        hilog.warn(DOMAIN, TAG, 'schema registry reconcile failed: %{public}s', String(e));
+      }
       this.pushPanelKeys(loadSettings(context));
       hilog.info(DOMAIN, TAG, 'ready %{public}dms, zh_hans=%{public}s',
         Date.now() - started, String(getOption('zh_hans')));
@@ -2830,6 +2841,7 @@ class RimeEngineImpl {
         punct: cur.punct, learn: cur.learn, schema: id, skin: cur.skin, layout: cur.layout
       };
       saveSettings(ctx, next);
+      setActiveSchema(ctx, id);
     }
     this.publish();
     return true;
@@ -2861,24 +2873,40 @@ class RimeEngineImpl {
       hilog.info(DOMAIN, TAG, 'learn => %{public}s', String(s.learn));
     }
     const ctx: common.Context | undefined = this.appCtx;
-    // 「随包但还没部署」的方案（首次使用）：这不是配置坏了，走 ensureSchemaListed
-    // + 现场部署一次再切（scheduleLazySchemaDeploy 自带去重和失败上报），
-    // 绝不能在这里把 schema 回退成默认值——那会把用户刚选的方案静默抹掉。
-    const pending: string = ctx === undefined ? '' : pendingLazySchema(ctx);
-    if (pending.length > 0) {
-      // 先把「用户想要的方案」落进设置缓存/文件，再排队部署：
-      // deployLazySchema() 只在 currentSettings().schema === id 时才 select（它要防
-      // 「部署十几秒里用户又选回别的方案」），不再这里补一步就会永远 "not switching"。
-      // 用 persistSettings（不广播）：广播会让扩展自己的订阅再进来一轮，形成自我循环。
-      const saved: boolean = ctx === undefined ? false : persistWantedSchema(ctx, pending);
-      if (!saved) {
-        hilog.warn(DOMAIN, TAG, 'restore schema %{public}s pending lazy, settings persist failed', pending);
+    // 引擎运行态优先级最高：create_session 恢复的是 librime user.yaml 的
+    // previously_selected_schema（用户真正在用的方案）。只要引擎已有有效方案且与设置文件
+    // 不一致，就以引擎为准回写；绝不按设置文件里的「期望值」去 lazy 编译一个可能早已失效
+    // 的方案（真机：设置页写进 cangjie5 但没编译成功 → 每次开会话都去编 cangjie5，打字漏字）。
+    const live: string = schemaId();
+    const liveValid: boolean = live.length > 0 && live !== '.default';
+    if (liveValid && live !== s.schema) {
+      if (ctx !== undefined && persistWantedSchema(ctx, live)) {
+        setActiveSchema(ctx, live);
       }
-      hilog.info(DOMAIN, TAG, 'restore schema %{public}s pending lazy', pending);
-      this.scheduleLazySchemaDeploy(pending, this.userRimeDir());
-    } else if (s.schema.length > 0 && s.schema !== 'luna_pinyin') {
-      // 恢复方案要等部署真正落地：判据、重试与失败可见化都在 restoreSchema 里
-      await this.restoreSchema(s.schema);
+      hilog.info(DOMAIN, TAG, 'schema: engine %{public}s wins over settings %{public}s', live, s.schema);
+    } else {
+      // 引擎没有有效方案（首装/被清空）：才按设置文件恢复/懒编译
+      const pending: string = ctx === undefined ? '' : pendingLazySchema(ctx);
+      if (pending.length > 0) {
+        // 先把「用户想要的方案」落进设置缓存/文件，再排队部署：
+        // deployLazySchema() 只在 currentSettings().schema === id 时才 select，不补这一步会永远 "not switching"。
+        const saved: boolean = ctx === undefined ? false : persistWantedSchema(ctx, pending);
+        if (!saved) {
+          hilog.warn(DOMAIN, TAG, 'restore schema %{public}s pending lazy, settings persist failed', pending);
+        }
+        hilog.info(DOMAIN, TAG, 'restore schema %{public}s pending lazy', pending);
+        this.scheduleLazySchemaDeploy(pending, this.userRimeDir());
+      } else if (s.schema.length > 0 && s.schema !== 'luna_pinyin') {
+        // 恢复方案要等部署真正落地：判据、重试与失败可见化都在 restoreSchema 里
+        await this.restoreSchema(s.schema);
+      }
+    }
+    if (ctx !== undefined) {
+      try {
+        hilog.info(DOMAIN, TAG, 'mode root: %{public}s', rimeRootDiagnostics(ctx));
+      } catch (e) {
+        // 诊断失败不影响流程
+      }
     }
     hilog.info(DOMAIN, TAG, 'restore modes ascii=%{public}s zh_hans=%{public}s punct=%{public}s schema=%{public}s engine=%{public}s',
       String(s.ascii), String(s.simplified), String(s.punct), s.schema, schemaId());
@@ -2887,6 +2915,46 @@ class RimeEngineImpl {
       this.dumpLogTail(prepareUserData(this.appCtx as common.Context), 30);
     } catch (e) {
       hilog.warn(DOMAIN, TAG, 'dump rime log failed');
+    }
+  }
+
+  /**
+   * 引擎运行态 schemaId() 是「当前方案」的权威。当它与设置文件里的 hmrime/schema
+   * 不一致（典型：用户用 Rime 自带的 Ctrl+` 切换方案，写的是 librime 的 user.yaml，
+   * 我们的设置文件没动），把引擎值回写设置文件 + 注册表 + 广播快照，让设置页显示
+   * 与引擎实际生效保持一致。懒编译在跑时跳过：那几十秒里引擎还停在旧方案，回写会
+   * 把用户刚选的待编译方案抹掉。
+   */
+  private syncSchemaFromEngine(ctx: common.Context | undefined): void {
+    if (!this.ready || ctx === undefined) {
+      return;
+    }
+    const live: string = schemaId();
+    if (live.length === 0 || live === '.default') {
+      return;
+    }
+    // 注册表 active 一律对齐「引擎实际在用的方案」——这样设置页的「当前」不会再卡在
+    // 一个已点选但没编译成功的方案上（那种情况引擎其实还是旧方案）。
+    if (live !== this.lastSyncedActive) {
+      this.lastSyncedActive = live;
+      setActiveSchema(ctx, live);
+    }
+    // 懒编译在跑：引擎还停在旧方案，此时不要把设置文件里的「待编译目标」回写成旧方案。
+    if (this.lazySchemaDeploying) {
+      return;
+    }
+    const cur: string = currentSettings().schema;
+    if (live === cur) {
+      return;
+    }
+    if (persistWantedSchema(ctx, live)) {
+      hilog.info(DOMAIN, TAG, 'schema sync: engine %{public}s written back (settings was %{public}s)',
+        live, cur);
+      try {
+        publishSnapshot(currentSettings());
+      } catch (e) {
+        hilog.warn(DOMAIN, TAG, 'schema sync snapshot failed: %{public}s', String(e));
+      }
     }
   }
 
@@ -2989,6 +3057,9 @@ class RimeEngineImpl {
     if (now === id) {
       hilog.info(DOMAIN, TAG, 'restore schema %{public}s => %{public}s (engine now %{public}s)',
         id, String(switched), now);
+      if (this.appCtx !== undefined) {
+        setActiveSchema(this.appCtx, id);
+      }
       return;
     }
     hilog.error(DOMAIN, TAG, 'restore schema %{public}s FAILED, engine still %{public}s',
@@ -3208,6 +3279,10 @@ class RimeEngineImpl {
         hilog.warn(DOMAIN, TAG, 'schema %{public}s not deployed, keep %{public}s',
           s.schema, this.currentSchema());
       }
+    }
+    // 引擎已切到目标方案：把注册表的 active 对齐（设置页据此显示「当前」，不再读可能过时的文件值）
+    if (this.ctx !== undefined && s.schema.length > 0 && schemaId() === s.schema) {
+      setActiveSchema(this.ctx, s.schema);
     }
     this.pushPanelKeys(s);
     this.publish();
