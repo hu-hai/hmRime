@@ -2873,13 +2873,16 @@ class RimeEngineImpl {
       hilog.info(DOMAIN, TAG, 'learn => %{public}s', String(s.learn));
     }
     const ctx: common.Context | undefined = this.appCtx;
-    // 引擎运行态优先级最高：create_session 恢复的是 librime user.yaml 的
-    // previously_selected_schema（用户真正在用的方案）。只要引擎已有有效方案且与设置文件
-    // 不一致，就以引擎为准回写；绝不按设置文件里的「期望值」去 lazy 编译一个可能早已失效
-    // 的方案（真机：设置页写进 cangjie5 但没编译成功 → 每次开会话都去编 cangjie5，打字漏字）。
+    // 引擎运行态优先级：create_session 恢复的是 librime user.yaml 的
+    // previously_selected_schema（用户真正在用的方案）。但「引擎优先」只在设置文件里的
+    // 方案**没编译出来**时成立——那是设置页写了个编不出来的方案（cangjie5），每次开会话
+    // 都去白编；若设置文件里是已编译好的新方案（用户在设置页选魔然后 IME 冷启动），
+    // 应当落到下面 restoreSchema 切过去，而不是被 user.yaml 的旧值顶回。
     const live: string = schemaId();
     const liveValid: boolean = live.length > 0 && live !== '.default';
-    if (liveValid && live !== s.schema) {
+    const settingsBuilt: boolean = s.schema.length > 0 &&
+      this.schemaArtifactPresent(this.userRimeDir(), s.schema);
+    if (liveValid && live !== s.schema && !settingsBuilt) {
       if (ctx !== undefined && persistWantedSchema(ctx, live)) {
         setActiveSchema(ctx, live);
       }
