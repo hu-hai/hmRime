@@ -27,6 +27,7 @@
 #include <rime/dict/level_db.h>
 #include <rime/dict/user_db.h>
 #include <rime/lever/user_dict_manager.h>
+#include "hilog/log.h"
 
 namespace {
 
@@ -233,10 +234,25 @@ struct DeployContext {
 static bool RunDeployTasks() {
   rime::Deployer& deployer = rime::Service::instance().deployer();
   // 与 RimeDeployWorkspace() 完全一致的任务顺序（librime 的 && 短路语义保持不变）
-  return deployer.RunTask("installation_update") &&
-         deployer.RunTask("workspace_update") &&
-         deployer.RunTask("user_dict_upgrade") &&
-         deployer.RunTask("cleanup_trash");
+  OH_LOG_INFO(LOG_APP, "deploy task begin: installation_update");
+  bool ok = deployer.RunTask("installation_update");
+  OH_LOG_INFO(LOG_APP, "deploy task installation_update=%s", ok ? "ok" : "FAIL");
+  if (ok) {
+    OH_LOG_INFO(LOG_APP, "deploy task begin: workspace_update");
+    ok = deployer.RunTask("workspace_update");
+    OH_LOG_INFO(LOG_APP, "deploy task workspace_update=%s", ok ? "ok" : "FAIL");
+  }
+  if (ok) {
+    OH_LOG_INFO(LOG_APP, "deploy task begin: user_dict_upgrade");
+    ok = deployer.RunTask("user_dict_upgrade");
+    OH_LOG_INFO(LOG_APP, "deploy task user_dict_upgrade=%s", ok ? "ok" : "FAIL");
+  }
+  if (ok) {
+    OH_LOG_INFO(LOG_APP, "deploy task begin: cleanup_trash");
+    ok = deployer.RunTask("cleanup_trash");
+    OH_LOG_INFO(LOG_APP, "deploy task cleanup_trash=%s", ok ? "ok" : "FAIL");
+  }
+  return ok;
 }
 
 void DeployExecute(napi_env /*env*/, void* data) {
