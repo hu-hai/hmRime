@@ -1,4 +1,4 @@
-# 交叉编译 librime 及其依赖（Windows 宿主 → HarmonyOS arm64-v8a）
+﻿# 交叉编译 librime 及其依赖（Windows 宿主 → HarmonyOS arm64-v8a）
 #
 # 前置：D:\ohsdk 目录联接指向 DevEco SDK 的 native 目录（见 docs/交叉编译环境.md）
 # 用法：powershell -ExecutionPolicy Bypass -File scripts\build-rime-deps.ps1
@@ -15,7 +15,7 @@ $Prefix    = Join-Path $Root "third_party\rime-prebuilt\$Arch"
 $LogDir    = Join-Path $Root '.tmp\build-logs'
 $Toolchain = Join-Path $SDK 'build\cmake\ohos.toolchain.cmake'
 
-$DevEco    = 'C:\Program Files\Huawei\DevEco Studio'
+$DevEco    = 'D:\Program Files\Huawei\DevEco Studio'
 $CMake     = Join-Path $DevEco 'sdk\default\openharmony\native\build-tools\cmake\bin\cmake.exe'
 $NinjaDir  = Split-Path $CMake
 $env:PATH  = "$NinjaDir;$(Join-Path $SDK 'llvm\bin');$env:PATH"
@@ -96,7 +96,9 @@ Step 'boost (headers only)' {
     if (-not (Test-Path $dst)) {
         Copy-Item (Join-Path $boostDir 'boost') -Destination (Join-Path $Prefix 'include') -Recurse -Force
     }
+    # boost/config 等目录随 boost 一起复制，这里只校验
     if (-not (Test-Path (Join-Path $Prefix 'include\boost\version.hpp'))) { throw 'boost headers missing' }
+    # OHOS(musl) 补丁：声明缺失的 pthread_setcancelstate（见 third_party/patches/0001-*.patch）
     $rel = 'boost\core\detail\sp_thread_sleep.hpp'
     foreach ($base in @($boostDir, (Join-Path $Prefix 'include'))) {
         $f = Join-Path $base $rel
@@ -138,7 +140,7 @@ Step 'marisa-trie' {
     Publish (FindArtifact $build 'marisa') @((Join-Path $Src 'marisa-trie-master\include'))
 }
 
-# ---------------------------------------------------------------- 4. OpenCC
+# ---------------------------------------------------------------- 4. OpenCC（只编库，不生成词典）
 Step 'opencc' {
     $build = Configure 'opencc' (Join-Path $Src 'OpenCC-ver.1.1.9') @(
         '-DBUILD_TESTING=OFF',
@@ -149,6 +151,7 @@ Step 'opencc' {
     $art = FindArtifact $build 'opencc'
     if (-not $art) { throw 'opencc artifact not found' }
     Copy-Item $art -Destination (Join-Path $Prefix 'lib') -Force
+    # OpenCC 的公共头文件要落到 include/opencc/ 下（源码 include "opencc/Config.hpp"）
     $ocInc = Join-Path $Prefix 'include\opencc'
     New-Item -ItemType Directory -Force -Path $ocInc | Out-Null
     Get-ChildItem (Join-Path $Src 'OpenCC-ver.1.1.9\src') -File |
@@ -157,7 +160,7 @@ Step 'opencc' {
     Write-Host ('published {0}' -f $art.Name)
 }
 
-# ---------------------------------------------------------------- 4b. glog
+# ---------------------------------------------------------------- 4b. glog（仅 ENABLE_LOGGING=ON 时需要）
 Step 'glog' {
     $glog = Join-Path $Src 'glog-0.7.1'
     if (-not (Test-Path $glog)) {
@@ -180,8 +183,7 @@ Step 'glog' {
     Copy-Item (Join-Path $build 'glog\export.h') $inc -Force
     Publish (FindArtifact $build 'glog')
 }
-
-# ---------------------------------------------------------------- 4c. lua 5.4
+# ---------------------------------------------------------------- 4c. lua 5.4（librime-lua 插件依赖）
 Step 'lua' {
     $luaSrc = Join-Path $Src 'lua-5.4.7'
     if (-not (Test-Path $luaSrc)) {
@@ -194,14 +196,15 @@ Step 'lua' {
     $art = Join-Path $build 'liblua.a'
     if (-not (Test-Path $art)) { throw 'liblua.a not found' }
     Copy-Item $art -Destination (Join-Path $Prefix 'lib') -Force
+    # 头文件发布到 include/lua（插件里 #include <lua.h>）
     $luaInc = Join-Path $Prefix 'include\lua'
     New-Item -ItemType Directory -Force -Path $luaInc | Out-Null
-    Copy-Item (Join-Path $luaSrc 'src\*.h') -Destination $luaInc -Force
-    Copy-Item (Join-Path $luaSrc 'src\*.hpp') -Destination $luaInc -Force -ErrorAction SilentlyContinue
+    Get-ChildItem (Join-Path $luaSrc 'src') -File -Include '*.h', '*.hpp' |
+        ForEach-Object { Copy-Item $_.FullName -Destination $luaInc -Force }
     Write-Host 'published liblua.a'
 }
 
-# ---------------------------------------------------------------- 4d. librime-lua plugin
+# ---------------------------------------------------------------- 4d. librime-lua 插件源码
 Step 'lua-plugin' {
     $pluginSrc = Join-Path $Src 'librime-lua-master'
     if (-not (Test-Path $pluginSrc)) {
@@ -213,23 +216,8 @@ Step 'lua-plugin' {
     if (Test-Path $dst) { Remove-Item $dst -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $dst | Out-Null
     Copy-Item (Join-Path $pluginSrc 'src\*') -Destination $dst -Recurse -Force
+    # 用我们自己的 CMakeLists（链接外部 liblua.a，而不是再编一套 lua）
     Copy-Item (Join-Path $Root 'third_party\cmake\lua-plugin\CMakeLists.txt') -Destination $dst -Force
-    Write-Host ('prepared plugin at {0}' -f $dst)
-}
-
-# ---------------------------------------------------------------- 4e. librime-octagram plugin
-Step 'octagram-plugin' {
-    $pluginSrc = Join-Path $Src 'librime-octagram-master'
-    if (-not (Test-Path $pluginSrc)) {
-        $tar = Join-Path (Join-Path $Root '.tmp') 'librime-octagram.tar.gz'
-        curl.exe -L --retry 3 -o $tar 'https://codeload.github.com/lotem/librime-octagram/tar.gz/refs/heads/master'
-        & 'C:\Windows\System32\tar.exe' xzf $tar -C $Src
-    }
-    $dst = Join-Path $Src 'librime-1.18.0\plugins\octagram'
-    if (Test-Path $dst) { Remove-Item $dst -Recurse -Force }
-    New-Item -ItemType Directory -Force -Path $dst | Out-Null
-    Copy-Item (Join-Path $pluginSrc 'src\*') -Destination $dst -Recurse -Force
-    Copy-Item (Join-Path $Root 'third_party\cmake\octagram-plugin\CMakeLists.txt') -Destination $dst -Force
     Write-Host ('prepared plugin at {0}' -f $dst)
 }
 
@@ -270,21 +258,11 @@ Step 'librime' {
     }
     if (-not $art) { throw 'librime artifact not found' }
     Copy-Item $art -Destination (Join-Path $Prefix 'lib') -Force
+    # 只发布公共头：include\ 下的目录树 + src\ 顶层的 rime_api*.h（避免把 .cc/.rc 也拷进去）
     $librimeSrc = Join-Path $Src 'librime-1.18.0'
     Copy-Item (Join-Path $librimeSrc 'include\*') -Destination (Join-Path $Prefix 'include') -Recurse -Force
-    Get-ChildItem (Join-Path $librimeSrc 'src') -Recurse -File -Filter '*.h' |
-        ForEach-Object {
-            $rel = $_.FullName.Substring((Join-Path $librimeSrc 'src').Length + 1)
-            $dest = [System.IO.Path]::Combine($Prefix, 'include', $rel)
-            $destDir = Split-Path $dest -Parent
-            if (-not (Test-Path $destDir)) { New-Item -ItemType Directory -Force -Path $destDir | Out-Null }
-            Copy-Item $_.FullName -Destination $dest -Force
-        }
-    $spdlogLib = Get-ChildItem -Path $build -Recurse -File -Filter 'libspdlog.a' -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($spdlogLib) {
-        Copy-Item $spdlogLib.FullName -Destination (Join-Path $Prefix 'lib') -Force
-        Write-Host 'published libspdlog.a'
-    }
+    Get-ChildItem (Join-Path $librimeSrc 'src') -File -Filter '*.h' |
+        ForEach-Object { Copy-Item $_.FullName -Destination (Join-Path $Prefix 'include') -Force }
     Write-Host ('published {0}' -f $art.Name)
 }
 

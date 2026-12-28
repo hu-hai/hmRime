@@ -1531,8 +1531,8 @@ build() {
           })
           this.rowSep()
           PcLinkRow({
-            label: '导入方案 / 语法模型',
-            value: 'zip / yaml / txt / gram',
+            label: '导入方案',
+            value: 'zip / yaml / txt',
             onTap: () => { this.importSchemes(); }
           })
           if (this.importHint.length > 0) {

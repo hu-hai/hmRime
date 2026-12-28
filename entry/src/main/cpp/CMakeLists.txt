@@ -29,9 +29,7 @@ target_compile_options(hmrime PRIVATE
 target_compile_definitions(hmrime PRIVATE GLOG_USE_GLOG_EXPORT)
 
 # 静态库顺序敏感：librime 依赖 glog / opencc / marisa / leveldb / yaml-cpp；
-# lua 插件（librime-lua）依赖 liblua.a，必须排在 librime.a 之后。
-# --whole-archive 强制链接 librime.a 的全部对象文件，
-# 避免 lua/octagram 插件的静态构造函数被优化掉
+# lua 插件（librime-lua）依赖 liblua.a，必须排在 librime.a 之后
 target_link_libraries(hmrime PRIVATE
   ${PREBUILT_ROOT}/lib/librime.a
   ${PREBUILT_ROOT}/lib/liblua.a
@@ -42,7 +40,6 @@ target_link_libraries(hmrime PRIVATE
   ${PREBUILT_ROOT}/lib/libyaml-cpp.a
   ${PREBUILT_ROOT}/lib/libspdlog.a
   libace_napi.z.so
-  libhilog_ndk.z.so
   m
   dl)
 

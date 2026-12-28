@@ -8,13 +8,11 @@ if(NOT LUA_INCLUDE_DIR OR NOT LUA_LIBRARY)
   message(FATAL_ERROR "需要 -DLUA_INCLUDE_DIR=<dir> -DLUA_LIBRARY=<liblua.a>")
 endif()
 
-aux_source_directory(. RIME_LUA_SRC)
-aux_source_directory(lib RIME_LUA_LIB_SRC)
+aux_source_directory(src RIME_LUA_SRC)
+aux_source_directory(src/lib RIME_LUA_LIB_SRC)
 
 add_library(rime-lua-objs OBJECT ${RIME_LUA_SRC} ${RIME_LUA_LIB_SRC})
 target_include_directories(rime-lua-objs PRIVATE "${LUA_INCLUDE_DIR}")
-# musl(sys/stat.h) 不定义 S_IFDIR/S_IFREG 宏，librime-lua 的 lua_gears.cc 依赖它们
-target_compile_definitions(rime-lua-objs PRIVATE S_IFDIR=_S_IFDIR S_IFREG=_S_IFREG)
 if(BUILD_SHARED_LIBS)
   set_target_properties(rime-lua-objs PROPERTIES POSITION_INDEPENDENT_CODE ON)
 endif()
