@@ -60,6 +60,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-serialized.ps1
 git -c user.name=hmRime -c user.email=hmrime@local commit -m "<type>(<scope>): <subject>"
 ```
 
+- **本机（鸿蒙）git/gh 不在默认 PATH**：由 harmonybrew 装在 `/storage/Users/currentUser/.harmonybrew/bin`。代理的 shell 若报「没有 git 命令」，先补 PATH 再执行：`export PATH="/storage/Users/currentUser/.harmonybrew/bin:$PATH"`，或直接用绝对路径 `/storage/Users/currentUser/.harmonybrew/bin/git ...`。直连 github.com 会超时，push/fetch 前带 `HTTPS_PROXY=http://127.0.0.1:7890`。
 - 只提交源码与 docs，`dist/` 保持未跟踪（交付物另外打包）。
 - 提交前必须：`build-serialized.ps1` 成功 + `scripts\test-candidate-paging.ps1` 全 PASS。
 - 中文文档用中文提交信息（`docs:` 前缀），代码用英文 subject。
