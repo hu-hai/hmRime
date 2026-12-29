@@ -37,3 +37,5 @@ third_party/rime-prebuilt/
 .clangd
 .clang-tidy
 AGENTS.local.md
+
+build-profile.json5
