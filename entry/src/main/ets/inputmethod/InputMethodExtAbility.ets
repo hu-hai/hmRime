@@ -2768,19 +2768,20 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
    * 12800003 之类失败日志，还会把同一个面板句柄多销毁一次。
    */
   private endSession(reason: string): void {
-    // client 每次都必须复位：会话是空的也不能让后续代码摸到上一个编辑框
-    this.client = undefined;
     // 轻量幂等判据（不引入新状态）：无组合串、面板已收、没有首装提示面板、没有按着 Shift
     // = 已经干净，只剩清一下面板 storage 防闪旧内容。
-    // 只对 keyboardHide 生效：inputStop 是平台正式回调，行为保持原样（每次都完整清理），
-    // 免得改了它引入新问题。
+    // 只对 keyboardHide 生效：inputStop 是平台正式回调，行为保持原样（每次都完整清理）。
     const idle: boolean = this.preeditLen === 0 && this.preeditText.length === 0 && !this.panelVisible &&
       !this.deployStatusPanel && this.shiftDownAt === 0;
     if (reason === 'keyboardHide' && idle) {
+      // 空闲态的 keyboardHide 是平台切面板/收键盘时误发的，不是真正的会话结束：不能清 client，
+      // 否则用户继续打字时引擎还在出候选、但上屏因 client undefined 被吞（微信偶发无上屏）。
       hilog.debug(DOMAIN, TAG, 'session end skipped via=%{public}s (already clean)', reason);
       RimeEngine.clearPanelStorage();
       return;
     }
+    // client 每次都必须复位：真正的会话结束（inputStop / 非空闲 keyboardHide）不能留旧编辑框引用
+    this.client = undefined;
     hilog.info(DOMAIN, TAG, 'session end via=%{public}s', reason);
     RimeEngine.clear();
     RimeEngine.clearPanelStorage();
