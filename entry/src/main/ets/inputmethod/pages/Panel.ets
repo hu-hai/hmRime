@@ -931,6 +931,7 @@ struct CandidatePanel {
     }
     .width('100%')
     .height('100%')
+    .clip(true)
     .backgroundColor(this.isEmptyPanel() ? Color.Transparent : this.bgColor())
     .borderRadius(this.isEmptyPanel() ? 0 : this.cornerRadiusVp(8))
     // 外框：颜色取皮肤的 border_color（缺省回退 shadow_color = 上一版表现），
@@ -1235,7 +1236,7 @@ struct CandidatePanel {
     .width('100%')
     .height('100%')
     .padding({ left: 10, right: 10, top: 2, bottom: 2 })
-    .justifyContent(FlexAlign.Center)
+    .justifyContent(FlexAlign.Start)
     .backgroundColor(Color.Transparent)
   }
 

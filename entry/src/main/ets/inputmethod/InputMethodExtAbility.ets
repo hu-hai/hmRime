@@ -268,6 +268,10 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   /** 面板当前宽度（vp），由面板按内容上报（A 阶段：宽度自适应） */
   private panelVpWidth: number = 320;
   private panelVpHeight: number = PANEL_HEIGHT;
+  /** 宽高 resize 合并调度：已排定则不再重复入队，微任务里只发一次 resize */
+  private resizePending: boolean = false;
+  /** 收缩 resize 的 debounce 计时器：变小延迟到内容稳定后再收，避免「收紧跳一下」 */
+  private shrinkTimer: number = -1;
   /** Ctrl/Alt 组合键：keyEvent 通道能拿到修饰键，keyDown 拿不到，用它桥接 */
   private ctrlSuppressSym: number = -1;
   private ctrlSuppressUntil: number = 0;
@@ -2372,25 +2376,9 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     if (Math.abs(clamped - this.panelVpWidth) < 2) {
       return;
     }
+    const shrinking: boolean = clamped < this.panelVpWidth;
     this.panelVpWidth = clamped;
-    try {
-      const d = display.getDefaultDisplaySync();
-      const density: number = d.densityPixels > 0 ? d.densityPixels : 1;
-      const w: number = Math.round(Math.min(clamped * density, d.width));
-      const h: number = Math.round(this.panelVpHeight * density);
-      panel.resize(w, h)
-        .then(() => {
-          hilog.info(DOMAIN, TAG, 'panel resized %{public}dx%{public}d vp=%{public}d', w, h, clamped);
-          if (this.panelVisible) {
-            this.placePanel();
-          }
-        })
-        .catch((err: Error) => {
-          hilog.error(DOMAIN, TAG, 'panel resize failed: %{public}s', err.message);
-        });
-    } catch (e) {
-      hilog.error(DOMAIN, TAG, 'applyPanelWidth failed');
-    }
+    this.schedulePanelResize(shrinking);
   }
 
   private applyPanelHeight(vpHeight: number): void {
@@ -2403,15 +2391,54 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       return;
     }
     const clamped: number = Math.max(56, Math.min(vpHeight, 360));
+    const shrinking: boolean = clamped < this.panelVpHeight;
     this.panelVpHeight = clamped;
+    this.schedulePanelResize(shrinking);
+  }
+
+  /**
+   * 宽高 resize 合并调度：applyPanelWidth/Height 各自只更新缓存宽高，
+   * 微任务里跑一次 doPanelResize，把背靠背的两次异步 resize 合并成一次，
+   * 避免中间尺寸乱序导致窗口停在错误尺寸。
+   *
+   * 方向分两路：变大立即（微任务），变小 debounce（等 200ms 内容稳定后再收），
+   * 消除「内容已缩小、窗口还没收」那一两帧的空白 + 突然收紧抖动。
+   */
+  private schedulePanelResize(shrink: boolean): void {
+    if (shrink) {
+      if (this.shrinkTimer >= 0) {
+        clearTimeout(this.shrinkTimer);
+      }
+      this.shrinkTimer = setTimeout(() => {
+        this.shrinkTimer = -1;
+        this.doPanelResize();
+      }, 200);
+      return;
+    }
+    if (this.resizePending) {
+      return;
+    }
+    this.resizePending = true;
+    Promise.resolve().then(() => {
+      this.resizePending = false;
+      this.doPanelResize();
+    });
+  }
+
+  private doPanelResize(): void {
+    const panel = this.panel;
+    if (panel === undefined) {
+      return;
+    }
     try {
       const d = display.getDefaultDisplaySync();
       const density: number = d.densityPixels > 0 ? d.densityPixels : 1;
       const w: number = Math.round(Math.min(this.panelVpWidth * density, d.width));
-      const h: number = Math.round(clamped * density);
+      const h: number = Math.round(this.panelVpHeight * density);
       panel.resize(w, h)
         .then(() => {
-          hilog.info(DOMAIN, TAG, 'panel height -> vp=%{public}d px=%{public}d', clamped, h);
+          hilog.info(DOMAIN, TAG, 'panel resized %{public}dx%{public}d vp=%{public}dx%{public}d',
+            w, h, this.panelVpWidth, this.panelVpHeight);
           const ctx = RimeEngine.context();
           // 首装提示还在屏上时不算空：这是部署前唯一能看到进度的地方
           const empty: boolean = ctx.preedit.length === 0 && ctx.candidates.length === 0
@@ -2428,10 +2455,10 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
           }
         })
         .catch((err: Error) => {
-          hilog.error(DOMAIN, TAG, 'panel height failed: %{public}s', err.message);
+          hilog.error(DOMAIN, TAG, 'panel resize failed: %{public}s', err.message);
         });
     } catch (e) {
-      hilog.error(DOMAIN, TAG, 'applyPanelHeight failed');
+      hilog.error(DOMAIN, TAG, 'doPanelResize failed');
     }
   }
 
