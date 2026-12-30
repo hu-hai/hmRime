@@ -64,6 +64,8 @@ export const KEY_LAYOUT = 'hmrime/input/layout';
 export const KEY_ASCII = 'hmrime/input/ascii';
 export const KEY_SIMPLIFIED = 'hmrime/input/simplified';
 export const KEY_PUNCT = 'hmrime/input/punct';
+/** 全角/半角（librime full_shape）；别名 `hmrime/input/full_shape` 读侧兼容 */
+export const KEY_FULL_SHAPE = 'hmrime/full_shape';
 export const KEY_LEARN = 'hmrime/input/learn';
 export const KEY_FUZZY = 'hmrime/input/fuzzy';
 /**
@@ -95,6 +97,7 @@ export const V2_KEYS: string[] = [
   KEY_ASCII,
   KEY_SIMPLIFIED,
   KEY_PUNCT,
+  KEY_FULL_SHAPE,
   KEY_LEARN,
   KEY_FUZZY,
   KEY_FUZZY_GROUPS,

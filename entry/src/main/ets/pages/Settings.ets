@@ -38,6 +38,8 @@ import libhmrime from 'libhmrime.so';
 import { PRIVACY_URL } from '../common/Links';
 // 鸿蒙 PC 规范：键盘事件判定用 KeyCode（Esc 返回子页），不用 keyText
 import { KeyCode } from '@kit.InputKit';
+// 启用引导的「输入法启用状态 / 当前输入法」检测（不可用时降级显示「无法检测」）
+import { inputMethod } from '@kit.IMEKit';
 // 设置页的行组件（hover + focusable + 焦点描边；危险操作红字）在 pages/settings/ 下
 import { PcRow, PcLinkRow, SegChips, SettingsNavItem } from './settings/SettingRow';
 import { SkinPreview } from './settings/SkinPreview';
@@ -55,6 +57,15 @@ const TAG = 'HmRime/SettingsPage';
 const DARK_AUTO = 'auto';
 /** 版本号展示的兜底值：正常从 bundleManager 读，读不到时用它 */
 const APP_VERSION_FALLBACK = '1.0.0';
+/** rime/MANIFEST.json 里只关心数据版本 */
+interface ManifestData {
+  dataVersion?: string;
+}
+/** 启用与排障子页的步骤文案（「复制启用步骤」原样复制这一段） */
+const GUIDE_STEPS: string = '1. 打开系统「设置 → 输入法」；\n' +
+  '2. 在输入法列表启用「橙子Rime输入法」；\n' +
+  '3. 切换为当前输入法，在任意输入框聚焦；屏幕出现「中 / Ω / ⚙」状态条即表示生效。\n' +
+  '4. 备注：基础访问模式限制剪贴板等能力，需要时在系统输入法设置里切换「完整体验模式」。';
 
 @Entry
 @Component
@@ -89,7 +100,16 @@ struct Settings {
   @State layout: string = LAYOUT_HORIZONTAL;
   @State schemaId: string = 'luna_pinyin';
   @State ascii: boolean = false;
+  /** 全角/半角（librime full_shape），默认半角 */
+  @State fullShape: boolean = false;
   @State hint: string = '';
+  /** 启用与排障子页：检测结果与提示 */
+  @State imeEnabled: string = '检测中…';
+  @State currentIme: string = '未知（在输入框聚焦后自动更新）';
+  @State dataVersion: string = '读取中…';
+  @State guideHint: string = '';
+  /** imeChange 监听只注册一次 */
+  private imeWatchBound: boolean = false;
   /** 定制目录子页：文件清单 / 当前文件 / 只读内容（改 yaml 后点「重新载入」刷新） */
   @State customFiles: string[] = [];
   @State selectedFile: string = '';
@@ -170,8 +190,94 @@ struct Settings {
     // 隐私声明交给平台隐私托管（华为 AGC 审核要求），本页不再做首启隐私弹窗：
     // 打开页面即初始化设置/引擎，无「未同意」门槛。
     this.startup();
+    this.bindImeWatch();
     // 首屏落在「方案与词库」；导航栈在 Navigation 挂载前 push 也有效（栈由 NavPathStack 持有）
     this.selectCategory(0);
+  }
+
+  /** 订阅输入法切换事件（只注册一次）；API 不可用时静默降级 */
+  private bindImeWatch(): void {
+    if (this.imeWatchBound) {
+      return;
+    }
+    this.imeWatchBound = true;
+    try {
+      const setting: inputMethod.InputMethodSetting = inputMethod.getSetting();
+      setting.on('imeChange', (prop: inputMethod.InputMethodProperty) => {
+        const s: string = JSON.stringify(prop);
+        this.currentIme = s.indexOf('org.hmrime.ime') >= 0 ? '橙子Rime 输入法' : '其他输入法';
+      });
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'imeChange watch failed: %{public}s', (e as Error).message);
+      this.currentIme = '无法检测';
+    }
+  }
+
+  /** 启用引导打开前先刷新检测结果：启用列表（异步）+ 数据版本（同步读 rawfile） */
+  private loadGuideStatus(): void {
+    try {
+      const setting: inputMethod.InputMethodSetting = inputMethod.getSetting();
+      this.imeEnabled = '检测中…';
+      setting.getInputMethods(true).then((list: inputMethod.InputMethodProperty[]) => {
+        const s: string = JSON.stringify(list);
+        this.imeEnabled = s.indexOf('org.hmrime.ime') >= 0 ? '已启用' : '未启用';
+      }).catch((e: BusinessError) => {
+        hilog.warn(DOMAIN, TAG, 'getInputMethods failed: %{public}d', e.code);
+        this.imeEnabled = '无法检测';
+      });
+    } catch (e) {
+      this.imeEnabled = '无法检测';
+    }
+    try {
+      const bytes: Uint8Array = this.ctx.resourceManager.getRawFileContentSync('rime/MANIFEST.json');
+      const text: string = util.TextDecoder.create('utf-8').decodeToString(bytes);
+      const m: ManifestData = JSON.parse(text) as ManifestData;
+      this.dataVersion = m.dataVersion !== undefined ? m.dataVersion : '未知';
+    } catch (e) {
+      this.dataVersion = '读取失败';
+    }
+  }
+
+  private openGuide(): void {
+    this.guideHint = '';
+    this.loadGuideStatus();
+    this.openSub('guide');
+  }
+
+  /** 设置页各处「复制」统一走系统粘贴板（无权限申请） */
+  private copyText(text: string, okMsg: string): void {
+    try {
+      const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
+      pasteboard.getSystemPasteboard().setData(data).then(() => {
+        this.guideHint = okMsg;
+      }).catch((e: BusinessError) => {
+        this.guideHint = '复制失败：' + e.message;
+      });
+    } catch (e) {
+      this.guideHint = '复制失败：' + (e as Error).message;
+    }
+  }
+
+  private copyGuideSteps(): void {
+    this.copyText(GUIDE_STEPS, '已复制启用步骤');
+  }
+
+  /** 诊断信息按行拼接（纯文本，方便贴给开发者） */
+  private diagnosticText(): string {
+    return [
+      '应用版本：' + this.appVersion,
+      '输入法启用状态：' + this.imeEnabled,
+      '当前输入法：' + this.currentIme,
+      '数据版本：' + this.dataVersion,
+      '当前方案：' + this.currentSchemaDisplay(),
+      '候选数：' + this.candidateLimit,
+      '字号：' + this.fontSize,
+      '全角状态：' + (this.fullShape ? '全角' : '半角')
+    ].join('\n');
+  }
+
+  private copyDiagnostics(): void {
+    this.copyText(this.diagnosticText(), '已复制诊断信息');
   }
 
   /** 版本号用 bundleManager 读真实 versionName（AppScope/app.json5） */
@@ -285,6 +391,7 @@ struct Settings {
     this.quickInputOn = s.quickInput !== false;
     this.fuzzyGroups = fuzzyGroupsOf(s);
     this.showStatusBar = s.showStatusBar !== false;
+    this.fullShape = s.fullShape === true;
     const custom: number = loadCustomSkins(this.ctx);
     this.skins = allSkins();
     if (custom > 0) {
@@ -1235,6 +1342,7 @@ struct Settings {
       fuzzyGroups: c.fuzzyGroups,
       quickInput: c.quickInput,
       showStatusBar: on,
+      fullShape: c.fullShape,
       schema: c.schema,
       skin: c.skin,
       skinLight: c.skinLight,
@@ -1247,6 +1355,37 @@ struct Settings {
     const ok: boolean = saveSettings(this.ctx, next);
     this.showStatusBar = on;
     this.hint = ok ? (on ? '已显示状态条' : '已隐藏状态条') : '保存失败';
+  }
+
+  /** 全角/半角只落设置：扩展进程监听设置事件后 setOption('full_shape')，不触发部署 */
+  private setFullShape(on: boolean): void {
+    const c: RimeSettings = this.liveModes();
+    const next: RimeSettings = {
+      candidateLimit: c.candidateLimit,
+      fontSize: c.fontSize,
+      darkMode: c.darkMode,
+      showComment: c.showComment,
+      ascii: c.ascii,
+      simplified: c.simplified,
+      punct: c.punct,
+      fullShape: on,
+      learn: c.learn,
+      fuzzy: c.fuzzy,
+      fuzzyGroups: c.fuzzyGroups,
+      quickInput: c.quickInput,
+      showStatusBar: c.showStatusBar,
+      schema: c.schema,
+      skin: c.skin,
+      skinLight: c.skinLight,
+      skinDark: c.skinDark,
+      layout: c.layout,
+      deploySeq: c.deploySeq,
+      resetSeq: c.resetSeq,
+      clearSeq: c.clearSeq
+    };
+    const ok: boolean = saveSettings(this.ctx, next);
+    this.fullShape = on;
+    this.hint = ok ? (on ? '已切换为全角' : '已切换为半角') : '保存失败';
   }
 
   /** 长按方案：确认后删除（只有导入方案可删） */
@@ -1650,6 +1789,11 @@ build() {
         this.termsPanel()
       }
       .title('用户协议')
+    } else if (name === 'guide') {
+      NavDestination() {
+        this.guidePanel()
+      }
+      .title('启用与排障')
     } else if (name === 'schema') {
       NavDestination() {
         this.schemaPanel()
@@ -1789,6 +1933,20 @@ build() {
       }
       ListItem() {
         Column() {
+          PcRow({ label: '全角/半角' }) {
+            SegChips({
+              labels: ['半角', '全角'],
+              selected: this.fullShape ? 1 : 0,
+              onPick: (index: number) => {
+                const on: boolean = index === 1;
+                if (on === this.fullShape) {
+                  return;
+                }
+                this.setFullShape(on);
+              }
+            })
+          }
+          this.rowSep()
           PcRow({ label: '显示注释' }) {
             Toggle({ type: ToggleType.Switch, isOn: this.commentOn })
               .onChange((isOn: boolean) => {
@@ -2120,6 +2278,11 @@ build() {
           PcLinkRow({
             label: '用户协议',
             onTap: () => { this.openTerms(); }
+          })
+          this.rowSep()
+          PcLinkRow({
+            label: '启用与排障',
+            onTap: () => { this.openGuide(); }
           })
           this.rowSep()
           PcRow({ label: 'Lua 插件自检' }) {
@@ -2790,6 +2953,110 @@ build() {
           .fontColor($r('sys.color.font_primary'))
           .margin({ top: $r('sys.float.padding_level4') })
           .onClick(() => { this.openUrl(PRIVACY_URL); })
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+      .padding($r('sys.float.padding_level8'))
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor($r('app.color.hm_page_bg'))
+    .scrollBar(BarState.Auto)
+    // 边界反馈：Scroll 默认 EdgeEffect.None，显式给 Spring 才有回弹/越界动效
+    .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+  }
+
+  // ================================================================ 子页：启用与排障
+
+  @Builder guidePanel() {
+    Scroll() {
+      Column({ space: $r('sys.float.padding_level2') }) {
+        this.sectionTitle('启用步骤')
+        Column() {
+          Text(GUIDE_STEPS)
+            .fontSize($r('sys.float.ohos_id_text_size_body2'))
+            .fontColor($r('sys.color.font_primary'))
+            .lineHeight(24)
+            .width('100%')
+            .padding(12)
+            .copyOption(CopyOptions.LocalDevice)
+        }
+        .width('100%')
+        .cardShell()
+
+        this.sectionTitle('自检')
+        Column() {
+          PcRow({ label: '应用版本' }) {
+            Text(this.appVersion)
+              .fontSize($r('sys.float.ohos_id_text_size_body2'))
+              .fontColor($r('sys.color.font_secondary'))
+          }
+          this.rowSep()
+          PcRow({ label: '输入法启用状态' }) {
+            Text(this.imeEnabled)
+              .fontSize($r('sys.float.ohos_id_text_size_body2'))
+              .fontColor($r('sys.color.font_secondary'))
+          }
+          this.rowSep()
+          PcRow({ label: '当前输入法' }) {
+            Text(this.currentIme)
+              .fontSize($r('sys.float.ohos_id_text_size_body2'))
+              .fontColor($r('sys.color.font_secondary'))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+          this.rowSep()
+          PcRow({ label: '数据版本' }) {
+            Text(this.dataVersion)
+              .fontSize($r('sys.float.ohos_id_text_size_body2'))
+              .fontColor($r('sys.color.font_secondary'))
+          }
+          this.rowSep()
+          PcRow({ label: '内置方案数' }) {
+            Text(String(ENABLED_SCHEMAS.length))
+              .fontSize($r('sys.float.ohos_id_text_size_body2'))
+              .fontColor($r('sys.color.font_secondary'))
+          }
+        }
+        .width('100%')
+        .cardShell()
+
+        this.sectionTitle('操作')
+        Column() {
+          Row({ space: $r('sys.float.padding_level2') }) {
+            Button('复制启用步骤')
+              .fontSize($r('sys.float.ohos_id_text_size_body2'))
+              .height(32)
+              .backgroundColor($r('sys.color.comp_background_tertiary'))
+              .fontColor($r('sys.color.font_primary'))
+              .onClick(() => { this.copyGuideSteps(); })
+            Button('复制诊断信息')
+              .fontSize($r('sys.float.ohos_id_text_size_body2'))
+              .height(32)
+              .backgroundColor($r('sys.color.comp_background_tertiary'))
+              .fontColor($r('sys.color.font_primary'))
+              .onClick(() => { this.copyDiagnostics(); })
+            Button('重新部署')
+              .fontSize($r('sys.float.ohos_id_text_size_body2'))
+              .height(32)
+              .onClick(() => {
+                this.maintain('redeploy');
+                this.guideHint = '已请求重新部署，稍候在候选窗看进度';
+              })
+          }
+          .width('100%')
+          .padding(12)
+        }
+        .width('100%')
+        .cardShell()
+
+        if (this.guideHint.length > 0) {
+          Text(this.guideHint)
+            .fontSize($r('sys.float.ohos_id_text_size_caption'))
+            .fontColor($r('sys.color.font_secondary'))
+            .width('100%')
+            .padding({ left: 4, top: 4 })
+        }
       }
       .width('100%')
       .alignItems(HorizontalAlign.Start)

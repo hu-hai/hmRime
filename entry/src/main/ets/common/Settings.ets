@@ -41,9 +41,9 @@ import { BUILTIN_SCHEMA_IDS, DEFAULT_CUSTOM, PatchBlock, atomicWriteText, ensure
   rimeUserDir, rimeSharedDir, readTextOrEmpty } from './RimeConfigWriter';
 import { DEFAULT_SKIN_ID, pairedDarkIdOf, skinPayload } from './Skin';
 import { HMRIME_VERSION, HmrimeField, HmrimeRaw, KEY_ASCII, KEY_CANDIDATE_LIMIT, KEY_CLEAR_SEQ, KEY_COMMENT,
-  KEY_DARK_MODE, KEY_DEPLOY_SEQ, KEY_FONT_POINT, KEY_FUZZY, KEY_FUZZY_GROUPS, KEY_LAYOUT, KEY_LEARN, KEY_PUNCT,
-  KEY_QUICK_INPUT, KEY_RESET_SEQ, KEY_SCHEMA, KEY_SHOW_STATUS_BAR, KEY_SIMPLIFIED, KEY_SKIN_DARK, KEY_SKIN_LIGHT,
-  hmrimeCustomPath, readHmrimeRaw, writeHmrime } from './HmrimeConfig';
+  KEY_DARK_MODE, KEY_DEPLOY_SEQ, KEY_FONT_POINT, KEY_FUZZY, KEY_FUZZY_GROUPS, KEY_FULL_SHAPE, KEY_LAYOUT, KEY_LEARN,
+  KEY_PUNCT, KEY_QUICK_INPUT, KEY_RESET_SEQ, KEY_SCHEMA, KEY_SHOW_STATUS_BAR, KEY_SIMPLIFIED, KEY_SKIN_DARK,
+  KEY_SKIN_LIGHT, hmrimeCustomPath, readHmrimeRaw, writeHmrime } from './HmrimeConfig';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/Settings';
@@ -142,6 +142,8 @@ export interface RimeSettings {
   simplified: boolean;
   /** 中文标点（librime ascii_punct 取反） */
   punct: boolean;
+  /** 全角/半角（librime full_shape），默认半角 false */
+  fullShape?: boolean;
   /**
    * 用户词学习（librime 的 user_dict 选项）。
    *
@@ -209,6 +211,7 @@ export const DEFAULT_SETTINGS: RimeSettings = {
   ascii: false,
   simplified: true,
   punct: true,
+  fullShape: false,
   learn: true,
   fuzzy: false,
   fuzzyGroups: '',
@@ -230,6 +233,7 @@ let cache: RimeSettings = {
   ascii: DEFAULT_SETTINGS.ascii,
   simplified: DEFAULT_SETTINGS.simplified,
   punct: DEFAULT_SETTINGS.punct,
+  fullShape: DEFAULT_SETTINGS.fullShape,
   learn: DEFAULT_SETTINGS.learn,
   fuzzy: DEFAULT_SETTINGS.fuzzy,
   fuzzyGroups: DEFAULT_SETTINGS.fuzzyGroups,
@@ -471,6 +475,8 @@ function applySettingValue(out: RimeSettings, key: string, value: string): void 
     out.simplified = value === 'true';
   } else if (key === 'hmrime/punct' || key === KEY_PUNCT) {
     out.punct = value === 'true';
+  } else if (key === KEY_FULL_SHAPE || key === 'hmrime/input/full_shape') {
+    out.fullShape = value === 'true';
   } else if (key === 'hmrime/ascii' || key === KEY_ASCII) {
     out.ascii = value === 'true';
   } else if (key === 'hmrime/comment' || key === KEY_COMMENT) {
@@ -552,6 +558,7 @@ function parseDetailed(text: string): ParsedPatch {
     ascii: DEFAULT_SETTINGS.ascii,
     simplified: DEFAULT_SETTINGS.simplified,
     punct: DEFAULT_SETTINGS.punct,
+    fullShape: DEFAULT_SETTINGS.fullShape,
     learn: DEFAULT_SETTINGS.learn,
     fuzzy: DEFAULT_SETTINGS.fuzzy,
     fuzzyGroups: DEFAULT_SETTINGS.fuzzyGroups,
@@ -1257,6 +1264,7 @@ function hmrimeFieldsOf(s: RimeSettings): HmrimeField[] {
     { key: KEY_ASCII, value: String(s.ascii) } as HmrimeField,
     { key: KEY_SIMPLIFIED, value: String(s.simplified) } as HmrimeField,
     { key: KEY_PUNCT, value: String(s.punct) } as HmrimeField,
+    { key: KEY_FULL_SHAPE, value: String(s.fullShape === true) } as HmrimeField,
     { key: KEY_LEARN, value: String(s.learn) } as HmrimeField,
     { key: KEY_FUZZY, value: String(s.fuzzy === true) } as HmrimeField,
     { key: KEY_FUZZY_GROUPS, value: parseFuzzyGroups(s.fuzzyGroups ?? '') } as HmrimeField,
@@ -1333,6 +1341,9 @@ function sameSetting(key: string, a: RimeSettings, b: RimeSettings): boolean {
   if (key === 'hmrime/punct') {
     return a.punct === b.punct;
   }
+  if (key === 'hmrime/full_shape') {
+    return (a.fullShape === true) === (b.fullShape === true);
+  }
   if (key === 'hmrime/ascii') {
     return a.ascii === b.ascii;
   }
@@ -1405,6 +1416,7 @@ function writeSettings(context: common.Context, next: RimeSettings, broadcast: b
     ascii: next.ascii,
     simplified: next.simplified,
     punct: next.punct,
+    fullShape: next.fullShape === undefined ? (cache.fullShape === true) : next.fullShape === true,
     learn: next.learn,
     // 旧调用方（设置页/引擎内部）构造字面量时可能不带 fuzzy：沿用现值而不是重置。
     // 1.1 起 fuzzy 是 fuzzyGroups 的派生值（有任一组 = true），旧版本回退时读它开启全分组。
@@ -1567,7 +1579,7 @@ export function persistWantedSchema(context: common.Context, id: string): boolea
   const next: RimeSettings = {
     candidateLimit: cur.candidateLimit, fontSize: cur.fontSize, darkMode: cur.darkMode,
     showComment: cur.showComment, ascii: cur.ascii, simplified: cur.simplified,
-    punct: cur.punct, learn: cur.learn, schema: id, skin: cur.skin,
+    punct: cur.punct, fullShape: cur.fullShape, learn: cur.learn, schema: id, skin: cur.skin,
     layout: cur.layout, fuzzy: cur.fuzzy, fuzzyGroups: cur.fuzzyGroups,
     quickInput: cur.quickInput, showStatusBar: cur.showStatusBar,
     skinLight: cur.skinLight,
@@ -1603,6 +1615,7 @@ function serializeYaml(s: RimeSettings): string {
     '  style/hmrime_layout: ' + s.layout,
     '  hmrime/simplified: ' + String(s.simplified),
     '  hmrime/punct: ' + String(s.punct),
+    '  hmrime/full_shape: ' + String(s.fullShape === true),
     '  hmrime/ascii: ' + String(s.ascii),
     '  hmrime/comment: ' + String(s.showComment),
     '  hmrime/learn: ' + String(s.learn),

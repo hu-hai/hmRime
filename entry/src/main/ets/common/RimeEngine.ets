@@ -127,6 +127,8 @@ export const KEY_OPEN_SETTINGS = 'rimeOpenSettings';
 export const KEY_STATUS = 'rimeStatus';
 /** 状态条折叠标记：true 时状态窗被缩成 1×1，页面不得再 requestStatusSize 撑回原尺寸 */
 export const KEY_STATUS_HIDDEN = 'statusBarHidden';
+/** 全角/半角（librime full_shape）：状态条据此显示「全/半」 */
+export const KEY_FULL_SHAPE = 'rimeFullShape';
 export const KEY_LAT = 'rimeLatency';
 
 /**
@@ -255,6 +257,8 @@ class RimeEngineImpl {
   private statusResizeSink: ((vpWidth: number, vpHeight: number) => void) | undefined = undefined;
   /** 状态窗口「召唤/收起屏幕键盘」通道：页面只发请求，面板句柄在扩展侧 */
   private keyboardToggleSink: (() => void) | undefined = undefined;
+  /** 状态窗「全/半」通道：页面只发请求，持久化与引擎选项由扩展侧处理 */
+  private fullShapeRequestSink: ((on: boolean) => void) | undefined = undefined;
   private lastStatusWidth: number = 0;
   private lastStatusHeight: number = 0;
   /** 最近一次失败原因，面板据此显示兜底文案 */
@@ -2869,6 +2873,9 @@ class RimeEngineImpl {
     setOption('ascii_mode', s.ascii);
     this.setSimplified(s.simplified);
     setOption('ascii_punct', !s.punct);
+    // 全角/半角以应用设置为准（librime user.yaml 的 save_options 也会记，但多进程下
+    // 设置页写入的值才是唯一的真相）
+    setOption('full_shape', s.fullShape === true);
     // 学习开关也是引擎侧选项，必须在这个进程设
     if (getOption('user_dict') !== s.learn) {
       setOption('user_dict', s.learn);
@@ -3219,6 +3226,7 @@ class RimeEngineImpl {
     setOption('ascii_mode', s.ascii);
     this.setSimplified(s.simplified);
     setOption('ascii_punct', !s.punct);
+    setOption('full_shape', s.fullShape === true);
     // 切换方案必须在这个进程做：设置窗口是另一个进程，它那边的 librime 没初始化，
     // 直接调 selectSchema 一定失败（就是设置页提示「方案切换失败」的原因）
     // 注意：不能拿 currentSchema()（设置文件里的期望值）来比，否则文件已经写上
@@ -3629,6 +3637,18 @@ class RimeEngineImpl {
     return next;
   }
 
+  /** 直接把 full_shape 设成指定值（比 toggle 更适合「设置持久化后回填」） */
+  setFullShape(on: boolean): boolean {
+    if (!this.ready) {
+      hilog.warn(DOMAIN, TAG, 'set full_shape=%{public}s ignored (not ready)', String(on));
+      return false;
+    }
+    setOption('full_shape', on === true);
+    hilog.info(DOMAIN, TAG, 'full_shape=%{public}s (set)', String(on === true));
+    this.publish();
+    return true;
+  }
+
   isFullShape(): boolean {
     return this.ready ? getOption('full_shape') : false;
   }
@@ -3703,6 +3723,20 @@ class RimeEngineImpl {
     }
   }
 
+  /** 状态窗「全/半」通道：扩展侧注册，负责持久化设置并调用 setFullShape */
+  setFullShapeRequestSink(sink: (on: boolean) => void): void {
+    this.fullShapeRequestSink = sink;
+  }
+
+  requestFullShape(on: boolean): void {
+    const sink = this.fullShapeRequestSink;
+    if (sink === undefined) {
+      hilog.warn(DOMAIN, TAG, 'requestFullShape: no sink yet');
+      return;
+    }
+    sink(on === true);
+  }
+
   /**
    * 把面板 storage 清空（组合态结束/会话结束时调）。
    *
@@ -3754,6 +3788,7 @@ class RimeEngineImpl {
     panelStorage.setOrCreate<boolean>(KEY_ASCII, this.isAscii());
     panelStorage.setOrCreate<boolean>(KEY_SIMPLIFIED, this.isSimplified());
     panelStorage.setOrCreate<boolean>(KEY_PUNCT, this.isChinesePunct());
+    panelStorage.setOrCreate<boolean>(KEY_FULL_SHAPE, this.ready ? getOption('full_shape') : false);
     panelStorage.setOrCreate<number>(KEY_PAGE, page.page);
     panelStorage.setOrCreate<boolean>(KEY_LAST_PAGE, !page.hasMore);
     panelStorage.setOrCreate<number>(KEY_LIMIT, this.candidateLimit);

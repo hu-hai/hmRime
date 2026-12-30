@@ -29,7 +29,7 @@ import type { KeyDef } from '../common/KeyboardLayout';
 // 学习开关（user_dict）只在 RimeEngine 初始化时设过一次，运行期切不动；
 // RimeEngine 归 engine-data 所有，这里直接调原生 option 接口补上 live 路径。
 import { getOption, setOption } from 'libhmrime.so';
-import { loadSettings, persistSettings, subscribeSettings, settingsVersion, RimeSettings, requestSettings, publishSnapshot, subscribeSettingsRequest } from '../common/Settings';
+import { loadSettings, saveSettings, persistSettings, subscribeSettings, settingsVersion, RimeSettings, requestSettings, publishSnapshot, subscribeSettingsRequest } from '../common/Settings';
 import {
   RimeEngine, CandidatePage, initPanelState, panelStorage, KEY_STATUS, KEY_STATUS_HIDDEN, KEY_ERROR,
   XK_BACKSPACE, XK_RETURN, XK_ESCAPE, XK_LEFT, XK_UP, XK_RIGHT, XK_DOWN, XK_PRIOR, XK_NEXT,
@@ -883,7 +883,8 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
           return true;
         }
         if (combo === 0x6A) {
-          hilog.info(DOMAIN, TAG, 'hotkey full_shape=%{public}s', String(RimeEngine.toggleFullShape()));
+          this.applyFullShape(!RimeEngine.isFullShape());
+          hilog.info(DOMAIN, TAG, 'hotkey full_shape=%{public}s', String(RimeEngine.isFullShape()));
           return true;
         }
         if (combo === 0x70) {
@@ -2092,6 +2093,8 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       RimeEngine.setStatusResizeSink((w: number, h: number) => this.applyStatusSize(w, h));
       // 状态窗里的「⌨」按钮 / 长按 中英：走同一条弹收通道（面板句柄只在扩展侧）
       RimeEngine.setKeyboardToggleSink(() => this.toggleKeyboardPanel());
+      // 状态窗「全/半」chip：页面只发请求，持久化 + 引擎选项在这里做
+      RimeEngine.setFullShapeRequestSink((on: boolean) => this.applyFullShape(on));
       // 拖动通道：页面只报增量(vp)，这里换算成 px 并 moveTo；松手时钳制 + 落盘
       onStatusDrag((dx: number, dy: number, phase: StatusDragPhase) => {
         this.handleStatusDrag(dx, dy, phase);
@@ -2221,6 +2224,19 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       await this.createStatusBarOnce();
       hilog.info(DOMAIN, TAG, 'status bar re-enabled');
     });
+  }
+
+  /**
+   * 全角/半角统一入口（状态条 chip / Ctrl+Shift+J）：先落设置（跨进程一致），
+   * 再打到引擎选项并 publish。设置事件路径不用再处理（applySettings 已含 full_shape）。
+   */
+  private applyFullShape(on: boolean): void {
+    const s: RimeSettings = loadSettings(this.context);
+    s.fullShape = on === true;
+    const saved: boolean = saveSettings(this.context, s);
+    const applied: boolean = RimeEngine.setFullShape(on === true);
+    hilog.info(DOMAIN, TAG, 'full_shape setting -> %{public}s saved=%{public}s applied=%{public}s',
+      String(on === true), String(saved), String(applied));
   }
 
   /** 状态窗口按页面报的 vp 尺寸 resize，并保持右上角贴边（展开符号面板时变宽变高） */

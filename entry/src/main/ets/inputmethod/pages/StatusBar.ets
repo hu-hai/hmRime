@@ -19,7 +19,7 @@ import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { display } from '@kit.ArkUI';
 import {
-  RimeEngine, panelStorage, commitTextDirect, KEY_ASCII, KEY_STATUS, KEY_STATUS_HIDDEN
+  RimeEngine, panelStorage, commitTextDirect, KEY_ASCII, KEY_STATUS, KEY_STATUS_HIDDEN, KEY_FULL_SHAPE
 } from '../../common/RimeEngine';
 import { loadSettings, RimeSettings } from '../../common/Settings';
 import {
@@ -167,6 +167,7 @@ interface SymFile {
 @Component
 struct StatusBarPanel {
   @State ascii: boolean = false;
+  @State fullShape: boolean = false;
   @State expanded: boolean = false;
   /** 符号分类与当前页（cats = 最近/收藏/随包/自定义合并后的展示列表，空分类不列出） */
   @State cats: SymCategory[] = [];
@@ -403,6 +404,7 @@ struct StatusBarPanel {
   private builtinItems(): StatusItem[] {
     const out: StatusItem[] = [];
     out.push({ id: 'toggle', kind: 'toggle', text: this.ascii ? '英' : '中' });
+    out.push({ id: 'shape', kind: 'shape', text: this.fullShape ? '全' : '半' });
     // 软键盘总开关关闭时不显示 ⌨ 入口（功能保留，重新设计后再打开）
     if (SOFT_KEYBOARD_ENABLED) {
       out.push({ id: 'keyboard', kind: 'keyboard', text: '⌨' });
@@ -487,6 +489,11 @@ struct StatusBarPanel {
     let changed: boolean = false;
     if (a !== this.ascii) {
       this.ascii = a;
+      changed = true;
+    }
+    const fs: boolean = panelStorage.get<boolean>(KEY_FULL_SHAPE) ?? false;
+    if (fs !== this.fullShape) {
+      this.fullShape = fs;
       changed = true;
     }
     // 引擎重部署进度（例如 "部署中 1/3"）：状态窗里直接显示，硬件键盘下也能看到
@@ -752,6 +759,23 @@ struct StatusBarPanel {
           hilog.info(DOMAIN, TAG, 'status bar toggle ascii');
           RimeEngine.toggleAscii();
           this.pull();
+        })
+    } else if (slot.item.kind === 'shape') {
+      // 全角/半角 chip：本地立即翻转（pull 会按引擎 publish 校准），请求由扩展持久化
+      Text(this.fullShape ? '全' : '半')
+        .fontSize(11)
+        .fontColor(Color.White)
+        .backgroundColor(this.fullShape ? '#1A73E8' : '#9AA0A6')
+        .borderRadius(4)
+        .width(W_TOGGLE)
+        .height(20)
+        .textAlign(TextAlign.Center)
+        .accessibilityText('全角/半角')
+        .onClick(() => {
+          const next: boolean = !this.fullShape;
+          this.fullShape = next;
+          hilog.info(DOMAIN, TAG, 'status toggle full_shape=%{public}s', String(next));
+          RimeEngine.requestFullShape(next);
         })
     } else if (slot.item.kind === 'keyboard') {
       // 屏幕键盘入口：点一下弹/收（长按 中/英 是同一个动作，见上面 toggle 分支）
