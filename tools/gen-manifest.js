@@ -56,6 +56,19 @@ function listFiles(dir, base) {
 }
 
 function readRimeVersion() {
+  // 有些检出（如本机精简工作区）只带 prebuilt、没有 librime 源码树：
+  // 这时沿用现有 MANIFEST.json 里的 rimeVersion，避免只为生成清单而误报失败。
+  if (!fs.existsSync(librimeCMake)) {
+    try {
+      const prev = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+      if (prev.rimeVersion) {
+        return prev.rimeVersion;
+      }
+    } catch (e) {
+      // 落到下面统一报错
+    }
+    throw new Error(`librime source missing (${librimeCMake}) and MANIFEST.rimeVersion unavailable`);
+  }
   const cmake = fs.readFileSync(librimeCMake, 'utf8');
   const m = /set\(rime_version\s+([0-9][0-9A-Za-z.\-]*)\)/.exec(cmake);
   if (!m) {

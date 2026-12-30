@@ -125,6 +125,8 @@ export const KEY_LAYOUT = 'rimeLayout';
 /** 状态栏上的 ⚙ 被点击后置 true，候选面板看到就切到设置视图 */
 export const KEY_OPEN_SETTINGS = 'rimeOpenSettings';
 export const KEY_STATUS = 'rimeStatus';
+/** 状态条折叠标记：true 时状态窗被缩成 1×1，页面不得再 requestStatusSize 撑回原尺寸 */
+export const KEY_STATUS_HIDDEN = 'statusBarHidden';
 export const KEY_LAT = 'rimeLatency';
 
 /**

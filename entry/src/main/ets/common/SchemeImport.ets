@@ -3,7 +3,7 @@ import { fileIo as fs, picker } from '@kit.CoreFileKit';
 import { zlib, BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { util } from '@kit.ArkTS';
-import { loadSettings, saveSettings, RimeSettings } from './Settings';
+import { ALL_FUZZY_GROUPS, fuzzyGroupsOf, loadSettings, parseFuzzyGroups, saveSettings, RimeSettings } from './Settings';
 import { BUILTIN_SCHEMA_IDS as REGISTERED_SCHEMA_IDS, DEFAULT_CUSTOM, PatchBlock, atomicWriteText, ensureDir,
   patchKeysAt, readPatchBlocks, readTextOrEmpty, rimeFilesRoot, rimeRootDiagnostics, rimeSharedDir, rimeUserDir,
   stripComment, unquote, userDefaultCustomPath } from './RimeConfigWriter';
@@ -1197,8 +1197,14 @@ export function restoreImportedSchemas(context: common.Context): number {
 const FUZZY_BEGIN = '  # >>> hmrime fuzzy (auto) >>>';
 const FUZZY_END = '  # <<< hmrime fuzzy (auto) <<<';
 
+/** 一个模糊音分组：id + 对应 algebra 规则（顺序固定，写盘/展示都按它） */
+interface FuzzyGroupRule {
+  id: string;
+  rules: string[];
+}
+
 /**
- * 模糊音规则（双向）。
+ * 模糊音分组规则表（与 Settings.FUZZY_GROUP_IDS 的 id 一一对应）。
  *
  * 为什么是「字符串公式」而不是 map 条目：librime 的 Projection::Load 逐项调
  * settings->GetValueAt(i) 并 Cfg::AsString()，map 形式会让整份 algebra 加载失败
@@ -1214,20 +1220,33 @@ const FUZZY_END = '  # <<< hmrime fuzzy (auto) <<<';
  *
  * 为什么 zh/z 带 `^` 锚点：不锚定会把音节内部出现的字母也替换掉（噪音过大）。
  */
-const FUZZY_RULES: string[] = [
-  'fuzz/^zh/z/',
-  'fuzz/^z/zh/',
-  'fuzz/^ch/c/',
-  'fuzz/^c/ch/',
-  'fuzz/^sh/s/',
-  'fuzz/^s/sh/',
-  'fuzz/^n/l/',
-  'fuzz/^l/n/',
-  'fuzz/ing$/in/',
-  'fuzz/in$/ing/',
-  'fuzz/ang$/an/',
-  'fuzz/an$/ang/'
+const FUZZY_GROUP_RULES: FuzzyGroupRule[] = [
+  { id: 'zh', rules: ['fuzz/^zh/z/', 'fuzz/^z/zh/'] } as FuzzyGroupRule,
+  { id: 'ch', rules: ['fuzz/^ch/c/', 'fuzz/^c/ch/'] } as FuzzyGroupRule,
+  { id: 'sh', rules: ['fuzz/^sh/s/', 'fuzz/^s/sh/'] } as FuzzyGroupRule,
+  { id: 'an', rules: ['fuzz/ang$/an/', 'fuzz/an$/ang/'] } as FuzzyGroupRule,
+  { id: 'en', rules: ['fuzz/eng$/en/', 'fuzz/en$/eng/'] } as FuzzyGroupRule,
+  { id: 'in', rules: ['fuzz/ing$/in/', 'fuzz/in$/ing/'] } as FuzzyGroupRule,
+  { id: 'nl', rules: ['fuzz/^n/l/', 'fuzz/^l/n/'] } as FuzzyGroupRule,
+  { id: 'fh', rules: ['fuzz/^f/h/', 'fuzz/^h/f/'] } as FuzzyGroupRule,
+  { id: 'rl', rules: ['fuzz/^r/l/', 'fuzz/^l/r/'] } as FuzzyGroupRule
 ];
+
+/** 按启用分组展开成 algebra 规则（未知 id 忽略；重复 id 只算一次） */
+function fuzzyRulesFor(groups: string[]): string[] {
+  const out: string[] = [];
+  for (const g of FUZZY_GROUP_RULES) {
+    if (groups.indexOf(g.id) < 0) {
+      continue;
+    }
+    for (const r of g.rules) {
+      if (out.indexOf(r) < 0) {
+        out.push(r);
+      }
+    }
+  }
+  return out;
+}
 
 /**
  * 模糊音注入块（含起止标记）。
@@ -1236,15 +1255,16 @@ const FUZZY_RULES: string[] = [
  *  - 用 `speller/algebra/@before N` 往列表头**插入**，不能整体替换 `speller/algebra`
  *    ——双拼方案的 algebra 里有 derive/abbrev 规则，替换掉就没有双拼编码了。
  *  - 必须插在 scheme 自带规则**之前**：模糊音要在「全拼拼写」上先生成变体，
- *    再交给双拼的 derive 规则编码，否则变体是双拼码、匹配不上。
+ *    再交给双拼的 derive 规则编码，否则变体是双拼码、匹配不上。辅码 `;` 段位于
+ *    algebra 末尾，头部插入不会影响它（`ni;r` 仍能正常收窄）。
  *  - 序号补零到两位：patch 的 key 按字典序应用（ConfigMap 有序），
  *    "@before 10" 若排在 "@before 2" 前面，插入顺序就乱了。
  */
-function fuzzyBlockLines(): string[] {
+function fuzzyBlockLines(rules: string[]): string[] {
   const out: string[] = [FUZZY_BEGIN];
-  for (let i = 0; i < FUZZY_RULES.length; i++) {
+  for (let i = 0; i < rules.length; i++) {
     const idx: string = (i < 10 ? '0' : '') + i;
-    out.push(`  "speller/algebra/@before ${idx}": "${FUZZY_RULES[i]}"`);
+    out.push(`  "speller/algebra/@before ${idx}": "${rules[i]}"`);
   }
   out.push(FUZZY_END);
   return out;
@@ -1279,9 +1299,9 @@ function stripFuzzyBlock(text: string): string {
  * `<方案>.custom.yaml`——另写会把随包那份覆盖掉（日期/时间就没了），
  * 所以只能把模糊音追加进同一份的 patch 里，并用起止标记保证可以精确撤回。
  */
-function injectFuzzyBlock(text: string): string {
+function injectFuzzyBlock(text: string, rules: string[]): string {
   const lines: string[] = stripFuzzyBlock(text).split('\n');
-  const block: string[] = fuzzyBlockLines();
+  const block: string[] = fuzzyBlockLines(rules);
   const out: string[] = [];
   let inserted: boolean = false;
   for (let i = 0; i < lines.length; i++) {
@@ -1305,25 +1325,252 @@ function injectFuzzyBlock(text: string): string {
 }
 
 /**
- * 按当前设置（Settings.fuzzy）注入 / 撤回模糊音 patch。
+ * 快捷输入注入块：与模糊音用**不同标记**，互不清除。
+ *
+ * 为什么不用改写随包 custom 的办法：方案本体里没有 `engine/translators/+`，
+ * 各个方案（luna_pinyin_simp/tw/fluency/terra/cangjie5/stroke…）都各有一份
+ * `*.custom.yaml` 或根本没有，逐份维护会漏；部署期注入一次就能覆盖**当前部署的全部方案**。
+ * 另外随包的 luna_pinyin/double_pinyin custom 过去手写过 date/time，现已移除，
+ * 全部 translator 由本注入器提供；用户自己写过的同名项（不带标记）不会被重复添加。
+ */
+const QUICK_BEGIN = '  # >>> hmrime quick (auto) >>>';
+const QUICK_END = '  # <<< hmrime quick (auto) <<<';
+/**
+ * 部署期统一挂的 translator：date/time 原先只写在 luna_pinyin/double_pinyin 的随包
+ * custom 里，其他随包方案（simp/tw/fluency/terra/cangjie5/stroke…）一直没有日期时间。
+ * 现在由注入器统一提供三项，随包 custom 里不再手写 translator。
+ */
+const QUICK_ITEMS: string[] = ['lua_translator@*date', 'lua_translator@*time', 'lua_translator@*quick'];
+const QUICK_TAG = 'hmrime-quick-auto';
+const QUICK_LIST_KEY = 'engine/translators/+';
+
+/**
+ * 摘掉快捷输入注入块：标记块整体删，追加项按行尾标记删；
+ * 若 `engine/translators/+:` 下面已没有任何子项，把这个空键也删掉
+ * （空/null 列表会让 librime 部署失败）。
+ */
+function stripQuickBlock(text: string): string {
+  const kept: string[] = [];
+  let skip = false;
+  for (const line of text.split('\n')) {
+    const t: string = line.trim();
+    if (t === QUICK_BEGIN.trim()) {
+      skip = true;
+      continue;
+    }
+    if (t === QUICK_END.trim()) {
+      skip = false;
+      continue;
+    }
+    if (skip || line.indexOf(QUICK_TAG) >= 0) {
+      continue;
+    }
+    kept.push(line);
+  }
+  const out: string[] = [];
+  for (let i = 0; i < kept.length; i++) {
+    const t: string = stripComment(kept[i]).trim();
+    if (t === QUICK_LIST_KEY + ':') {
+      // block 形式且没有子项：整行丢掉（否则留一个空列表键）
+      const base: number = indentWidth(kept[i]);
+      let hasChild: boolean = false;
+      for (let j = i + 1; j < kept.length; j++) {
+        const ct: string = stripComment(kept[j]).trim();
+        if (ct.length === 0) {
+          continue;
+        }
+        if (indentWidth(kept[j]) <= base) {
+          break;
+        }
+        hasChild = true;
+        break;
+      }
+      if (!hasChild) {
+        continue;
+      }
+    }
+    out.push(kept[i]);
+  }
+  return out.join('\n');
+}
+
+/** 本次需要补的 translator 行（文件里已有同名项的不重复加） */
+function quickItemLines(text: string): string[] {
+  const out: string[] = [];
+  for (const item of QUICK_ITEMS) {
+    if (text.indexOf(item) < 0) {
+      out.push('    - ' + item + '  # ' + QUICK_TAG);
+    }
+  }
+  return out;
+}
+
+/**
+ * 把 date/time/quick 三个 translator 挂进这份 custom（逐个判断，已有不重复加）：
+ *  - 已有 block 形式的 `engine/translators/+` → 追加到列表末尾（行尾带标记）；
+ *  - 已有 flow 形式 `engine/translators/+: [a, b]` → 展开成 block 再追加；
+ *  - 都没有 → 在 `patch:` 后插一个成对标记块。
+ */
+function injectQuickBlock(text: string): string {
+  const items: string[] = quickItemLines(text);
+  if (items.length === 0) {
+    return text;
+  }
+  const lines: string[] = text.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const t: string = stripComment(lines[i]).trim();
+    if (!t.startsWith(QUICK_LIST_KEY + ':')) {
+      continue;
+    }
+    const after: string = t.substring(QUICK_LIST_KEY.length + 1).trim();
+    if (after.length === 0) {
+      // block 形式：找到本键的直接子行末尾
+      const base: number = indentWidth(lines[i]);
+      let last: number = i;
+      for (let j = i + 1; j < lines.length; j++) {
+        const ct: string = stripComment(lines[j]).trim();
+        if (ct.length === 0) {
+          continue;
+        }
+        if (indentWidth(lines[j]) <= base) {
+          break;
+        }
+        last = j;
+      }
+      for (let k = 0; k < items.length; k++) {
+        lines.splice(last + 1 + k, 0, items[k]);
+      }
+      return lines.join('\n');
+    }
+    // flow 形式：`[...]` 展开成 block 列表
+    if (after.startsWith('[') && after.endsWith(']')) {
+      const inner: string = after.substring(1, after.length - 1);
+      const expanded: string[] = ['  ' + QUICK_LIST_KEY + ':'];
+      for (const raw of inner.split(',')) {
+        const v: string = raw.trim();
+        if (v.length > 0) {
+          expanded.push('    - ' + v);
+        }
+      }
+      for (const it of items) {
+        expanded.push(it);
+      }
+      lines.splice(i, 1);
+      for (let k = 0; k < expanded.length; k++) {
+        lines.splice(i + k, 0, expanded[k]);
+      }
+      return lines.join('\n');
+    }
+    // 其它写法（引用/锚点）不冒险改：留给用户，跳过这一份
+    hilog.warn(DOMAIN, TAG, 'quick: unsupported %{public}s form, skip', QUICK_LIST_KEY);
+    return text;
+  }
+  // 没有 translators 键：插成对标记块
+  const block: string[] = [QUICK_BEGIN, '  ' + QUICK_LIST_KEY + ':'];
+  for (const it of items) {
+    block.push(it);
+  }
+  block.push(QUICK_END);
+  const out: string[] = [];
+  let inserted: boolean = false;
+  for (const line of lines) {
+    out.push(line);
+    if (!inserted && line.trim() === 'patch:') {
+      for (const b of block) {
+        out.push(b);
+      }
+      inserted = true;
+    }
+  }
+  if (!inserted) {
+    out.push('patch:');
+    for (const b of block) {
+      out.push(b);
+    }
+  }
+  return out.join('\n').replace(/\n+$/, '') + '\n';
+}
+
+/** 按开关应用快捷输入块（关闭时整体撤回；开启时先摘再挂，保证幂等） */
+function applyQuickBlock(text: string, enabled: boolean): string {
+  const injected: boolean = text.indexOf(QUICK_TAG) >= 0 || text.indexOf(QUICK_BEGIN) >= 0;
+  if (!enabled) {
+    return injected ? stripQuickBlock(text) : text;
+  }
+  return injectQuickBlock(injected ? stripQuickBlock(text) : text);
+}
+
+/** 按分组应用模糊音块（空分组 = 整块删除；非空 = 先摘再挂，保证幂等） */
+function applyFuzzyBlock(text: string, rules: string[]): string {
+  const injected: boolean = text.indexOf(FUZZY_BEGIN) >= 0;
+  if (rules.length === 0) {
+    return injected ? stripFuzzyBlock(text) : text;
+  }
+  return injectFuzzyBlock(text, rules);
+}
+
+/** 把模糊音 + 快捷输入应用到一份 custom 文件；内容没变返回 false（幂等，不写盘） */
+function writePatchedCustom(file: string, rules: string[], quickOn: boolean): boolean {
+  const text: string = readTextOrEmpty(file);
+  let next: string = applyFuzzyBlock(text, rules);
+  next = applyQuickBlock(next, quickOn);
+  if (next === text) {
+    return false;
+  }
+  const keys: string[] = next.split('\n')
+    .filter((l: string) => l.trim().length > 0 && !l.trim().startsWith('#'));
+  try {
+    // 整份文件只剩空 patch 壳（都是我们注入的）：删掉，别留空壳
+    if (keys.length === 0 || (keys.length === 1 && keys[0].trim() === 'patch:')) {
+      if (exists(file)) {
+        fs.unlinkSync(file);
+      }
+      return true;
+    }
+    if (!atomicWriteText(file, next.replace(/\n{3,}/g, '\n\n'))) {
+      hilog.error(DOMAIN, TAG, 'patch %{public}s failed', file);
+      return false;
+    }
+    return true;
+  } catch (e) {
+    hilog.warn(DOMAIN, TAG, 'patch %{public}s failed: %{public}s', file, friendlyImportError(e as Error));
+    return false;
+  }
+}
+
+/**
+ * 部署期注入 / 撤回「模糊音 + 快捷输入」patch（两个块用不同标记，互不清除）。
  *
  * 返回本次真正改动过的文件数。调用点：部署前（RimeEngine.doInit / runRedeploy）与
  * 设置页切换开关后（applyFuzzySetting）。rime-shared 被重铺后会还原成随包版本
  * （注入块消失），所以每次部署前都要重算一遍，不能只依赖"写一次"。
  *
- * 注入到哪份 `<方案 id>.custom.yaml`（与 librime 的补丁解析顺序一致：用户目录优先）：
- *  1. 用户目录已有同名 custom（用户自己写的，或从方案包里解出来的）→ **注入用户这份**；
- *     若反过来另写 shared 一份，会被用户那份整体遮蔽，模糊音静默不生效（旧实现的坑）；
- *  2. 否则 shared 有同名 custom（随包给内置方案挂 lua_translator/日期时间的那份）→ 注入它，
- *     保持随包文件的既有内容；
- *  3. 都没有 → 新建，位置跟方案本体走（方案在用户目录就建在用户目录）。
+ * 模糊音按当前 `fuzzy_groups`（空 = 关闭；老键 fuzzy=true 已在 Settings 里展开成全部分组）
+ * 生成规则；快捷输入按 `quick_input`（默认 true）挂 `lua_translator@*quick`。
+ *
+ * 用户自己写了 `rime-user/<id>.custom.yaml` 时**不往里注入模糊音规则**（那等于改用户
+ * 手写的 algebra，shadow 语义见 docs/模糊音配置.md），只把旧版本可能注入过的模糊块
+ * 摘掉，日志记 `fuzzy shadowed by user custom`；快捷输入的 translator 是非破坏性的
+ * 列表追加（成对标记，可撤回），仍挂到用户那份上，否则用户自定义过模糊音就永远没有
+ * 快捷输入。
+ *
+ * 其余情况写入哪份 custom（与 librime 的补丁解析顺序一致：用户目录优先）：
+ *  1. shared 有同名 custom（随包给内置方案挂 lua_translator/日期时间的那份）→ 注入它；
+ *  2. 都没有 → 新建，位置跟方案本体走（用户方案不往 shared 里写）。
+ *
+ * 幂等性靠「生成结果与原文逐字节比较」：内容没变就不写盘，避免部署指纹无意义地变。
  */
 export function syncFuzzyPatches(context: common.Context): number {
-  const enabled: boolean = loadSettings(context).fuzzy === true;
+  const settings: RimeSettings = loadSettings(context);
+  const fuzzyGroups: string = fuzzyGroupsOf(settings);
+  const groups: string[] = fuzzyGroups.length > 0 ? fuzzyGroups.split(',') : [];
+  const rules: string[] = fuzzyRulesFor(groups);
+  const quickOn: boolean = settings.quickInput !== false;
   const shared: string = sharedDir(context);
   const user: string = userDir(context);
   const ids: string[] = deployedSchemaIds(context);
   let touched: number = 0;
+  let shadowed: number = 0;
   for (const id of ids) {
     // 只有方案本体在场才写：schema_list 里可能有已删除方案的残留 id
     const userSchema: string = `${user}/${id}.schema.yaml`;
@@ -1333,45 +1580,25 @@ export function syncFuzzyPatches(context: common.Context): number {
     }
     const userFile: string = `${user}/${id}.custom.yaml`;
     const sharedFile: string = `${shared}/${id}.custom.yaml`;
-    let file: string;
     if (exists(userFile)) {
-      file = userFile;
-    } else if (exists(sharedFile)) {
-      file = sharedFile;
-    } else {
-      // 新建：跟方案本体走，保证同一套规则（用户方案不往 shared 里写）
-      file = exists(userSchema) ? userFile : sharedFile;
-    }
-    const text: string = readTextOrEmpty(file);
-    const injected: boolean = text.indexOf(FUZZY_BEGIN) >= 0;
-    if (enabled && !injected) {
-      if (atomicWriteText(file, injectFuzzyBlock(text))) {
+      // 用户自带 custom：模糊音让位（只清理旧版本注入的块），快捷输入仍追加
+      if (rules.length > 0) {
+        shadowed++;
+        hilog.info(DOMAIN, TAG, 'fuzzy shadowed by user custom: %{public}s', id);
+      }
+      if (writePatchedCustom(userFile, [], quickOn)) {
         touched++;
-      } else {
-        hilog.error(DOMAIN, TAG, 'fuzzy patch %{public}s failed: %{public}s', id, file);
       }
       continue;
     }
-    if (!enabled && injected) {
-      const next: string = stripFuzzyBlock(text);
-      const keys: string[] = next.split('\n')
-        .filter((l: string) => l.trim().length > 0 && !l.trim().startsWith('#'));
-      try {
-        // 整份文件原本就是空 patch 壳（只有我们注入过）：删掉，别留空壳
-        if (keys.length === 0 || (keys.length === 1 && keys[0].trim() === 'patch:')) {
-          fs.unlinkSync(file);
-        } else {
-          atomicWriteText(file, next.replace(/\n{3,}/g, '\n\n'));
-        }
-        touched++;
-      } catch (e) {
-        hilog.warn(DOMAIN, TAG, 'fuzzy remove %{public}s failed: %{public}s', id,
-          friendlyImportError(e as Error));
-      }
+    // 新建：跟方案本体走，保证同一套规则（用户方案不往 shared 里写）
+    const target: string = exists(sharedFile) ? sharedFile : (exists(userSchema) ? userFile : sharedFile);
+    if (writePatchedCustom(target, rules, quickOn)) {
+      touched++;
     }
   }
-  hilog.info(DOMAIN, TAG, 'fuzzy=%{public}s schemas=%{public}d touched=%{public}d',
-    String(enabled), ids.length, touched);
+  hilog.info(DOMAIN, TAG, 'fuzzy=[%{public}s] quick=%{public}s shadowed=%{public}d schemas=%{public}d touched=%{public}d',
+    groups.join(','), String(quickOn), shadowed, ids.length, touched);
   return touched;
 }
 
@@ -1390,9 +1617,42 @@ export function syncFuzzyPatches(context: common.Context): number {
 export function applyFuzzySetting(context: common.Context, on: boolean): boolean {
   const s: RimeSettings = loadSettings(context);
   s.fuzzy = on === true;
+  s.fuzzyGroups = on === true ? ALL_FUZZY_GROUPS : '';
   const saved: boolean = saveSettings(context, s);
   requestRedeploy(context);
   hilog.info(DOMAIN, TAG, 'fuzzy setting -> %{public}s saved=%{public}s', String(on), String(saved));
+  return saved;
+}
+
+/**
+ * 设置页模糊音子页的统一入口：写入分组（逗号分隔）→ 重新部署。
+ *
+ * 分组串会先规范化（parseFuzzyGroups）：非法 id 丢弃、去重、按固定顺序写盘；
+ * 空串 = 关闭（部署期整块删除）。
+ */
+export function applyFuzzyGroupsSetting(context: common.Context, groups: string): boolean {
+  const s: RimeSettings = loadSettings(context);
+  const normalized: string = parseFuzzyGroups(groups);
+  s.fuzzyGroups = normalized;
+  s.fuzzy = normalized.length > 0;
+  const saved: boolean = saveSettings(context, s);
+  requestRedeploy(context);
+  hilog.info(DOMAIN, TAG, 'fuzzy groups -> [%{public}s] saved=%{public}s', normalized, String(saved));
+  return saved;
+}
+
+/**
+ * 设置页「快捷输入」开关的统一入口：写入 quickInput → 重新部署。
+ *
+ * 走部署而不是运行期判断：`lua_translator@*quick` 挂在方案 custom 里，只有重新部署才会
+ * 把 translator 编进方案配置/摘掉；运行期每键判断开关会让每次按键都进 lua。
+ */
+export function applyQuickInputSetting(context: common.Context, on: boolean): boolean {
+  const s: RimeSettings = loadSettings(context);
+  s.quickInput = on === true;
+  const saved: boolean = saveSettings(context, s);
+  requestRedeploy(context);
+  hilog.info(DOMAIN, TAG, 'quick input -> %{public}s saved=%{public}s', String(on), String(saved));
   return saved;
 }
 

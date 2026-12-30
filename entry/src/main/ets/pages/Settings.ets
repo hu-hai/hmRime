@@ -13,7 +13,8 @@ import { pasteboard, BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   loadSettings, saveSettings, resetSettings, currentSettings, publishSettings, subscribeSettingsRequest, subscribeSnapshot, adoptSettings, requestSettings,
-  RimeSettings, LAYOUT_HORIZONTAL, LAYOUT_VERTICAL } from '../common/Settings';
+  RimeSettings, LAYOUT_HORIZONTAL, LAYOUT_VERTICAL,
+  ALL_FUZZY_GROUPS, parseFuzzyGroups, fuzzyGroupsOf } from '../common/Settings';
 import { RimeEngine, SCHEMAS, ENABLED_SCHEMAS, SchemaInfo } from '../common/RimeEngine';
 import { allSkins, Skin, loadSkinId, saveSkinId, loadCustomSkins, skinById, colorsOf,
   parseSkinText, missingSkinFields, saveCustomSkin, copyAsCustom, skinText, writeSkinRaw,
@@ -23,7 +24,7 @@ import { exportUserDict } from '../common/Backup';
 import { UserDictRequest, UserDictResult, writeRequest, readResult, saveImportText } from '../common/UserDict';
 import { scanSchemas, pickSchemeFiles, importSchemeFiles, ImportReport, SchemaEntry, removeSchema,
   friendlyImportError, pickConfigFile, importConfigFile, fileNameFromUri, ConfigImportResult,
-  bundledSchemas, BundledSchema, allSchemaEntries } from '../common/SchemeImport';
+  bundledSchemas, BundledSchema, allSchemaEntries, applyFuzzyGroupsSetting, applyQuickInputSetting } from '../common/SchemeImport';
 import { prepareSharedDir } from '../common/SharedDir';
 import { util } from '@kit.ArkTS';
 import { readTextOrEmpty } from '../common/RimeConfigWriter';
@@ -101,10 +102,22 @@ struct Settings {
   @State commentOn: boolean = false;
   /** 用户词学习开关（librime user_dict） */
   @State learnOn: boolean = true;
+  /** 快捷输入总开关（date/time/week/rmb） */
+  @State quickInputOn: boolean = true;
+  /** 模糊音分组（规范串，空 = 关闭） */
+  @State fuzzyGroups: string = '';
+  /** 模糊音开关改完后等扩展进程重新部署：期间禁用全部开关，定时复位（不假进度） */
+  @State fuzzyDeploying: boolean = false;
+  /** 模糊音子页的提示（部署中 / 已生效 / 失败） */
+  @State fuzzyHint: string = '';
+  /** 状态条显隐（只 saveSettings，扩展进程自己 show/hide） */
+  @State showStatusBar: boolean = true;
   /** 自定义短语文本（内容来自 rime-user/custom_phrase.txt） */
   @State phrasesText: string = '';
   @State phrasesHint: string = '';
   private ctx: common.Context = getContext(this) as common.Context;
+  /** 模糊音部署宽容期的复位定时器（-1 = 没有定时器） */
+  private fuzzyTimer: number = -1;
   /** 用户词典互导：用户粘贴的官方文本 + 最近一次结果 */
   @State importText: string = '';
   @State userDictHint: string = '';
@@ -269,6 +282,9 @@ struct Settings {
     this.punct = s.punct;
     this.commentOn = s.showComment;
     this.learnOn = s.learn;
+    this.quickInputOn = s.quickInput !== false;
+    this.fuzzyGroups = fuzzyGroupsOf(s);
+    this.showStatusBar = s.showStatusBar !== false;
     const custom: number = loadCustomSkins(this.ctx);
     this.skins = allSkins();
     if (custom > 0) {
@@ -1076,6 +1092,163 @@ struct Settings {
     this.phrasesHint = `共 ${countPhrases(this.phrasesText)} 条`;
   }
 
+  // ------------------------------------------------------------ 模糊音 / 快捷输入 / 状态条
+
+  /** 「常用」预设：平翘舌 + 前后鼻（任务书 F1 定义） */
+  private readonly fuzzyCommon: string = 'zh,ch,sh,an,en,in';
+
+  /** 输入分类「模糊音」行的 value 文案 */
+  private fuzzyValueText(): string {
+    if (this.fuzzyGroups.length === 0) {
+      return '关闭';
+    }
+    return `已开启 ${this.fuzzyGroups.split(',').length} 组`;
+  }
+
+  /** 子页预设 chip 的选中项：0 关闭 / 1 常用 / 2 全部；都不是返回 -1（自定义组合） */
+  private fuzzyPresetIndex(): number {
+    if (this.fuzzyGroups.length === 0) {
+      return 0;
+    }
+    if (this.fuzzyGroups === parseFuzzyGroups(this.fuzzyCommon)) {
+      return 1;
+    }
+    if (this.fuzzyGroups === ALL_FUZZY_GROUPS) {
+      return 2;
+    }
+    return -1;
+  }
+
+  private fuzzyHas(id: string): boolean {
+    if (this.fuzzyGroups.length === 0) {
+      return false;
+    }
+    return this.fuzzyGroups.split(',').indexOf(id) >= 0;
+  }
+
+  /** 分组 id 的展示名（顺序与 FUZZY_GROUP_IDS 一致） */
+  private fuzzyLabel(id: string): string {
+    if (id === 'zh') {
+      return 'zh 平翘舌 z/zh';
+    }
+    if (id === 'ch') {
+      return 'ch c/ch';
+    }
+    if (id === 'sh') {
+      return 'sh s/sh';
+    }
+    if (id === 'an') {
+      return 'an an/ang';
+    }
+    if (id === 'en') {
+      return 'en en/eng';
+    }
+    if (id === 'in') {
+      return 'in in/ing';
+    }
+    if (id === 'nl') {
+      return 'nl n/l';
+    }
+    if (id === 'fh') {
+      return 'fh f/h';
+    }
+    if (id === 'rl') {
+      return 'rl r/l';
+    }
+    return id;
+  }
+
+  /**
+   * 写模糊音分组并请求重新部署。部署在扩展进程，设置页只能等：
+   * 期间禁用开关，1.2s 后复位并提示「已生效…」（不假进度条）。
+   */
+  private applyFuzzyGroups(groups: string): void {
+    const normalized: string = parseFuzzyGroups(groups);
+    if (this.fuzzyTimer >= 0) {
+      clearTimeout(this.fuzzyTimer);
+      this.fuzzyTimer = -1;
+    }
+    this.fuzzyGroups = normalized;
+    this.fuzzyDeploying = true;
+    this.fuzzyHint = '正在重新部署…';
+    const ok: boolean = applyFuzzyGroupsSetting(this.ctx, normalized);
+    if (!ok) {
+      this.fuzzyDeploying = false;
+      this.fuzzyHint = '设置保存失败，请重试';
+      return;
+    }
+    this.fuzzyTimer = setTimeout(() => {
+      this.fuzzyTimer = -1;
+      this.fuzzyDeploying = false;
+      this.fuzzyHint = '已生效，需重新部署的内容正在编译';
+    }, 1200);
+  }
+
+  private pickFuzzyPreset(index: number): void {
+    if (this.fuzzyDeploying || index === this.fuzzyPresetIndex()) {
+      return;
+    }
+    if (index === 0) {
+      this.applyFuzzyGroups('');
+    } else if (index === 1) {
+      this.applyFuzzyGroups(this.fuzzyCommon);
+    } else {
+      this.applyFuzzyGroups(ALL_FUZZY_GROUPS);
+    }
+  }
+
+  private setFuzzyGroup(id: string, on: boolean): void {
+    if (this.fuzzyDeploying) {
+      return;
+    }
+    const parts: string[] = this.fuzzyGroups.length > 0 ? this.fuzzyGroups.split(',') : [];
+    const idx: number = parts.indexOf(id);
+    if (on && idx < 0) {
+      parts.push(id);
+    } else if (!on && idx >= 0) {
+      parts.splice(idx, 1);
+    } else {
+      return;
+    }
+    this.applyFuzzyGroups(parts.join(','));
+  }
+
+  private setQuickInput(on: boolean): void {
+    this.quickInputOn = on;
+    const ok: boolean = applyQuickInputSetting(this.ctx, on);
+    this.hint = ok ? (on ? '已开启快捷输入，正在重新部署' : '已关闭快捷输入，正在重新部署') : '保存失败';
+  }
+
+  /** 状态条显隐只落设置：扩展进程监听设置事件自行 show/hide，不触发部署 */
+  private setStatusBar(on: boolean): void {
+    const c: RimeSettings = this.liveModes();
+    const next: RimeSettings = {
+      candidateLimit: c.candidateLimit,
+      fontSize: c.fontSize,
+      darkMode: c.darkMode,
+      showComment: c.showComment,
+      ascii: c.ascii,
+      simplified: c.simplified,
+      punct: c.punct,
+      learn: c.learn,
+      fuzzy: c.fuzzy,
+      fuzzyGroups: c.fuzzyGroups,
+      quickInput: c.quickInput,
+      showStatusBar: on,
+      schema: c.schema,
+      skin: c.skin,
+      skinLight: c.skinLight,
+      skinDark: c.skinDark,
+      layout: c.layout,
+      deploySeq: c.deploySeq,
+      resetSeq: c.resetSeq,
+      clearSeq: c.clearSeq
+    };
+    const ok: boolean = saveSettings(this.ctx, next);
+    this.showStatusBar = on;
+    this.hint = ok ? (on ? '已显示状态条' : '已隐藏状态条') : '保存失败';
+  }
+
   /** 长按方案：确认后删除（只有导入方案可删） */
   private confirmRemoveSchema(sc: SchemaEntry): void {
     if (sc.source !== 'imported') {
@@ -1462,6 +1635,11 @@ build() {
         this.phrasesPanel()
       }
       .title('自定义短语')
+    } else if (name === 'fuzzy') {
+      NavDestination() {
+        this.fuzzyPanel()
+      }
+      .title('模糊音')
     } else if (name === 'legal') {
       NavDestination() {
         this.legalPanel()
@@ -1631,6 +1809,22 @@ build() {
               })
           }
           this.rowSep()
+          PcRow({ label: '快捷输入', hint: 'date / time / week / rmb123.45' }) {
+            Toggle({ type: ToggleType.Switch, isOn: this.quickInputOn })
+              .onChange((isOn: boolean) => {
+                if (isOn === this.quickInputOn) {
+                  return;
+                }
+                this.setQuickInput(isOn);
+              })
+          }
+          this.rowSep()
+          PcLinkRow({
+            label: '模糊音',
+            value: this.fuzzyValueText(),
+            onTap: () => { this.openSub('fuzzy'); }
+          })
+          this.rowSep()
           PcLinkRow({
             label: '导入 Rime 配置',
             value: '.custom.yaml',
@@ -1721,6 +1915,16 @@ build() {
                 if (mode === SliderChangeMode.End) {
                   this.apply(this.next(1, Math.round(value)), '候选字号');
                 }
+              })
+          }
+          this.rowSep()
+          PcRow({ label: '显示状态条', hint: '隐藏后候选窗与中英切换不受影响' }) {
+            Toggle({ type: ToggleType.Switch, isOn: this.showStatusBar })
+              .onChange((isOn: boolean) => {
+                if (isOn === this.showStatusBar) {
+                  return;
+                }
+                this.setStatusBar(isOn);
               })
           }
         }
@@ -2280,6 +2484,91 @@ build() {
     .width('100%')
     .height('100%')
     .backgroundColor($r('app.color.hm_page_bg'))
+    .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+  }
+
+  // ================================================================ 子页：模糊音
+
+  @Builder fuzzyPanel() {
+    Scroll() {
+      Column({ space: $r('sys.float.padding_level2') }) {
+        PcRow({ label: '预设', hint: this.fuzzyDeploying ? '部署中…' : '' }) {
+          SegChips({
+            labels: ['关闭', '常用', '全部'],
+            selected: this.fuzzyPresetIndex(),
+            onPick: (index: number) => { this.pickFuzzyPreset(index); }
+          })
+        }
+        Divider()
+          .strokeWidth(1)
+          .color($r('sys.color.comp_divider'))
+          .margin({ top: 4, bottom: 4 })
+        PcRow({ label: this.fuzzyLabel('zh') }) {
+          Toggle({ type: ToggleType.Switch, isOn: this.fuzzyHas('zh') })
+            .enabled(!this.fuzzyDeploying)
+            .onChange((isOn: boolean) => { this.setFuzzyGroup('zh', isOn); })
+        }
+        PcRow({ label: this.fuzzyLabel('ch') }) {
+          Toggle({ type: ToggleType.Switch, isOn: this.fuzzyHas('ch') })
+            .enabled(!this.fuzzyDeploying)
+            .onChange((isOn: boolean) => { this.setFuzzyGroup('ch', isOn); })
+        }
+        PcRow({ label: this.fuzzyLabel('sh') }) {
+          Toggle({ type: ToggleType.Switch, isOn: this.fuzzyHas('sh') })
+            .enabled(!this.fuzzyDeploying)
+            .onChange((isOn: boolean) => { this.setFuzzyGroup('sh', isOn); })
+        }
+        PcRow({ label: this.fuzzyLabel('an') }) {
+          Toggle({ type: ToggleType.Switch, isOn: this.fuzzyHas('an') })
+            .enabled(!this.fuzzyDeploying)
+            .onChange((isOn: boolean) => { this.setFuzzyGroup('an', isOn); })
+        }
+        PcRow({ label: this.fuzzyLabel('en') }) {
+          Toggle({ type: ToggleType.Switch, isOn: this.fuzzyHas('en') })
+            .enabled(!this.fuzzyDeploying)
+            .onChange((isOn: boolean) => { this.setFuzzyGroup('en', isOn); })
+        }
+        PcRow({ label: this.fuzzyLabel('in') }) {
+          Toggle({ type: ToggleType.Switch, isOn: this.fuzzyHas('in') })
+            .enabled(!this.fuzzyDeploying)
+            .onChange((isOn: boolean) => { this.setFuzzyGroup('in', isOn); })
+        }
+        PcRow({ label: this.fuzzyLabel('nl') }) {
+          Toggle({ type: ToggleType.Switch, isOn: this.fuzzyHas('nl') })
+            .enabled(!this.fuzzyDeploying)
+            .onChange((isOn: boolean) => { this.setFuzzyGroup('nl', isOn); })
+        }
+        PcRow({ label: this.fuzzyLabel('fh') }) {
+          Toggle({ type: ToggleType.Switch, isOn: this.fuzzyHas('fh') })
+            .enabled(!this.fuzzyDeploying)
+            .onChange((isOn: boolean) => { this.setFuzzyGroup('fh', isOn); })
+        }
+        PcRow({ label: this.fuzzyLabel('rl') }) {
+          Toggle({ type: ToggleType.Switch, isOn: this.fuzzyHas('rl') })
+            .enabled(!this.fuzzyDeploying)
+            .onChange((isOn: boolean) => { this.setFuzzyGroup('rl', isOn); })
+        }
+        if (this.fuzzyHint.length > 0) {
+          Text(this.fuzzyHint)
+            .fontSize($r('sys.float.ohos_id_text_size_caption'))
+            .fontColor($r('sys.color.font_secondary'))
+            .width('100%')
+            .padding({ left: 12, right: 12, top: 8 })
+        }
+        Text('模糊音只放宽编码匹配，不改词库；用户自带 *.custom.yaml 时不会覆盖。')
+          .fontSize($r('sys.float.ohos_id_text_size_caption'))
+          .fontColor($r('sys.color.font_secondary'))
+          .width('100%')
+          .padding({ left: 12, right: 12, top: 12, bottom: 12 })
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+      .padding($r('sys.float.padding_level8'))
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor($r('app.color.hm_page_bg'))
+    .scrollBar(BarState.Auto)
     .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
   }
 

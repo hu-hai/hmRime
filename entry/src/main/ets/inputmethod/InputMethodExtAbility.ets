@@ -31,7 +31,7 @@ import type { KeyDef } from '../common/KeyboardLayout';
 import { getOption, setOption } from 'libhmrime.so';
 import { loadSettings, persistSettings, subscribeSettings, settingsVersion, RimeSettings, requestSettings, publishSnapshot, subscribeSettingsRequest } from '../common/Settings';
 import {
-  RimeEngine, CandidatePage, initPanelState, panelStorage, KEY_STATUS, KEY_ERROR,
+  RimeEngine, CandidatePage, initPanelState, panelStorage, KEY_STATUS, KEY_STATUS_HIDDEN, KEY_ERROR,
   XK_BACKSPACE, XK_RETURN, XK_ESCAPE, XK_LEFT, XK_UP, XK_RIGHT, XK_DOWN, XK_PRIOR, XK_NEXT,
   XK_COMMA, XK_PERIOD
 } from '../common/RimeEngine';
@@ -197,6 +197,12 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   /** statusAnchorPx 最近一次来源：mem（记忆位置）/ default（右上角默认位） */
   private statusAnchorSrc: string = "default";
   private statusReady: boolean = false;
+  /** 用户是否想要状态条（hmrime/show_status_bar，默认 true）；变化时只在会话内 show/hide */
+  private statusBarWant: boolean = true;
+  /** 状态条是否处于折叠态（1×1）：只缩窗口，绝不 hide/destroy 面板（同会话重建平台不返回） */
+  private statusBarHidden: boolean = false;
+  /** 状态条显隐操作的串行队列（快速连续切换时不并发 create/destroy） */
+  private statusBarOp: Promise<void> = Promise.resolve();
   private panelReady: boolean = false;
   /** 空面板看门狗：面板可见但引擎上下文为空时强制收起 */
   private panelWatchdog: number = -1;
@@ -360,6 +366,12 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
           });
       }
       this.runMaintenance(next);
+      // 状态条显隐：只动状态窗，不触发部署（也不影响候选窗/键事件/会话流程）
+      const wantStatus: boolean = next.showStatusBar !== false;
+      if (wantStatus !== this.statusBarWant) {
+        this.statusBarWant = wantStatus;
+        this.applyStatusBarVisibility(wantStatus);
+      }
       RimeEngine.publish();
     });
     RimeEngine.setResizeSink((w: number) => {
@@ -2036,11 +2048,14 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
         if (refreshed) {
           return;
         }
-        hilog.warn(DOMAIN, TAG, 'status bar re-show timed out, rebuilding');
+        hilog.warn(DOMAIN, TAG, 'status bar re-show timed out, destroying and rebuilding');
+        // 不能只清字段：旧面板没 destroy 时平台槽位仍被占用，重建必失败
+        await this.destroyStatusBarHandle();
+      } else {
+        // 空句柄或句柄已失效：清标志走下面的重建路径
+        this.statusPanel = undefined;
+        this.statusReady = false;
       }
-      // 空句柄或句柄已失效：清标志走下面的重建路径
-      this.statusPanel = undefined;
-      this.statusReady = false;
     }
     try {
       const info: inputMethodEngine.PanelInfo = {
@@ -2100,6 +2115,112 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     } catch (e) {
       hilog.warn(DOMAIN, TAG, 'status bar hide failed');
     }
+  }
+
+  /**
+   * 只用于 create / re-show 超时的兜底：彻底释放状态条句柄后重建。
+   * 设置显隐路径**不调用**（同一会话内 hide/destroy 后再 create STATUS_BAR 会超时）。
+   * destroyPanel 也可能因句柄已失效报错，这里只记日志不抛。
+   */
+  private async destroyStatusBarHandle(): Promise<void> {
+    const panel = this.statusPanel;
+    this.statusPanel = undefined;
+    this.statusReady = false;
+    if (panel === undefined) {
+      return;
+    }
+    try {
+      await inputMethodEngine.getInputMethodAbility().destroyPanel(panel);
+      hilog.info(DOMAIN, TAG, 'status bar handle destroyed');
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'status bar destroy failed: %{public}s', (e as Error).message);
+    }
+  }
+
+  /** 串行执行状态条显隐操作：设置页快速连点时不会并发 create/destroy */
+  private enqueueStatusBarOp(op: () => Promise<void>): void {
+    this.statusBarOp = this.statusBarOp.then(op).catch((e: Error) => {
+      hilog.warn(DOMAIN, TAG, 'status bar op failed: %{public}s', e.message);
+    });
+  }
+
+  /**
+   * 折叠状态条：设置关闭时**不 hide / 不 destroy**（同一会话内 hide/destroy 后再 create
+   * STATUS_BAR，平台不返回，真机实测 `status createPanel timed out`），只把窗口缩成 1×1。
+   * 页面侧靠 panelStorage[KEY_STATUS_HIDDEN] 停止 requestStatusSize，避免被撑回去。
+   */
+  private async collapseStatusBar(): Promise<void> {
+    this.statusBarHidden = true;
+    panelStorage.setOrCreate<boolean>(KEY_STATUS_HIDDEN, true);
+    const panel = this.statusPanel;
+    if (panel === undefined) {
+      hilog.info(DOMAIN, TAG, 'status bar collapse deferred (no panel)');
+      return;
+    }
+    try {
+      await panel.resize(1, 1);
+      hilog.info(DOMAIN, TAG, 'status bar collapsed (setting)');
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'status bar collapse resize failed: %{public}s', (e as Error).message);
+    }
+  }
+
+  /** 恢复状态条：按密度 resize 回 84×30 并恢复记忆位置（不 show、不 create） */
+  private async restoreStatusBar(): Promise<void> {
+    this.statusBarHidden = false;
+    panelStorage.setOrCreate<boolean>(KEY_STATUS_HIDDEN, false);
+    const panel = this.statusPanel;
+    if (panel === undefined) {
+      return;
+    }
+    try {
+      const d = display.getDefaultDisplaySync();
+      const density: number = d.densityPixels > 0 ? d.densityPixels : 1;
+      const w: number = Math.round(84 * density);
+      const h: number = Math.round(30 * density);
+      await panel.resize(w, h);
+      this.loadStatusPos();
+      const pos: PointVp = this.statusAnchorPx(w, h, density);
+      await panel.moveTo(pos.x, pos.y);
+      hilog.info(DOMAIN, TAG, 'status bar restored (setting)');
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'status bar restore failed: %{public}s', (e as Error).message);
+    }
+  }
+
+  /**
+   * 设置事件里的状态条显隐（只动状态窗，不触发部署）。
+   *
+   * 关闭：折叠成 1×1（不 hide/destroy；同会话内 hide/destroy 后再 create STATUS_BAR 会超时）；
+   *       页面靠 panelStorage[KEY_STATUS_HIDDEN] 停止 requestStatusSize。
+   * 打开：有句柄就按 84×30 + 记忆位置恢复；无句柄（跨会话/首次）才 createStatusBarOnce。
+   * 会话结束 endSession 仍走 hideStatusBar()，跨会话复用；destroyStatusBarHandle 仅用于
+   * create/re-show 超时的兜底。
+   */
+  private applyStatusBarVisibility(want: boolean): void {
+    if (!STATUS_BAR_PANEL_ENABLED) {
+      return;
+    }
+    this.enqueueStatusBarOp(async () => {
+      if (!want) {
+        if (this.statusBarHidden && this.statusPanel !== undefined) {
+          hilog.debug(DOMAIN, TAG, 'status bar already collapsed');
+          return;
+        }
+        await this.collapseStatusBar();
+        return;
+      }
+      await this.restoreStatusBar();
+      if (this.statusPanel !== undefined) {
+        return;
+      }
+      if (this.client === undefined) {
+        hilog.info(DOMAIN, TAG, 'status bar visibility -> visible deferred (no session)');
+        return;
+      }
+      await this.createStatusBarOnce();
+      hilog.info(DOMAIN, TAG, 'status bar re-enabled');
+    });
   }
 
   /** 状态窗口按页面报的 vp 尺寸 resize，并保持右上角贴边（展开符号面板时变宽变高） */
@@ -2197,8 +2318,22 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     loadSettings(this.context);
     RimeEngine.reconcilePageSize(this.context, prepareUserData(this.context));
     if (STATUS_BAR_PANEL_ENABLED) {
-      // 状态栏面板只能在会话内显示（脱离会话 show() 报 12800003），所以在 inputStart 创建
-      this.createStatusBarOnce();
+      // 状态栏面板只能在会话内显示（脱离会话 show() 报 12800003），所以在 inputStart 创建。
+      // hmrime/show_status_bar=false 时不创建窗口（也不报错）；true 才建/复用。
+      this.statusBarWant = loadSettings(this.context).showStatusBar !== false;
+      if (this.statusBarWant) {
+        // 恢复跨会话不变量：先清折叠键，页面才允许 requestStatusSize
+        this.statusBarHidden = false;
+        panelStorage.setOrCreate<boolean>(KEY_STATUS_HIDDEN, false);
+        this.createStatusBarOnce();
+      } else if (this.statusPanel !== undefined) {
+        // 已有句柄（跨会话复用的隐藏窗）：折叠，不重建
+        void this.collapseStatusBar();
+      } else {
+        this.statusBarHidden = true;
+        panelStorage.setOrCreate<boolean>(KEY_STATUS_HIDDEN, true);
+        hilog.info(DOMAIN, TAG, 'status bar disabled by setting, skip create');
+      }
     }
     RimeEngine.setCommitSink((text: string) => {
       this.insertAndClear(text);

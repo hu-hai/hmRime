@@ -89,6 +89,8 @@ struct CandidatePanel {
   @State commentRaw: string = '[]';
   @State showComment: boolean = false;
   @State highlighted: number = 0;
+  /** 鼠标悬停的候选下标（-1 = 无）；只影响视觉，不写引擎 */
+  @State hoverIdx: number = -1;
   @State cursor: number = 0;
   @State ascii: boolean = false;
   @State simplified: boolean = true;
@@ -110,6 +112,9 @@ struct CandidatePanel {
   private tick: number = 0;
   private reportedWidth: number = 0;
   private reportedHeight: number = 0;
+  /** 滚轮累计位移与上次触发时刻（50ms 节流） */
+  private wheelAccum: number = 0;
+  private wheelAt: number = 0;
 
   @State view: string = 'input';
   /** 候选选择键（Rime 的 menu/alternative_select_keys）；空数组 = 沿用 1-9 */
@@ -296,6 +301,10 @@ struct CandidatePanel {
         dark, String(this.dark), this.skinId);
     }
     this.logChipIfChanged();
+    // 候选/页变了：旧的悬停下标已无意义，清掉避免高亮错行
+    if (c !== this.candRaw || pg !== this.page) {
+      this.hoverIdx = -1;
+    }
     this.preedit = p;
     this.candRaw = c;
     this.commentRaw = cmt;
@@ -815,6 +824,67 @@ struct CandidatePanel {
     return c.length > 0 ? c : this.bgColor();
   }
 
+  /** 鼠标悬停底：半透明叠加，不调用引擎、不改 highlighted（F6 只做视觉） */
+  private hoverBackColor(): string {
+    return this.dark ? '#1FFFFFFF' : '#0F000000';
+  }
+
+  /** 候选行底色：首选 > 悬停 > 普通候选底 */
+  private rowBackColor(idx: number): string {
+    if (idx === this.highlighted) {
+      return this.highlightColor();
+    }
+    if (idx === this.hoverIdx) {
+      return this.hoverBackColor();
+    }
+    return this.candidateBackColor();
+  }
+
+  /** 悬停索引（独立 @State：只有离开/进入的那一行变化，避免整列表按 tick 重绘） */
+  private setHover(idx: number, on: boolean): void {
+    if (on) {
+      if (this.hoverIdx !== idx) {
+        this.hoverIdx = idx;
+      }
+    } else if (this.hoverIdx === idx) {
+      this.hoverIdx = -1;
+    }
+  }
+
+  /**
+   * 滚轮翻页：垂直轴累计过阈值（约 1 格）翻一页，50ms 节流；
+   * 首页/末页不动作。只复用现有 goPage（引擎 page_next/page_prev），不碰选中。
+   */
+  private onWheel(e: AxisEvent): void {
+    if (e.action !== AxisAction.UPDATE) {
+      return;
+    }
+    const v: number = e.getVerticalAxisValue();
+    if (!Number.isFinite(v) || v === 0) {
+      return;
+    }
+    this.wheelAccum += v;
+    if (Math.abs(this.wheelAccum) < 1) {
+      return;
+    }
+    const down: boolean = this.wheelAccum > 0;
+    this.wheelAccum = 0;
+    const now: number = Date.now();
+    if (now - this.wheelAt < 50) {
+      return;
+    }
+    if (down && this.lastPage) {
+      return;
+    }
+    if (!down && this.page <= 0) {
+      return;
+    }
+    this.wheelAt = now;
+    this.goPage(!down);
+    hilog.info(DOMAIN, TAG, 'panel wheel page=%{public}d dir=%{public}s', this.page,
+      down ? 'next' : 'prev');
+  }
+
   /** 翻页箭头色：prevpage_color / nextpage_color，缺省回退 accent */
   private prevPageColor(): string {
     const c: string = this.colors().prevpage ?? '';
@@ -932,6 +1002,8 @@ struct CandidatePanel {
     .width('100%')
     .height('100%')
     .clip(true)
+    // 滚轮翻页（F6）：整窗接收 AxisEvent，累计过阈值后走现有 goPage
+    .onAxisEvent((event: AxisEvent) => this.onWheel(event))
     .backgroundColor(this.isEmptyPanel() ? Color.Transparent : this.bgColor())
     .borderRadius(this.isEmptyPanel() ? 0 : this.cornerRadiusVp(8))
     // 外框：颜色取皮肤的 border_color（缺省回退 shadow_color = 上一版表现），
@@ -1287,8 +1359,9 @@ struct CandidatePanel {
           .height(this.fontSize * TEXT_BOX_RATIO + 2)
           .padding({ left: 6, right: 6 })
           .borderRadius(this.cornerRadiusVp(4))
-          .backgroundColor(idx === this.highlighted ? this.highlightColor() : this.candidateBackColor())
+          .backgroundColor(this.rowBackColor(idx))
           .border({ width: idx === this.highlighted ? 1.5 : 0, color: this.hilitedBorderColor() })
+          .onHover((on: boolean) => this.setHover(idx, on))
           .onAreaChange((oldA: Area, newA: Area) => {
             const sig: string = `${newA.height}`;
             if (sig !== this.itemHSig) {
@@ -1347,8 +1420,9 @@ struct CandidatePanel {
           }
           .padding({ left: 6, right: 6, top: 1, bottom: 1 })
           .borderRadius(this.cornerRadiusVp(4))
-          .backgroundColor(idx === this.highlighted ? this.highlightColor() : this.candidateBackColor())
+          .backgroundColor(this.rowBackColor(idx))
           .border({ width: idx === this.highlighted ? 1.5 : 0, color: this.hilitedBorderColor() })
+          .onHover((on: boolean) => this.setHover(idx, on))
           .onAreaChange((oldA: Area, newA: Area) => {
             const sig: string = `${newA.height}`;
             if (sig !== this.itemHSig) {

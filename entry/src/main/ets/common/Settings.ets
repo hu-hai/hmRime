@@ -41,9 +41,9 @@ import { BUILTIN_SCHEMA_IDS, DEFAULT_CUSTOM, PatchBlock, atomicWriteText, ensure
   rimeUserDir, rimeSharedDir, readTextOrEmpty } from './RimeConfigWriter';
 import { DEFAULT_SKIN_ID, pairedDarkIdOf, skinPayload } from './Skin';
 import { HMRIME_VERSION, HmrimeField, HmrimeRaw, KEY_ASCII, KEY_CANDIDATE_LIMIT, KEY_CLEAR_SEQ, KEY_COMMENT,
-  KEY_DARK_MODE, KEY_DEPLOY_SEQ, KEY_FONT_POINT, KEY_FUZZY, KEY_LAYOUT, KEY_LEARN, KEY_PUNCT, KEY_RESET_SEQ,
-  KEY_SCHEMA, KEY_SIMPLIFIED, KEY_SKIN_DARK, KEY_SKIN_LIGHT, hmrimeCustomPath, readHmrimeRaw,
-  writeHmrime } from './HmrimeConfig';
+  KEY_DARK_MODE, KEY_DEPLOY_SEQ, KEY_FONT_POINT, KEY_FUZZY, KEY_FUZZY_GROUPS, KEY_LAYOUT, KEY_LEARN, KEY_PUNCT,
+  KEY_QUICK_INPUT, KEY_RESET_SEQ, KEY_SCHEMA, KEY_SHOW_STATUS_BAR, KEY_SIMPLIFIED, KEY_SKIN_DARK, KEY_SKIN_LIGHT,
+  hmrimeCustomPath, readHmrimeRaw, writeHmrime } from './HmrimeConfig';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/Settings';
@@ -86,6 +86,51 @@ export const DARK_DARK = 'dark';
 export const LAYOUT_HORIZONTAL = 'horizontal';
 export const LAYOUT_VERTICAL = 'vertical';
 
+/**
+ * 模糊音分组 id（顺序固定，也是写盘/展示的规范顺序）。
+ *
+ * 语义与 SchemeImport 的规则表一一对应：
+ *  - zh / ch / sh：平翘舌（z↔zh、c↔ch、s↔sh）
+ *  - an / en / in：前后鼻（an↔ang、en↔eng、in↔ing）
+ *  - nl / fh / rl：n↔l、f↔h、r↔l
+ *
+ * 任务书 §4.1 的取值列表就是这 9 个；老键 `hmrime/fuzzy: true` 等价于全部 9 组。
+ */
+export const FUZZY_GROUP_IDS: string[] = ['zh', 'ch', 'sh', 'an', 'en', 'in', 'nl', 'fh', 'rl'];
+/** 「全部」分组（= 老键 fuzzy=true 的展开结果） */
+export const ALL_FUZZY_GROUPS: string = FUZZY_GROUP_IDS.join(',');
+
+/**
+ * 把逗号分隔的分组串规范成「合法 id、去重、按 FUZZY_GROUP_IDS 顺序」的串。
+ *
+ * 空串/缺失/全是非法值 → 空串（= 关闭模糊音）。用户手写的 `zh, zh ,ch` 也会被收敛成
+ * `zh,ch`，保证同一份设置写盘字节稳定（否则部署指纹会无意义地变）。
+ */
+export function parseFuzzyGroups(raw: string): string {
+  if (raw.length === 0) {
+    return '';
+  }
+  const picked: string[] = [];
+  for (const part of raw.split(',')) {
+    const id: string = part.trim().toLowerCase();
+    if (id.length > 0 && FUZZY_GROUP_IDS.indexOf(id) >= 0 && picked.indexOf(id) < 0) {
+      picked.push(id);
+    }
+  }
+  const ordered: string[] = [];
+  for (const id of FUZZY_GROUP_IDS) {
+    if (picked.indexOf(id) >= 0) {
+      ordered.push(id);
+    }
+  }
+  return ordered.join(',');
+}
+
+/** 设置里当前生效的模糊音分组（已规范；空串 = 关闭） */
+export function fuzzyGroupsOf(s: RimeSettings): string {
+  return parseFuzzyGroups(s.fuzzyGroups ?? '');
+}
+
 export interface RimeSettings {
   candidateLimit: number;
   fontSize: number;
@@ -118,6 +163,17 @@ export interface RimeSettings {
    * 字段时，writeSettings 会沿用缓存里的现值，不会把它悄悄重置成 false。
    */
   fuzzy?: boolean;
+  /**
+   * 模糊音分组（逗号分隔，规范顺序见 FUZZY_GROUP_IDS；空串 = 关闭）。
+   *
+   * 1.1 起的权威开关；老 `fuzzy` 仍读写（`fuzzy=true` 等价全部分组），
+   * 回退到旧版本时旧版本只认 `fuzzy`，所以两组字段必须一起维护。
+   */
+  fuzzyGroups?: string;
+  /** 快捷输入（date/time/week/datetime/rmb）总开关，默认 true */
+  quickInput?: boolean;
+  /** 状态条显隐，默认 true */
+  showStatusBar?: boolean;
   /** 输入方案 id（取 RimeEngine.SCHEMAS 里的 id：luna_pinyin / double_pinyin / double_pinyin_fuzhu） */
   schema: string;
   /** 外观皮肤 id（light / dark / sepia / ink） */
@@ -155,6 +211,9 @@ export const DEFAULT_SETTINGS: RimeSettings = {
   punct: true,
   learn: true,
   fuzzy: false,
+  fuzzyGroups: '',
+  quickInput: true,
+  showStatusBar: true,
   schema: 'luna_pinyin',
   skin: DEFAULT_SKIN_ID,
   skinLight: '',
@@ -173,6 +232,9 @@ let cache: RimeSettings = {
   punct: DEFAULT_SETTINGS.punct,
   learn: DEFAULT_SETTINGS.learn,
   fuzzy: DEFAULT_SETTINGS.fuzzy,
+  fuzzyGroups: DEFAULT_SETTINGS.fuzzyGroups,
+  quickInput: DEFAULT_SETTINGS.quickInput,
+  showStatusBar: DEFAULT_SETTINGS.showStatusBar,
   schema: DEFAULT_SETTINGS.schema,
   skin: DEFAULT_SETTINGS.skin,
   skinLight: DEFAULT_SETTINGS.skinLight,
@@ -416,7 +478,17 @@ function applySettingValue(out: RimeSettings, key: string, value: string): void 
   } else if (key === 'hmrime/learn' || key === KEY_LEARN) {
     out.learn = value === 'true';
   } else if (key === 'hmrime/fuzzy' || key === KEY_FUZZY) {
+    // 老键：true = 全部分组，false/缺失 = 关闭。新键 fuzzy_groups 出现时以它为准
+    // （applyHmrimeEntries 会在遍历完后按「新文件里有没有分组键」做最终收敛）。
     out.fuzzy = value === 'true';
+    out.fuzzyGroups = out.fuzzy ? ALL_FUZZY_GROUPS : '';
+  } else if (key === KEY_FUZZY_GROUPS || key === 'hmrime/input/fuzzy_groups') {
+    out.fuzzyGroups = parseFuzzyGroups(value);
+    out.fuzzy = out.fuzzyGroups.length > 0;
+  } else if (key === KEY_QUICK_INPUT || key === 'hmrime/input/quick_input') {
+    out.quickInput = value === 'true';
+  } else if (key === KEY_SHOW_STATUS_BAR || key === 'hmrime/input/show_status_bar') {
+    out.showStatusBar = value === 'true';
   } else if (key === 'hmrime/schema' || key === KEY_SCHEMA) {
     if (value.length > 0) {
       out.schema = value;
@@ -482,6 +554,9 @@ function parseDetailed(text: string): ParsedPatch {
     punct: DEFAULT_SETTINGS.punct,
     learn: DEFAULT_SETTINGS.learn,
     fuzzy: DEFAULT_SETTINGS.fuzzy,
+    fuzzyGroups: DEFAULT_SETTINGS.fuzzyGroups,
+    quickInput: DEFAULT_SETTINGS.quickInput,
+    showStatusBar: DEFAULT_SETTINGS.showStatusBar,
     schema: DEFAULT_SETTINGS.schema,
     skin: DEFAULT_SETTINGS.skin,
     layout: DEFAULT_SETTINGS.layout
@@ -656,8 +731,24 @@ export function loadSettings(context: common.Context, force: boolean = false): R
 
 /** 把 v2 文件里出现的键值套到设置上（只套**出现过的**键，缺失的保留老位置的值） */
 function applyHmrimeEntries(out: RimeSettings, entries: HmrimeField[]): void {
+  let sawGroups: boolean = false;
+  let groups: string = '';
   for (const e of entries) {
+    // 分组键最先收下、最后统一生效：同一份文件里 `hmrime/fuzzy` 与 `hmrime/fuzzy_groups`
+    // 的书写顺序不该改变结果（老键只做兜底）。
+    if (e.key === KEY_FUZZY_GROUPS || e.key === 'hmrime/input/fuzzy_groups') {
+      sawGroups = true;
+      groups = parseFuzzyGroups(e.value);
+      continue;
+    }
     applySettingValue(out, e.key, e.value);
+  }
+  if (sawGroups) {
+    out.fuzzyGroups = groups;
+    out.fuzzy = groups.length > 0;
+  } else {
+    // 新文件没有分组键：以（可能来自老键/事件的）fuzzy 布尔为准
+    out.fuzzyGroups = out.fuzzy === true ? ALL_FUZZY_GROUPS : '';
   }
 }
 
@@ -1168,6 +1259,9 @@ function hmrimeFieldsOf(s: RimeSettings): HmrimeField[] {
     { key: KEY_PUNCT, value: String(s.punct) } as HmrimeField,
     { key: KEY_LEARN, value: String(s.learn) } as HmrimeField,
     { key: KEY_FUZZY, value: String(s.fuzzy === true) } as HmrimeField,
+    { key: KEY_FUZZY_GROUPS, value: parseFuzzyGroups(s.fuzzyGroups ?? '') } as HmrimeField,
+    { key: KEY_QUICK_INPUT, value: String(s.quickInput !== false) } as HmrimeField,
+    { key: KEY_SHOW_STATUS_BAR, value: String(s.showStatusBar !== false) } as HmrimeField,
     { key: KEY_COMMENT, value: String(s.showComment) } as HmrimeField,
     { key: KEY_SCHEMA, value: s.schema } as HmrimeField,
     { key: KEY_FONT_POINT, value: String(s.fontSize) } as HmrimeField,
@@ -1251,6 +1345,15 @@ function sameSetting(key: string, a: RimeSettings, b: RimeSettings): boolean {
   if (key === 'hmrime/fuzzy') {
     return (a.fuzzy === true) === (b.fuzzy === true);
   }
+  if (key === 'hmrime/fuzzy_groups') {
+    return parseFuzzyGroups(a.fuzzyGroups ?? '') === parseFuzzyGroups(b.fuzzyGroups ?? '');
+  }
+  if (key === 'hmrime/quick_input') {
+    return (a.quickInput !== false) === (b.quickInput !== false);
+  }
+  if (key === 'hmrime/show_status_bar') {
+    return (a.showStatusBar !== false) === (b.showStatusBar !== false);
+  }
   if (key === 'hmrime/schema') {
     return a.schema === b.schema;
   }
@@ -1272,7 +1375,28 @@ function sameSetting(key: string, a: RimeSettings, b: RimeSettings): boolean {
   return true;
 }
 
+/**
+ * 写入时确定模糊音分组（兼容三种调用口径）：
+ *  - 带 fuzzyGroups（设置页/事件回存）→ 以它为准；
+ *  - 只带老 fuzzy（旧 UI/引擎内部）：true 时保留缓存里的分组（没有则全部分组），false 时清空；
+ *  - 两个都没带 → 沿用缓存。
+ */
+function resolveFuzzyGroups(next: RimeSettings, base: RimeSettings): string {
+  if (next.fuzzyGroups !== undefined) {
+    return parseFuzzyGroups(next.fuzzyGroups);
+  }
+  const cached: string = parseFuzzyGroups(base.fuzzyGroups ?? '');
+  if (next.fuzzy === true) {
+    return cached.length > 0 ? cached : ALL_FUZZY_GROUPS;
+  }
+  if (next.fuzzy === false) {
+    return '';
+  }
+  return cached;
+}
+
 function writeSettings(context: common.Context, next: RimeSettings, broadcast: boolean): boolean {
+  const groups: string = resolveFuzzyGroups(next, cache);
   const clean: RimeSettings = {
     candidateLimit: clampInt(next.candidateLimit, 1, 9, DEFAULT_SETTINGS.candidateLimit),
     fontSize: clampInt(next.fontSize, 12, 24, DEFAULT_SETTINGS.fontSize),
@@ -1282,8 +1406,12 @@ function writeSettings(context: common.Context, next: RimeSettings, broadcast: b
     simplified: next.simplified,
     punct: next.punct,
     learn: next.learn,
-    // 旧调用方（设置页/引擎内部）构造字面量时可能不带 fuzzy：沿用现值而不是重置
-    fuzzy: next.fuzzy === undefined ? (cache.fuzzy === true) : next.fuzzy === true,
+    // 旧调用方（设置页/引擎内部）构造字面量时可能不带 fuzzy：沿用现值而不是重置。
+    // 1.1 起 fuzzy 是 fuzzyGroups 的派生值（有任一组 = true），旧版本回退时读它开启全分组。
+    fuzzy: groups.length > 0,
+    fuzzyGroups: groups,
+    quickInput: next.quickInput === undefined ? (cache.quickInput !== false) : next.quickInput === true,
+    showStatusBar: next.showStatusBar === undefined ? (cache.showStatusBar !== false) : next.showStatusBar === true,
     schema: next.schema,
     skin: next.skin,
     // 皮肤颜色跟着设置一起过沙箱（见 Skin.ets 顶部说明）。调用方没带（设置页保存时）
@@ -1440,7 +1568,9 @@ export function persistWantedSchema(context: common.Context, id: string): boolea
     candidateLimit: cur.candidateLimit, fontSize: cur.fontSize, darkMode: cur.darkMode,
     showComment: cur.showComment, ascii: cur.ascii, simplified: cur.simplified,
     punct: cur.punct, learn: cur.learn, schema: id, skin: cur.skin,
-    layout: cur.layout, fuzzy: cur.fuzzy, skinLight: cur.skinLight,
+    layout: cur.layout, fuzzy: cur.fuzzy, fuzzyGroups: cur.fuzzyGroups,
+    quickInput: cur.quickInput, showStatusBar: cur.showStatusBar,
+    skinLight: cur.skinLight,
     skinDark: cur.skinDark, deploySeq: cur.deploySeq, resetSeq: cur.resetSeq,
     clearSeq: cur.clearSeq
   };
@@ -1477,6 +1607,9 @@ function serializeYaml(s: RimeSettings): string {
     '  hmrime/comment: ' + String(s.showComment),
     '  hmrime/learn: ' + String(s.learn),
     '  hmrime/fuzzy: ' + String(s.fuzzy),
+    '  hmrime/fuzzy_groups: ' + yamlScalar(parseFuzzyGroups(s.fuzzyGroups ?? '')),
+    '  hmrime/quick_input: ' + String(s.quickInput !== false),
+    '  hmrime/show_status_bar: ' + String(s.showStatusBar !== false),
     '  hmrime/schema: ' + s.schema,
     '  hmrime/skin_light: ' + (s.skinLight ?? ''),
     '  hmrime/skin_dark: ' + (s.skinDark ?? ''),

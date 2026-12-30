@@ -1,7 +1,7 @@
 {
-  "generated": "2026-12-18T08:22:36",
-  "dataVersion": "dabc9f1da9348",
-  "dataHash": "abc9f1da9348f2d5259b08d46b1ef3076567b2f3775ac4ee273815e8cbf5b615",
+  "generated": "2026-12-29T10:57:59",
+  "dataVersion": "dae0e480456dc",
+  "dataHash": "ae0e480456dc6f102d8d47a9ac5a08380c5d7ef25730bf3b74dfedbf73af54f2",
   "rimeVersion": "1.18.0",
   "files": [
     "cangjie5.base.dict.yaml",
@@ -23,6 +23,7 @@
     "hmrime.yaml",
     "key_bindings.yaml",
     "lua/date.lua",
+    "lua/quick.lua",
     "lua/time.lua",
     "luna_pinyin.custom.yaml",
     "luna_pinyin.dict.yaml",

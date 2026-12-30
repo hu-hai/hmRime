@@ -19,9 +19,13 @@ import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { display } from '@kit.ArkUI';
 import {
-  RimeEngine, panelStorage, commitTextDirect, KEY_ASCII, KEY_STATUS
+  RimeEngine, panelStorage, commitTextDirect, KEY_ASCII, KEY_STATUS, KEY_STATUS_HIDDEN
 } from '../../common/RimeEngine';
 import { loadSettings, RimeSettings } from '../../common/Settings';
+import {
+  SymbolsUserData, SymbolCategory as UserSymbolCategory, flushSymbolsUser, isFavoriteSymbol,
+  loadSymbolsUser, recordRecentSymbol, toggleFavoriteSymbol
+} from '../../common/SymbolsUser';
 import { colorsOf, loadCustomSkins, loadSkinId, SkinColors } from '../../common/Skin';
 import { emitStatusDrag, PointVp } from '../../common/StatusBarBus';
 
@@ -32,7 +36,19 @@ const TAG = 'HmRime/StatusBar';
 const MIN_COLLAPSED_W = 92;
 const COLLAPSED_H = 30;
 const EXPANDED_W = 360;
-const EXPANDED_H = 300;
+/** 搜索框（28vp + 4vp 间距）只在启用时才占高度，关闭时面板维持 300vp */
+/**
+ * 符号搜索开关。
+ *
+ * 置 false 的原因：状态窗是 `STATUS_BAR / FLG_FIXED` 非聚焦面板，物理键盘的按键由扩展的
+ * keyboardDelegate 转发给引擎，`TextInput` 在这里拿不到输入焦点（点了也敲不进字）。
+ * 过滤逻辑与 28vp 输入框代码已完整写好（见 filteredItemsSymbols / symbolPanel），
+ * 等面板拿到聚焦能力（如改成可聚焦浮窗）把这里置 true 即可，不需要改其它地方。
+ */
+const SYMBOL_SEARCH_ENABLED: boolean = false;
+const SEARCH_BOX_H = 28;
+const SEARCH_GAP = 4;
+const EXPANDED_H = 300 + (SYMBOL_SEARCH_ENABLED ? SEARCH_BOX_H + SEARCH_GAP : 0);
 
 /** 槽位布局常量（vp） */
 const SLOT_GAP = 6;
@@ -152,10 +168,25 @@ interface SymFile {
 struct StatusBarPanel {
   @State ascii: boolean = false;
   @State expanded: boolean = false;
-  /** 符号分类与当前页 */
+  /** 符号分类与当前页（cats = 最近/收藏/随包/自定义合并后的展示列表，空分类不列出） */
   @State cats: SymCategory[] = [];
   @State tab: number = 0;
   @State page: number = 0;
+  /** 当前收藏集合（渲染 ★ 用，和 symbols-user.json 同步） */
+  @State favItems: string[] = [];
+  /** 搜索关键字（仅 SYMBOL_SEARCH_ENABLED 时有输入框写入） */
+  @State searchText: string = '';
+  /** 随包 symbols.json 原始分类与用户自定义分类（合并前） */
+  private builtinCats: SymCategory[] = [];
+  private recentList: string[] = [];
+  private customCats: SymCategory[] = [];
+  /**
+   * 长按收藏后抑制紧随其后的 onClick 上屏：LongPressGesture 触发后松手仍会走 onClick，
+   * 不拦就会「收藏 + 插入符号」。只吞同一符号在 600ms 窗口内的那一次点击，之后清标记，
+   * 正常点击/连续点击不受影响。
+   */
+  private suppressClickSymbol: string = '';
+  private suppressClickAt: number = 0;
   /** 皮肤 / 字号 / 明暗：让符号面板跟候选窗一致 */
   @State skinId: string = 'light';
   @State fontSize: number = 17;
@@ -219,6 +250,8 @@ struct StatusBarPanel {
       clearInterval(this.timer);
       this.timer = -1;
     }
+    // 最近/收藏是 500ms 合并写：面板消失前把待写数据落盘，避免刚点的收藏丢
+    flushSymbolsUser();
     if (this.expanded) {
       this.expanded = false;
       this.reqW = 0;
@@ -409,6 +442,12 @@ struct StatusBarPanel {
  * @param retry true = 兜底重报，宽度 +4vp 让扩展侧的 4vp 去重放行
  */
   private applyWidth(retry: boolean = false): void {
+    // 折叠期间（设置关闭状态条）：扩展把窗口缩成了 1×1，页面不能再用内容宽把它撑回去，
+    // 否则 onAreaChange / tick 会把「隐藏」立刻还原成可见。
+    if (panelStorage.get<boolean>(KEY_STATUS_HIDDEN) === true) {
+      hilog.debug(DOMAIN, TAG, 'status width skipped: collapsed');
+      return;
+    }
     // 拖动中一律不发 resize：resize 回调里扩展会 moveTo(anchor)，和拖动的 moveTo 抢窗口，
     // 松手后窗口会被 resize 抢回去（用户实测「松手回右上角」）
     if (this.dragging) {
@@ -466,22 +505,88 @@ struct StatusBarPanel {
     }
   }
 
-  /** 读 rawfile/symbols.json（随包分发，不联网） */
+  /** 读 rawfile/symbols.json（随包分发，不联网），再与用户数据合并 */
   private loadSymbols(force: boolean): void {
-    if (!force && this.cats.length > 0) {
+    if (!force && this.builtinCats.length > 0) {
       return;
     }
+    this.builtinCats = [];
     try {
       const ctx: common.Context = getContext(this) as common.Context;
       const data: Uint8Array = ctx.resourceManager.getRawFileContentSync('symbols.json');
       const text: string = util.TextDecoder.create('utf-8').decodeToString(data);
       const parsed = JSON.parse(text) as SymFile;
-      this.cats = Array.isArray(parsed.categories) ? parsed.categories : [];
-      hilog.info(DOMAIN, TAG, 'symbols loaded cats=%{public}d', this.cats.length);
+      this.builtinCats = Array.isArray(parsed.categories) ? parsed.categories : [];
+      hilog.info(DOMAIN, TAG, 'symbols loaded cats=%{public}d', this.builtinCats.length);
     } catch (e) {
-      this.cats = [];
+      this.builtinCats = [];
       hilog.warn(DOMAIN, TAG, 'symbols.json load failed: %{public}s', (e as Error).message);
     }
+    this.loadUserData('');
+  }
+
+  /** 从 symbols-user.json 读最近/收藏/自定义，并重算展示分类 */
+  private loadUserData(keepLabel: string): void {
+    try {
+      const ctx: common.Context = getContext(this) as common.Context;
+      this.applyUserData(loadSymbolsUser(ctx), keepLabel);
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'symbols-user load failed: %{public}s', (e as Error).message);
+    }
+  }
+
+  /** 把用户数据套进状态并重建展示分类（keepLabel 用于保持当前选中的分类） */
+  private applyUserData(data: SymbolsUserData, keepLabel: string): void {
+    this.recentList = data.recent.slice(0);
+    this.favItems = data.favorites.slice(0);
+    const custom: SymCategory[] = [];
+    for (const c of data.custom) {
+      const cat: UserSymbolCategory = c;
+      custom.push({ label: cat.label, items: cat.items.slice(0) } as SymCategory);
+    }
+    this.customCats = custom;
+    this.rebuildCats(keepLabel);
+  }
+
+  /** 合并分类：最近 → 收藏 → 随包 6 类 → 自定义；空分类不显示 */
+  private rebuildCats(keepLabel: string): void {
+    const out: SymCategory[] = [];
+    if (this.recentList.length > 0) {
+      out.push({ label: '最近', items: this.recentList.slice(0) } as SymCategory);
+    }
+    if (this.favItems.length > 0) {
+      out.push({ label: '收藏', items: this.favItems.slice(0) } as SymCategory);
+    }
+    for (const c of this.builtinCats) {
+      if (c.items.length > 0) {
+        out.push(c);
+      }
+    }
+    for (const c of this.customCats) {
+      if (c.items.length > 0) {
+        out.push(c);
+      }
+    }
+    let idx: number = this.tab;
+    if (keepLabel.length > 0) {
+      idx = out.findIndex((c: SymCategory) => c.label === keepLabel);
+    }
+    if (idx < 0) {
+      idx = 0;
+    }
+    if (idx >= out.length) {
+      idx = out.length > 0 ? out.length - 1 : 0;
+    }
+    this.cats = out;
+    this.tab = idx;
+    if (this.page >= this.pageCount()) {
+      this.page = Math.max(0, this.pageCount() - 1);
+    }
+    this.tabHint = this.cats.length > TAB_HINT_FROM;
+  }
+
+  private currentLabel(): string {
+    return this.tab >= 0 && this.tab < this.cats.length ? this.cats[this.tab].label : '';
   }
 
   private openSymbols(): void {
@@ -490,20 +595,54 @@ struct StatusBarPanel {
     this.expanded = true;
     this.tab = 0;
     this.page = 0;
+    this.searchText = '';
     this.tabHint = this.cats.length > TAB_HINT_FROM;
     this.reqW = EXPANDED_W;
     RimeEngine.requestStatusSize(EXPANDED_W, EXPANDED_H);
-    hilog.info(DOMAIN, TAG, 'symbols open cats=%{public}d', this.cats.length);
+    hilog.info(DOMAIN, TAG, 'symbols open cats=%{public}d h=%{public}d', this.cats.length, EXPANDED_H);
   }
 
   private closeSymbols(): void {
+    flushSymbolsUser();
     this.expanded = false;
     this.reqW = 0;
     this.applyWidth();
     hilog.info(DOMAIN, TAG, 'symbols close');
   }
 
+  private searchQuery(): string {
+    return this.searchText.trim();
+  }
+
+  private searching(): boolean {
+    return SYMBOL_SEARCH_ENABLED && this.searchQuery().length > 0;
+  }
+
+  /**
+   * 按「符号字符或分类名」过滤全部符号（跨分类去重）。
+   * 大小写不敏感；空查询返回空数组（调用方只在 searching() 时使用）。
+   */
+  private filteredItems(): string[] {
+    const q: string = this.searchQuery().toLowerCase();
+    const out: string[] = [];
+    if (q.length === 0) {
+      return out;
+    }
+    for (const cat of this.cats) {
+      const labelHit: boolean = cat.label.toLowerCase().indexOf(q) >= 0;
+      for (const s of cat.items) {
+        if ((labelHit || s.toLowerCase().indexOf(q) >= 0) && out.indexOf(s) < 0) {
+          out.push(s);
+        }
+      }
+    }
+    return out;
+  }
+
   private curItems(): string[] {
+    if (this.searching()) {
+      return this.filteredItems();
+    }
     if (this.tab < 0 || this.tab >= this.cats.length) {
       return [];
     }
@@ -530,13 +669,54 @@ struct StatusBarPanel {
   }
 
   private insertSymbol(s: string): void {
+    // 长按收藏后的松手 click：同符号且仍在抑制窗口内 → 只吞这一次，不插入
+    if (this.suppressClickSymbol === s) {
+      const age: number = Date.now() - this.suppressClickAt;
+      this.suppressClickSymbol = '';
+      this.suppressClickAt = 0;
+      if (age < 600) {
+        hilog.info(DOMAIN, TAG, 'symbol "%{public}s" click suppressed after long press', s);
+        return;
+      }
+    }
     const ok: boolean = commitTextDirect(s);
-    hilog.info(DOMAIN, TAG, 'symbol "%{public}s" commit=%{public}s', s, String(ok));
+    const ctx: common.Context = getContext(this) as common.Context;
+    const label: string = this.currentLabel();
+    try {
+      const data: SymbolsUserData = recordRecentSymbol(ctx, s);
+      this.applyUserData(data, label);
+      hilog.info(DOMAIN, TAG, 'symbol "%{public}s" commit=%{public}s recent=%{public}d',
+        s, String(ok), data.recent.length);
+    } catch (e) {
+      hilog.info(DOMAIN, TAG, 'symbol "%{public}s" commit=%{public}s (recent write failed)', s, String(ok));
+    }
+  }
+
+  /** 长按符号：收藏 / 取消收藏，并就地刷新（不整页重建） */
+  private toggleFavorite(s: string): void {
+    // 先打抑制标记：长按松手后的 onClick 要落在窗口内（时间戳用触发时刻）
+    this.suppressClickSymbol = s;
+    this.suppressClickAt = Date.now();
+    const ctx: common.Context = getContext(this) as common.Context;
+    const label: string = this.currentLabel();
+    try {
+      const data: SymbolsUserData = toggleFavoriteSymbol(ctx, s);
+      this.applyUserData(data, label);
+      hilog.info(DOMAIN, TAG, 'symbol "%{public}s" favorite=%{public}s',
+        s, String(isFavoriteSymbol(data, s)));
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'symbol "%{public}s" favorite failed', s);
+    }
+  }
+
+  private isFav(s: string): boolean {
+    return this.favItems.indexOf(s) >= 0;
   }
 
   private selectTab(i: number): void {
     this.tab = i;
     this.page = 0;
+    this.searchText = '';
   }
 
   build() {
@@ -727,44 +907,72 @@ struct StatusBarPanel {
   @Builder
   symbolPanel() {
     Column() {
-      // Tab 栏：分类多时右侧留半截 + 「›」渐隐，明确告诉用户还能滑
-      Row() {
-        Stack({ alignContent: Alignment.End }) {
-          Scroll() {
-            Row({ space: 4 }) {
-              ForEach(this.cats, (cat: SymCategory, i: number) => {
-                Text(cat.label)
-                  .fontSize(11)
-                  .fontColor(this.tab === i ? Color.White : this.colors().text)
-                  .backgroundColor(this.tab === i ? this.colors().accent : (this.dark ? '#3C4043' : '#F1F3F4'))
-                  .borderRadius(4)
-                  .height(22)
-                  .padding({ left: 8, right: 8 })
-                  .textAlign(TextAlign.Center)
-                  .onClick(() => this.selectTab(i))
-              }, (cat: SymCategory) => cat.label)
-            }
-            .padding({ right: this.cats.length > TAB_HINT_FROM ? 18 : 0 })
-          }
-          .scrollable(ScrollDirection.Horizontal)
-          .scrollBar(BarState.Off)
-          // 边界反馈：分类 tab 横向滑到左右边界要回弹；分类少到不满一屏时也同样要有反馈
-          .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+      // 搜索框（28vp）：开关关闭时不渲染（见 SYMBOL_SEARCH_ENABLED 注释）
+      if (SYMBOL_SEARCH_ENABLED) {
+        TextInput({ text: this.searchText, placeholder: '搜索符号 / 分类' })
+          .height(SEARCH_BOX_H)
           .width('100%')
+          .fontSize(13)
+          .fontColor(this.colors().text)
+          .backgroundColor(this.dark ? '#3C4043' : '#F1F3F4')
+          .borderRadius(6)
+          .padding({ left: 8, right: 8 })
+          .margin({ bottom: SEARCH_GAP })
+          .onChange((value: string) => {
+            this.searchText = value;
+            this.page = 0;
+            this.tab = 0;
+          })
+      }
 
-          if (this.tabHint) {
-            Text('›')
-              .fontSize(14)
-              .fontColor(this.colors().accent)
-              .width(16)
-              .height(22)
-              .textAlign(TextAlign.Center)
-              .backgroundColor(this.dark ? '#E61E1E1E' : '#F7FFFFFF')
-              .onClick(() => { this.tabHint = false; })
+      // Tab 栏：分类多时右侧留半截 + 「›」渐隐，明确告诉用户还能滑；搜索态换成结果行
+      Row() {
+        if (this.searching()) {
+          Text(`搜索「${this.searchQuery()}」· ${this.curItems().length} 项`)
+            .fontSize(11)
+            .fontColor(this.colors().text)
+            .height(22)
+            .layoutWeight(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .maxLines(1)
+        } else {
+          Stack({ alignContent: Alignment.End }) {
+            Scroll() {
+              Row({ space: 4 }) {
+                ForEach(this.cats, (cat: SymCategory, i: number) => {
+                  Text(cat.label)
+                    .fontSize(11)
+                    .fontColor(this.tab === i ? Color.White : this.colors().text)
+                    .backgroundColor(this.tab === i ? this.colors().accent : (this.dark ? '#3C4043' : '#F1F3F4'))
+                    .borderRadius(4)
+                    .height(22)
+                    .padding({ left: 8, right: 8 })
+                    .textAlign(TextAlign.Center)
+                    .onClick(() => this.selectTab(i))
+                }, (cat: SymCategory) => cat.label)
+              }
+              .padding({ right: this.cats.length > TAB_HINT_FROM ? 18 : 0 })
+            }
+            .scrollable(ScrollDirection.Horizontal)
+            .scrollBar(BarState.Off)
+            // 边界反馈：分类 tab 横向滑到左右边界要回弹；分类少到不满一屏时也同样要有反馈
+            .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+            .width('100%')
+
+            if (this.tabHint) {
+              Text('›')
+                .fontSize(14)
+                .fontColor(this.colors().accent)
+                .width(16)
+                .height(22)
+                .textAlign(TextAlign.Center)
+                .backgroundColor(this.dark ? '#E61E1E1E' : '#F7FFFFFF')
+                .onClick(() => { this.tabHint = false; })
+            }
           }
+          .layoutWeight(1)
+          .height(22)
         }
-        .layoutWeight(1)
-        .height(22)
 
         Text('✕')
           .fontSize(13)
@@ -785,17 +993,35 @@ struct StatusBarPanel {
       Scroll() {
         Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
           ForEach(this.pageItems(), (s: string) => {
-            Text(s)
-              .fontSize(18)
-              .fontColor(this.colors().text)
-              .width(38)
-              .height(38)
-              .textAlign(TextAlign.Center)
-              .borderRadius(6)
-              .backgroundColor(this.dark ? '#3C4043' : '#F1F3F4')
-              .margin(2)
-              .onClick(() => this.insertSymbol(s))
-          }, (s: string) => `${this.tab}-${this.page}-${s}`)
+            Stack({ alignContent: Alignment.TopEnd }) {
+              Text(s)
+                .fontSize(18)
+                .fontColor(this.colors().text)
+                .width(38)
+                .height(38)
+                .textAlign(TextAlign.Center)
+                .borderRadius(6)
+                .backgroundColor(this.isFav(s) ? (this.dark ? '#3A4A5F' : '#E3F0FF') : (this.dark ? '#3C4043' : '#F1F3F4'))
+              if (this.isFav(s)) {
+                Text('★')
+                  .fontSize(9)
+                  .fontColor(this.colors().accent)
+                  .width(12)
+                  .height(12)
+                  .textAlign(TextAlign.Center)
+                  .margin({ top: 1, right: 1 })
+                  .hitTestBehavior(HitTestMode.None)
+              }
+            }
+            .width(38)
+            .height(38)
+            .margin(2)
+            .onClick(() => this.insertSymbol(s))
+            .gesture(
+              LongPressGesture({ repeat: false })
+                .onAction(() => this.toggleFavorite(s))
+            )
+          }, (s: string) => `${this.searching() ? 'q' : this.tab}-${this.page}-${this.isFav(s) ? 'f' : 'n'}-${s}`)
         }
         .width('100%')
       }

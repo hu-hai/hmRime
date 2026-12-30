@@ -43,6 +43,15 @@ def section(name):
     print('--- ' + name)
 
 
+def func_body(text, name):
+    """Return a top-level `function name(...) {...}` body (ends at first `\\n}`)."""
+    start = text.find('function ' + name + '(')
+    if start < 0:
+        return ''
+    end = text.find('\n}', start)
+    return text[start:end + 2] if end >= 0 else text[start:]
+
+
 # ---------------------------------------------------------------- core paging test (node)
 def run_node_paging():
     section('candidate paging (node, sliced from RimeEngine.ets)')
@@ -213,6 +222,72 @@ def run_static():
     if re.fullmatch(r'[0-9a-f]{64}', dh):
         expect = 'd' + dh[:12]
         check(man.get('dataVersion') == expect, 'MANIFEST.dataVersion should be %s, got %s' % (expect, man.get('dataVersion')))
+
+
+# ---------------------------------------------------------------- 1.1 typing-experience pack
+def run_experience_11():
+    section('1.1 typing experience pack')
+    common_settings = read('entry/src/main/ets/common/Settings.ets')
+    schemes = read('entry/src/main/ets/common/SchemeImport.ets')
+    symbols_user = read('entry/src/main/ets/common/SymbolsUser.ets')
+    raw_dir = os.path.join(ROOT, 'entry/src/main/resources/rawfile/rime')
+
+    ids_m = re.search(r'export const FUZZY_GROUP_IDS: string\[\] = \[(.*?)\];', common_settings)
+    check(ids_m is not None, 'Settings.ets: FUZZY_GROUP_IDS not found')
+    settings_ids = re.findall(r"'([a-z]+)'", ids_m.group(1)) if ids_m else []
+    check(len(settings_ids) == 9, 'FUZZY_GROUP_IDS should have 9 ids, got %d' % len(settings_ids))
+
+    rules_m = re.search(r'const FUZZY_GROUP_RULES:\s*FuzzyGroupRule\[\] = \[(.*?)\];', schemes, re.S)
+    check(rules_m is not None, 'SchemeImport.ets: FUZZY_GROUP_RULES not found')
+    rule_ids = re.findall(r"id:\s*'([a-z]+)'", rules_m.group(1)) if rules_m else []
+    check(len(rule_ids) == 9, 'FUZZY_GROUP_RULES should have 9 ids, got %d' % len(rule_ids))
+    check(set(settings_ids) == set(rule_ids),
+          'FUZZY_GROUP_IDS %s != FUZZY_GROUP_RULES %s' % (settings_ids, rule_ids))
+    check(len(set(settings_ids)) == 9, 'FUZZY_GROUP_IDS has duplicate ids')
+
+    fb = re.search(r"FUZZY_BEGIN\s*=\s*'([^']*)'", schemes)
+    fe = re.search(r"FUZZY_END\s*=\s*'([^']*)'", schemes)
+    qb = re.search(r"QUICK_BEGIN\s*=\s*'([^']*)'", schemes)
+    qe = re.search(r"QUICK_END\s*=\s*'([^']*)'", schemes)
+    check(all(x is not None for x in (fb, fe, qb, qe)), 'fuzzy/quick injection markers not found')
+    if all(x is not None for x in (fb, fe, qb, qe)):
+        check(fb.group(1) != qb.group(1), 'fuzzy and quick BEGIN markers must differ')
+        check(fe.group(1) != qe.group(1), 'fuzzy and quick END markers must differ')
+        check('hmrime fuzzy' in fb.group(1), 'FUZZY_BEGIN must carry hmrime fuzzy tag')
+        check('hmrime quick' in qb.group(1), 'QUICK_BEGIN must carry hmrime quick tag')
+    check(func_body(schemes, 'stripFuzzyBlock') != '', 'SchemeImport.ets: stripFuzzyBlock missing')
+    check(func_body(schemes, 'stripQuickBlock') != '', 'SchemeImport.ets: stripQuickBlock missing')
+
+    quick_path = os.path.join(raw_dir, 'lua', 'quick.lua')
+    check(os.path.exists(quick_path), 'lua/quick.lua missing')
+    if os.path.exists(quick_path):
+        quick_text = read('entry/src/main/resources/rawfile/rime/lua/quick.lua')
+        check('return translator' in quick_text, 'quick.lua must return translator')
+    import json
+    man = json.loads(read('entry/src/main/resources/rawfile/rime/MANIFEST.json'))
+    files = man.get('files', [])
+    check('lua/quick.lua' in files, 'MANIFEST.files must include lua/quick.lua')
+    dh = man.get('dataHash', '')
+    if re.fullmatch(r'[0-9a-f]{64}', dh):
+        check(man.get('dataVersion') == 'd' + dh[:12],
+              'MANIFEST.dataVersion should be d+hash[:12], got %s' % man.get('dataVersion'))
+
+    for name, val in (('MAX_RECENT', 30), ('MAX_CUSTOM_CATEGORIES', 20), ('MAX_CUSTOM_ITEMS', 100)):
+        mm = re.search(r'export const %s\s*=\s*(\d+)' % name, symbols_user)
+        check(mm is not None and int(mm.group(1)) == val,
+              'SymbolsUser.ets: %s should be %d, got %s' % (name, val, mm.group(1) if mm else 'missing'))
+    wd = re.search(r'(?:const|export const)\s+WRITE_DELAY_MS\s*=\s*(\d+)', symbols_user)
+    check(wd is not None and int(wd.group(1)) >= 500,
+          'SymbolsUser.ets: write delay must be >=500, got %s' % (wd.group(1) if wd else 'missing'))
+
+    fields_body = func_body(common_settings, 'hmrimeFieldsOf')
+    for key in ('KEY_FUZZY_GROUPS', 'KEY_QUICK_INPUT', 'KEY_SHOW_STATUS_BAR'):
+        has(fields_body, key, 'hmrimeFieldsOf must emit ' + key)
+    apply_body = func_body(common_settings, 'applyHmrimeEntries')
+    has(apply_body, 'applySettingValue', 'applyHmrimeEntries must dispatch keys via applySettingValue')
+    setter_body = func_body(common_settings, 'applySettingValue')
+    for key in ('KEY_FUZZY_GROUPS', 'KEY_QUICK_INPUT', 'KEY_SHOW_STATUS_BAR'):
+        has(setter_body, key, 'applySettingValue must parse ' + key)
 
 
 # ---------------------------------------------------------------- embedded TS (verbatim from .ps1)
@@ -397,6 +472,7 @@ console.log('ALL CANDIDATE-PAGING TESTS PASSED');
 def main():
     run_node_paging()
     run_static()
+    run_experience_11()
     if FAILS:
         print('\nFAILED:')
         for f in FAILS:

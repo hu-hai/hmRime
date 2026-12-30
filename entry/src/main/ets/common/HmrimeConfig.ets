@@ -15,7 +15,8 @@
  *
  *   hmrime/version            2（v2 标记；缺失/更小 = 老格式，读到就迁移）
  *   hmrime/input/*            candidate_limit / layout / ascii / simplified / punct /
- *                             learn / fuzzy / comment / schema
+ *                             learn / fuzzy / fuzzy_groups / quick_input /
+ *                             show_status_bar / comment / schema
  *   hmrime/look/*             font_point / dark_mode / skin_light / skin_dark
  *   hmrime/req/*              deploy_seq / reset_seq / clear_seq
  *
@@ -65,6 +66,18 @@ export const KEY_SIMPLIFIED = 'hmrime/input/simplified';
 export const KEY_PUNCT = 'hmrime/input/punct';
 export const KEY_LEARN = 'hmrime/input/learn';
 export const KEY_FUZZY = 'hmrime/input/fuzzy';
+/**
+ * 模糊音分组（逗号分隔，取值 zh,ch,sh,an,en,in,nl,fh,rl）。
+ *
+ * 注意：1.1 起新键实际存放在**扁平名** `hmrime/fuzzy_groups`（任务书 §4.1 的口径），
+ * 这里保留 `hmrime/input/fuzzy_groups` 作为同一语义的别名（读侧兼容两种写法）。
+ * 老键 `hmrime/fuzzy: true` 仍表示「全部分组」，见 Settings.applySettingValue。
+ */
+export const KEY_FUZZY_GROUPS = 'hmrime/fuzzy_groups';
+/** 快捷输入总开关（date/time/week/datetime/rmb），默认 true */
+export const KEY_QUICK_INPUT = 'hmrime/quick_input';
+/** 状态条显隐，默认 true */
+export const KEY_SHOW_STATUS_BAR = 'hmrime/show_status_bar';
 export const KEY_COMMENT = 'hmrime/input/comment';
 export const KEY_SCHEMA = 'hmrime/input/schema';
 export const KEY_FONT_POINT = 'hmrime/look/font_point';
@@ -84,6 +97,9 @@ export const V2_KEYS: string[] = [
   KEY_PUNCT,
   KEY_LEARN,
   KEY_FUZZY,
+  KEY_FUZZY_GROUPS,
+  KEY_QUICK_INPUT,
+  KEY_SHOW_STATUS_BAR,
   KEY_COMMENT,
   KEY_SCHEMA,
   KEY_FONT_POINT,
