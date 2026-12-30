@@ -22,9 +22,11 @@ import { allSkins, Skin, loadSkinId, saveSkinId, loadCustomSkins, skinById, colo
 import { loadPhrases, savePhrases, countPhrases } from '../common/Phrases';
 import { exportUserDict } from '../common/Backup';
 import { UserDictRequest, UserDictResult, writeRequest, readResult, saveImportText } from '../common/UserDict';
-import { scanSchemas, pickSchemeFiles, importSchemeFiles, ImportReport, SchemaEntry, removeSchema,
+import { scanSchemas, pickSchemeFiles, importSchemeFiles, ImportReport, ImportedDict, SchemaEntry, removeSchema,
   friendlyImportError, pickConfigFile, importConfigFile, fileNameFromUri, ConfigImportResult,
   bundledSchemas, BundledSchema, allSchemaEntries, applyFuzzyGroupsSetting, applyQuickInputSetting } from '../common/SchemeImport';
+import { DictApplyMeta, listImportedDicts, currentDictApply, applyImportedDict, restoreSchemaDict,
+  dictStatusLabel } from '../common/DictApply';
 import { prepareSharedDir } from '../common/SharedDir';
 import { util } from '@kit.ArkTS';
 import { readTextOrEmpty } from '../common/RimeConfigWriter';
@@ -158,6 +160,14 @@ struct Settings {
   @State focusedBundledId: string = '';
   /** 外部方案导入结果 */
   @State importHint: string = '';
+  /** 当前方案词库状态（默认 / 已合并 N 个 / 已替换），与「词库」子页共用 */
+  @State dictStatus: string = '默认';
+  /** rime-user 下可应用的自定义词库 */
+  @State importedDicts: ImportedDict[] = [];
+  /** 当前方案的词库应用元数据（null = 默认） */
+  @State dictMeta: DictApplyMeta | null = null;
+  /** 词库操作最近一次结果 */
+  @State dictHint: string = '';
   /** Rime 配置文件导入结果（default.custom.yaml / weasel.custom.yaml 等） */
   @State configHint: string = '';
   /** 「关于」页的许可文本（rawfile/legal 下随包分发） */
@@ -399,6 +409,7 @@ struct Settings {
     }
     this.skinId = loadSkinId(this.ctx);
     this.schemaId = s.schema;
+    this.refreshDictStatus();
     this.ascii = s.ascii;
     this.reloadPhrases();
     this.skinId = s.skin;
@@ -525,6 +536,115 @@ struct Settings {
     const report: ImportReport = await importSchemeFiles(this.ctx, uris);
     this.importHint = report.message + (report.missing.length > 0 ? '\n' + report.missing.join('\n') : '');
     this.refreshSchemas();
+    this.loadWordBank();
+    this.dictHint = report.message;
+    if (report.dicts.length === 1 && report.schemas.length === 0) {
+      this.confirmApplyDict(report.dicts[0]);
+    } else if (report.dicts.length > 1) {
+      this.dictHint = `已导入 ${report.dicts.length} 个词库，请在『词库』页选择应用`;
+      this.toast(this.dictHint);
+    }
+  }
+
+  // ------------------------------------------------------------ 自定义词库：状态 / 列表 / 应用
+
+  /** 只刷新当前方案的词库状态（切方案、reload 后调用） */
+  private refreshDictStatus(): void {
+    this.dictStatus = dictStatusLabel(this.ctx, this.schemaId);
+    this.dictMeta = currentDictApply(this.ctx, this.schemaId);
+  }
+
+  /** 读出 rime-user 下可应用词库，并同步当前方案状态 */
+  private loadWordBank(): void {
+    this.importedDicts = listImportedDicts(this.ctx);
+    this.refreshDictStatus();
+  }
+
+  private openWordBank(): void {
+    this.openSub('wordbank');
+    setTimeout(() => { this.loadWordBank(); }, 0);
+  }
+
+  /** 词库大小：已知条数时带条数，未统计（entries=0）时只显示 KB；KB 四舍五入、最小 1 */
+  private dictSizeLabel(d: ImportedDict): string {
+    const kb: number = Math.max(1, Math.round(d.bytes / 1024));
+    return d.entries > 0 ? `${d.entries} 条 · ${kb} KB` : `${kb} KB`;
+  }
+
+  /** 导入后仅含一个词库：询问是否直接合并到当前方案（替换路径留在词库子页） */
+  private confirmApplyDict(d: ImportedDict): void {
+    AlertDialog.show({
+      title: '应用词库到当前方案？',
+      message: `词库：${d.name}（${d.entries} 条）\n当前方案：${this.currentSchemaDisplay()}\n\n` +
+        '合并会保留原词库，替换只使用该词库。',
+      primaryButton: {
+        value: '合并到当前方案',
+        action: () => { this.applyDict(d.file, 'merge'); }
+      },
+      secondaryButton: {
+        value: '暂不',
+        action: () => {
+          this.dictHint = '已导入，可在『方案与词库 → 词库』里应用';
+          this.toast(this.dictHint);
+        }
+      }
+    });
+  }
+
+  private applyDict(file: string, mode: string): void {
+    const r = applyImportedDict(this.ctx, this.schemaId, file, mode);
+    this.dictHint = r.ok ? r.message + '（首次编译约几秒）' : r.message;
+    this.loadWordBank();
+    this.toast(this.dictHint);
+  }
+
+  private confirmReplaceDict(d: ImportedDict): void {
+    AlertDialog.show({
+      title: '替换当前方案词库？',
+      message: `将只用 ${d.name}（${d.entries} 条）作为当前方案词库，不再使用原词库。`,
+      primaryButton: { value: '取消', action: () => {} },
+      secondaryButton: {
+        value: '替换',
+        fontColor: $r('sys.color.warning'),
+        action: () => { this.applyDict(d.file, 'replace'); }
+      }
+    });
+  }
+
+  private confirmRestoreDict(): void {
+    AlertDialog.show({
+      title: '恢复默认词库？',
+      message: '将移除当前方案的自定义词库补丁并重新部署，恢复为方案自带词库。',
+      primaryButton: { value: '取消', action: () => {} },
+      secondaryButton: {
+        value: '恢复',
+        fontColor: $r('sys.color.warning'),
+        action: () => {
+          const ok: boolean = restoreSchemaDict(this.ctx, this.schemaId);
+          this.dictHint = ok ? '已恢复默认词库，正在重新部署' : '恢复失败，请重试';
+          this.loadWordBank();
+          this.toast(this.dictHint);
+        }
+      }
+    });
+  }
+
+  private dictModeLabel(): string {
+    if (this.dictMeta === null) {
+      return '默认';
+    }
+    return this.dictMeta.mode === 'replace' ? '替换' : '合并';
+  }
+
+  private dictAppliedNames(): string {
+    if (this.dictMeta === null || this.dictMeta.imports.length === 0) {
+      return '—';
+    }
+    return this.dictMeta.imports.join('、');
+  }
+
+  private isDictApplied(name: string): boolean {
+    return this.dictMeta !== null && this.dictMeta.imports.indexOf(name) >= 0;
   }
 
   /**
@@ -669,6 +789,8 @@ struct Settings {
     this.learnOn = next.learn;
     this.punct = next.punct;
     this.layout = next.layout;
+    this.schemaId = next.schema;
+    this.refreshDictStatus();
     this.hint = ok ? msg : '保存失败';
   }
 
@@ -1774,6 +1896,11 @@ build() {
         this.phrasesPanel()
       }
       .title('自定义短语')
+    } else if (name === 'wordbank') {
+      NavDestination() {
+        this.wordBankPanel()
+      }
+      .title('词库')
     } else if (name === 'fuzzy') {
       NavDestination() {
         this.fuzzyPanel()
@@ -1879,6 +2006,12 @@ build() {
             label: '用户词典',
             value: '导出 / 互导',
             onTap: () => { this.openSub('dict'); }
+          })
+          this.rowSep()
+          PcLinkRow({
+            label: '自定义词库',
+            value: this.dictStatus,
+            onTap: () => { this.openWordBank(); }
           })
           this.rowSep()
           PcLinkRow({
@@ -2599,6 +2732,119 @@ build() {
           .width('100%')
         // 隐藏的会话唤起器：点导出/导入后聚焦它，系统会拉起输入法扩展进程执行请求
         TextInput({ text: '' }).id('udSessionStarter').width(1).height(1).opacity(0)
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+      .padding($r('sys.float.padding_level8'))
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor($r('app.color.hm_page_bg'))
+    .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+  }
+
+  // ================================================================ 子页：自定义词库
+
+  @Builder wordBankPanel() {
+    Scroll() {
+      Column({ space: $r('sys.float.padding_level2') }) {
+        this.sectionTitle('当前方案')
+        Column() {
+          PcLinkRow({ label: '方案', value: this.currentSchemaDisplay(), chevron: false })
+          this.rowSep()
+          PcLinkRow({ label: '词库模式', value: this.dictModeLabel(), chevron: false })
+          this.rowSep()
+          PcLinkRow({ label: '已应用词库', value: this.dictAppliedNames(), chevron: false })
+          this.rowSep()
+          PcRow({ label: '恢复默认词库', hint: this.dictMeta === null ? '当前已是默认' : '' }) {
+            Button('恢复')
+              .fontSize($r('sys.float.ohos_id_text_size_body2'))
+              .height(32)
+              .enabled(this.dictMeta !== null)
+              .backgroundColor($r('sys.color.comp_background_tertiary'))
+              .fontColor($r('sys.color.font_primary'))
+              .onClick(() => { this.confirmRestoreDict(); })
+          }
+        }
+        .width('100%')
+        .cardShell()
+
+        this.sectionTitle('已导入词库')
+        if (this.importedDicts.length === 0) {
+          Column() {
+            Text('还没有导入词库')
+              .fontSize($r('sys.float.ohos_id_text_size_body2'))
+              .fontColor($r('sys.color.font_secondary'))
+              .width('100%')
+              .padding({ left: 16, right: 16, top: 16, bottom: 16 })
+          }
+          .width('100%')
+          .cardShell()
+        } else {
+          Column() {
+            ForEach(this.importedDicts, (d: ImportedDict, i: number) => {
+              if (i > 0) {
+                this.rowSep()
+              }
+              Row({ space: $r('sys.float.padding_level2') }) {
+                Column({ space: 2 }) {
+                  Row({ space: $r('sys.float.padding_level2') }) {
+                    Text(d.name)
+                      .fontSize($r('sys.float.ohos_id_text_size_body2'))
+                      .fontColor($r('sys.color.font_primary'))
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    if (this.isDictApplied(d.name)) {
+                      Text('已应用')
+                        .fontSize($r('sys.float.ohos_id_text_size_caption'))
+                        .fontColor($r('sys.color.font_on_primary'))
+                        .backgroundColor($r('sys.color.comp_background_emphasize'))
+                        .borderRadius($r('sys.float.corner_radius_level4'))
+                        .padding({ left: 4, right: 4 })
+                    }
+                  }
+                  Text(`${this.dictSizeLabel(d)} · ${d.file}`)
+                    .fontSize($r('sys.float.ohos_id_text_size_caption'))
+                    .fontColor($r('sys.color.font_secondary'))
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+                Button('合并')
+                  .fontSize($r('sys.float.ohos_id_text_size_body2'))
+                  .height(32)
+                  .onClick(() => { this.applyDict(d.file, 'merge'); })
+                Button('替换')
+                  .fontSize($r('sys.float.ohos_id_text_size_body2'))
+                  .height(32)
+                  .backgroundColor($r('sys.color.comp_background_tertiary'))
+                  .fontColor($r('sys.color.warning'))
+                  .onClick(() => { this.confirmReplaceDict(d); })
+              }
+              .width('100%')
+              .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+            }, (d: ImportedDict) => d.file)
+          }
+          .width('100%')
+          .cardShell()
+        }
+
+        Button('导入词库')
+          .fontSize($r('sys.float.ohos_id_text_size_body2'))
+          .height(32)
+          .onClick(() => { this.importSchemes(); })
+        if (this.dictHint.length > 0) {
+          Text(this.dictHint)
+            .fontSize($r('sys.float.ohos_id_text_size_caption'))
+            .fontColor($r('sys.color.font_secondary'))
+            .width('100%')
+            .maxLines(3)
+        }
+        Text('导入后首次编译约几秒；请确认你有权使用该词库。重复词条按靠前的词库优先。')
+          .fontSize($r('sys.float.ohos_id_text_size_caption'))
+          .fontColor($r('sys.color.font_secondary'))
+          .width('100%')
       }
       .width('100%')
       .alignItems(HorizontalAlign.Start)

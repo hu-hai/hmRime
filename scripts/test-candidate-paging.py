@@ -290,6 +290,59 @@ def run_experience_11():
         has(setter_body, key, 'applySettingValue must parse ' + key)
 
 
+# ---------------------------------------------------------------- dict import enhancement
+def run_dict_import():
+    section('词库导入 (2026-12-30)')
+    schemes = read('entry/src/main/ets/common/SchemeImport.ets')
+    dict_apply = read('entry/src/main/ets/common/DictApply.ets')
+    settings = read('entry/src/main/ets/pages/Settings.ets')
+
+    # 1. ImportReport / parseDictText / dicts.push
+    has(schemes, 'dicts: ImportedDict[];', 'SchemeImport: ImportReport must declare dicts: ImportedDict[]')
+    has(schemes, 'export function parseDictText(', 'SchemeImport: parseDictText missing')
+    has(schemes, 'report.dicts.push(', 'SchemeImport: report.dicts.push missing')
+
+    # 2. pureDict excludes auto-deploy
+    has(schemes, 'const pureDict: boolean', 'SchemeImport: pureDict variable missing')
+    check(re.search(r'const needDeploy[^\n]*!pureDict', schemes) is not None,
+          'SchemeImport: needDeploy must include !pureDict (pure dict import must not deploy)')
+
+    # 3. DictApply exported APIs + constants + paired markers
+    apis = ('listImportedDicts', 'currentDictApply', 'applyImportedDict',
+            'restoreSchemaDict', 'dictStatusLabel')
+    for api in apis:
+        has(dict_apply, 'export function %s(' % api, 'DictApply: export %s missing' % api)
+    check(len(re.findall(r'export function \w+\(', dict_apply)) == 5,
+          'DictApply should export exactly 5 APIs, got %d' % len(re.findall(r'export function \w+\(', dict_apply)))
+    has(dict_apply, "MERGED_PREFIX = 'hmrime_merged_'", 'DictApply: MERGED_PREFIX must be hmrime_merged_')
+    has(dict_apply, "META_FILE = 'hmrime-dict-apply.json'", 'DictApply: META_FILE must be hmrime-dict-apply.json')
+    check(dict_apply.count('hmrime dict (auto)') >= 2, 'DictApply: paired hmrime dict (auto) markers missing')
+
+    # 4. wrapper dict header
+    merged = func_body(dict_apply, 'buildMergedDict')
+    has(merged, 'name: ${MERGED_PREFIX}${schemaId}', 'DictApply: wrapper name must be ${MERGED_PREFIX}${schemaId}')
+    has(merged, 'import_tables:', 'DictApply: wrapper must declare import_tables')
+    has(merged, 'use_preset_vocabulary: true', 'DictApply: wrapper must set use_preset_vocabulary: true')
+
+    # 5. restore does all three things
+    restore = func_body(dict_apply, 'restoreSchemaDict')
+    has(restore, 'stripDictBlock(', 'DictApply: restoreSchemaDict must strip dict block')
+    has(restore, 'unlinkSync(', 'DictApply: restoreSchemaDict must delete wrapper dict')
+    has(restore, 'writeMeta(context, nextMeta)', 'DictApply: restoreSchemaDict must delete metadata entry')
+
+    # 6. Settings wiring
+    has(settings, "name === 'wordbank'", "Settings: wordbank page registration missing")
+    has(settings, "'自定义词库'", 'Settings: 自定义词库 entry missing')
+    has(settings, 'applyImportedDict(', 'Settings: applyImportedDict call missing')
+    has(settings, 'restoreSchemaDict(', 'Settings: restoreSchemaDict call missing')
+
+    # 7. user dict safety
+    has(dict_apply, 'function hasUserDictKey(', 'DictApply: hasUserDictKey missing')
+    apply_body = func_body(dict_apply, 'applyImportedDict')
+    has(apply_body, 'hasUserDictKey(stripped)', 'DictApply: applyImportedDict must detect user dict key')
+    has(apply_body, "return fail('当前方案已有自定义词库", 'DictApply: applyImportedDict must fail when user dict detected')
+
+
 # ---------------------------------------------------------------- embedded TS (verbatim from .ps1)
 STUB = r"""
 import assert from 'node:assert/strict';
@@ -473,6 +526,7 @@ def main():
     run_node_paging()
     run_static()
     run_experience_11()
+    run_dict_import()
     if FAILS:
         print('\nFAILED:')
         for f in FAILS:

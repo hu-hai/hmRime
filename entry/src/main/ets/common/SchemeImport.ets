@@ -48,6 +48,20 @@ export const BUILTIN_SCHEMAS: SchemaEntry[] = [
 // 懒登记/懒编译链路（scheduleLazySchemaDeploy → ensureSchemaListed）保留给「随包但默认不登记」的未来方案。
 export const BUILTIN_SCHEMA_IDS: string[] = REGISTERED_SCHEMA_IDS;
 
+/** 本次识别到、可应用的自定义词库（rime-user/*.dict.yaml） */
+export interface ImportedDict {
+  /** 相对 rime-user 的文件名 */
+  file: string;
+  /** 词库名（= 文件名去 .dict.yaml，且与头部 name 一致） */
+  name: string;
+  /** 正文词条数（导入统计用；列表页可为 0 = 未统计） */
+  entries: number;
+  /** 文件字节数（列表页用它显示大小，不读内容） */
+  bytes: number;
+  /** 落盘的绝对路径 */
+  path: string;
+}
+
 /** 一次导入的结果，直接展示给用户 */
 export interface ImportReport {
   ok: boolean;
@@ -55,6 +69,8 @@ export interface ImportReport {
   imported: string[];
   /** 本次识别到的方案 */
   schemas: SchemaEntry[];
+  /** 本次识别到、可应用的自定义词库 */
+  dicts: ImportedDict[];
   /** 缺依赖：形如 "xxx.schema.yaml 缺 luna_pinyin.dict.yaml" */
   missing: string[];
   /** 与内置方案同名、因而不覆盖的 yaml（形如 "luna_pinyin.schema.yaml"） */
@@ -63,6 +79,76 @@ export interface ImportReport {
   lua: string[];
   /** 给用户看的一句话结论 */
   message: string;
+}
+
+/** Rime 词库头部解析结果（name + 正文条数） */
+export interface DictHeaderInfo {
+  name: string;
+  entries: number;
+}
+
+/**
+ * 解析 Rime `*.dict.yaml`：头部（`...` 之前）取 `name:`，正文（`...` 之后）数有效词条。
+ * 跳过空行与 `#` 注释；没有 `...` 时正文按 0 条处理（不是合法 Rime 词库）。
+ */
+export function parseDictText(text: string): DictHeaderInfo {
+  const head: DictHeadParts = dictHeadParts(text);
+  const lines: string[] = text.split('\n');
+  let entries: number = 0;
+  if (head.bodyStart >= 0) {
+    for (let j = head.bodyStart; j < lines.length; j++) {
+      const t: string = stripComment(lines[j].replace(/\r$/, '')).trim();
+      if (t.length > 0) {
+        entries++;
+      }
+    }
+  }
+  return { name: head.name, entries: entries } as DictHeaderInfo;
+}
+
+/**
+ * 只解析头部（不数全文）：name + 「正文是否有至少一行」。
+ *
+ * 列表页/应用页只需要「name 对不对、有没有词条」，大词库全文 split 会卡 UI；
+ * 这里的 entries 只表示 1=有正文 / 0=没有，真实条数用 parseDictText（导入时）。
+ */
+export function parseDictHeader(text: string): DictHeaderInfo {
+  const head: DictHeadParts = dictHeadParts(text);
+  if (head.bodyStart < 0) {
+    return { name: head.name, entries: 0 } as DictHeaderInfo;
+  }
+  const lines: string[] = text.split('\n');
+  for (let j = head.bodyStart; j < lines.length; j++) {
+    const t: string = stripComment(lines[j].replace(/\r$/, '')).trim();
+    if (t.length > 0) {
+      return { name: head.name, entries: 1 } as DictHeaderInfo;
+    }
+  }
+  return { name: head.name, entries: 0 } as DictHeaderInfo;
+}
+
+/** 头部扫描结果：name 与正文起始行号（-1 = 没有 `...`） */
+interface DictHeadParts {
+  name: string;
+  bodyStart: number;
+}
+
+function dictHeadParts(text: string): DictHeadParts {
+  const lines: string[] = text.split('\n');
+  let name: string = '';
+  for (let i = 0; i < lines.length; i++) {
+    const t: string = stripComment(lines[i].replace(/\r$/, '')).trim();
+    if (t === '...') {
+      return { name: name, bodyStart: i + 1 } as DictHeadParts;
+    }
+    if (t.startsWith('name:')) {
+      const v: string = unquote(t.substring('name:'.length).trim());
+      if (v.length > 0) {
+        name = v;
+      }
+    }
+  }
+  return { name: name, bodyStart: -1 } as DictHeadParts;
 }
 
 export function sharedDir(context: common.Context): string {
@@ -1756,7 +1842,7 @@ export function requestRedeploy(context: common.Context): void {
  */
 export async function importSchemeFiles(context: common.Context, uris: string[]): Promise<ImportReport> {
   const report: ImportReport = {
-    ok: false, imported: [], schemas: [], missing: [], conflicts: [], lua: [], message: ''
+    ok: false, imported: [], schemas: [], dicts: [], missing: [], conflicts: [], lua: [], message: ''
   } as ImportReport;
   if (uris.length === 0) {
     report.message = '没有选择文件';
@@ -1824,6 +1910,42 @@ export async function importSchemeFiles(context: common.Context, uris: string[])
     }
   }
 
+  // 词库识别：本次写进 rime-user 的 *.dict.yaml（包装用的 hmrime_merged_* 不算用户词库）
+  const sharedRime: string = sharedDir(context);
+  for (const n of written) {
+    const low: string = n.toLowerCase();
+    if (n.indexOf('/') >= 0 || !low.endsWith('.dict.yaml')) {
+      continue;
+    }
+    const base: string = n.substring(0, n.length - '.dict.yaml'.length);
+    if (base.startsWith('hmrime_merged_')) {
+      continue;
+    }
+    const info: DictHeaderInfo = parseDictText(readTextOrEmpty(`${dir}/${n}`));
+    if (info.name.length === 0 || info.name !== base) {
+      report.missing.push(`${n}：头部 name（${info.name.length > 0 ? info.name : '空'}）与文件名不一致`);
+      continue;
+    }
+    if (info.entries <= 0) {
+      report.missing.push(`${n}：没有词条`);
+      continue;
+    }
+    if (exists(`${sharedRime}/${n}`) || bundledHas(context, n)) {
+      report.missing.push(`${n}：同名内置词库，不能覆盖`);
+      continue;
+    }
+    let bytes: number = 0;
+    try {
+      bytes = fs.statSync(`${dir}/${n}`).size;
+    } catch (e) {
+      bytes = 0;
+    }
+    report.dicts.push({
+      file: n, name: base, entries: info.entries, bytes: bytes, path: `${dir}/${n}`
+    } as ImportedDict);
+    hilog.info(DOMAIN, TAG, 'imported dict %{public}s entries=%{public}d', n, info.entries);
+  }
+
   // 只有本次涉及的方案才校验：用户导入 dict 时也要能看到"还缺哪个"
   // 只认目录根下的 *.schema.yaml —— librime 不会去子目录里找方案，
   // 所以 zip 里嵌套的 xxx.schema.yaml 也不算进 schema_list。
@@ -1872,7 +1994,10 @@ export async function importSchemeFiles(context: common.Context, uris: string[])
    * package.loaded 缓存，重新部署也不会重新加载脚本，需要重启扩展进程才换成新版本。
    */
   const deployInputs: string[] = written.filter((n: string) => isDeployInput(n));
-  const needDeploy: boolean = deployInputs.length > 0;
+  // 纯词库导入（本次没有新方案）不自动部署：词库要等用户在设置页「应用」后才写包装 dict，
+  // 提前部署只会白等一次，而且编译出来的还是旧词库。
+  const pureDict: boolean = report.dicts.length > 0 && ids.length === 0;
+  const needDeploy: boolean = deployInputs.length > 0 && !pureDict;
   // gram 语法模型：接口预留，暂不实现。文件已落盘，但 octagram 未编译进引擎、也不触发部署。
   const gramFiles: string[] = written.filter((n: string) => n.toLowerCase().endsWith('.gram'));
   if (needDeploy) {
@@ -1882,6 +2007,8 @@ export async function importSchemeFiles(context: common.Context, uris: string[])
   const names: string[] = report.schemas.map((s: SchemaEntry) => s.label);
   const luaNote: string = report.lua.length > 0 ? `，lua 脚本 ${report.lua.length} 个` : '';
   const gramNote: string = gramFiles.length > 0 ? `，语法模型 ${gramFiles.length} 个（暂未启用）` : '';
+  const dictNames: string[] = report.dicts.map((d: ImportedDict) => `${d.name}（${d.entries} 条）`);
+  const dictNote: string = dictNames.length > 0 ? `检测到词库 ${dictNames.join('、')}` : '';
   const conflictNote: string = report.conflicts.length > 0
     ? `；${report.conflicts.length} 个方案与内置同名（${report.conflicts.join('、')}），已跳过不覆盖`
     : '';
@@ -1892,7 +2019,10 @@ export async function importSchemeFiles(context: common.Context, uris: string[])
     report.message = `已导入 ${report.imported.length} 个文件${luaNote}${gramNote}，但有 ${report.missing.length} 处依赖缺失，` +
       '部署会失败；补齐后再点「重新部署」。';
   } else if (!needDeploy) {
-    if (report.lua.length > 0) {
+    if (pureDict) {
+      report.message = `已导入 ${report.imported.length} 个文件${gramNote}；${dictNote}，` +
+        '在设置页「输入方案」中应用后再部署。';
+    } else if (report.lua.length > 0) {
       report.message = `已导入 lua 脚本 ${report.lua.length} 个${gramNote}（不重建码表，无需部署）。` +
         '若脚本与已加载的模块同名，重启输入法后生效。';
     } else {
@@ -1902,6 +2032,9 @@ export async function importSchemeFiles(context: common.Context, uris: string[])
   } else {
     report.message = `已导入 ${report.imported.length} 个文件${luaNote}${gramNote}，已触发部署。当前方案：${names.join('、')}；` +
       '在设置页「输入方案」里选择后即可使用。';
+  }
+  if (dictNote.length > 0 && !pureDict) {
+    report.message = report.message + `；${dictNote}`;
   }
   if (needDeploy && ids.length === 0) {
     report.message = report.message + '（本次没有 .schema.yaml，只更新了码表/配置）';

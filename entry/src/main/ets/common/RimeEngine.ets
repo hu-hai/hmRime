@@ -887,11 +887,52 @@ class RimeEngineImpl {
       // 只看尺寸挡不住「同尺寸换内容」（重导同名词库、手改 schema 后大小不变），补内容哈希。
       // sha256 不可用时退回纯尺寸（空哈希），保持旧行为而不是每次启动都判「变了」。
       const hash: string = fileSha256(path);
-      parts.push(`${n}=${size}:${hash.length > 0 ? hash.substring(0, 16) : ''}`);
+      parts.push(`s:${n}=${size}:${hash.length > 0 ? hash.substring(0, 16) : ''}`);
+    }
+    // rime-user 也是部署输入：包装词库（hmrime_merged_*）、用户导入的 *.dict.yaml、
+    // 方案补丁 *.custom.yaml、导入的 *.schema.yaml。DictApply 只改 userDir 并 requestRedeploy，
+    // 若扩展没在会话里处理 deploy_seq，下次 inputStart 只能靠指纹发现变化，否则永远跳过部署。
+    let userNames: string[] = [];
+    try {
+      userNames = fs.listFileSync(userDir);
+    } catch (e) {
+      userNames = [];
+    }
+    for (const n of userNames) {
+      const isSchema: boolean = n.endsWith('.schema.yaml');
+      const isDict: boolean = n.endsWith('.dict.yaml');
+      const isCustom: boolean = n.endsWith('.custom.yaml');
+      if (!isSchema && !isDict && !isCustom) {
+        continue;
+      }
+      // 全局设置补丁不算本项：default.custom.yaml 的相关键已由 userPatchStamp 覆盖，
+      // hmrime.custom.yaml 是应用设置（字号/皮肤等），两者每次存设置都会变，纳入会白部署。
+      if (n === 'default.custom.yaml' || n === 'hmrime.custom.yaml') {
+        continue;
+      }
+      // 不递归、不碰 userdb 等子目录：这里只 stat 根下文件，避免把大目录/大词库读进内存。
+      const path: string = `${userDir}/${n}`;
+      try {
+        const st = fs.statSync(path);
+        let item: string = `u:${n}=${st.size}:${st.mtime}`;
+        if (isSchema || isCustom) {
+          // 小文件拼内容哈希：同尺寸改内容（比如把 dictionary 指回原词库）也能被发现。
+          // *.dict.yaml 只 size+mtime：50MB 大词库每次会话全文哈希会卡顿。
+          const hash: string = fileSha256(path);
+          if (hash.length > 0) {
+            item += `:${hash.substring(0, 16)}`;
+          }
+        }
+        parts.push(item);
+      } catch (e) {
+        // 单项异常跳过，不影响其它指纹项
+      }
     }
     parts.sort();
-    // 指纹 = librime 版本 + 打包数据版本（清单算出，随数据自动变）+ 定制文件戳 + 沙箱里的方案文件（尺寸 + 内容哈希）
-    return head + ':c' + this.customStamp + ':' + parts.join(',');
+    // 指纹 = librime 版本 + 打包数据版本（清单算出，随数据自动变）+ 定制文件戳 + 方案文件（shared + user）
+    const fp: string = head + ':c' + this.customStamp + ':' + parts.join(',');
+    hilog.info(DOMAIN, TAG, 'fingerprint %{public}s', fp.length > 48 ? fp.substring(0, 48) : fp);
+    return fp;
   }
 
   /**
