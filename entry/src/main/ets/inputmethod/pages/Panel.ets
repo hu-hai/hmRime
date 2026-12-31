@@ -718,8 +718,8 @@ struct CandidatePanel {
     const n: number = Math.min(this.visibleCandidates().length, 9);
     const itemH: number = Math.round(this.fontSize * TEXT_BOX_RATIO) + 2;
     const h: number = this.layout === 'vertical' && n > 0
-      ? ROW1_H + 3 + 1 + 4 + n * itemH + 7
-      : this.candidateRowH() + ROW1_H + 3 + 1 + 5 + 7;
+      ? this.row1H() + 3 + 1 + 4 + n * itemH + 7
+      : this.candidateRowH() + this.row1H() + 3 + 1 + 5 + 7;
     if (Math.abs(h - this.reportedHeight) < 4) {
       return;
     }
@@ -1054,6 +1054,11 @@ struct CandidatePanel {
     this.chipSig = sig;
     hilog.info(DOMAIN, TAG, 'chip colors dark=%{public}s back=%{public}s glyph=%{public}s',
       String(this.dark), this.chipBack(), this.chipGlyph());
+  }
+
+  /** 拼音行高：至少 ROW1_H，字号变大时随文字盒一起长，避免下缘被 22vp 固定行高裁掉 */
+  private row1H(): number {
+    return Math.max(ROW1_H, Math.ceil(this.fontSize * TEXT_BOX_RATIO) + 4);
   }
 
   /** 横排候选行高：条高 = 文字盒 + 上下 item padding 2 + 底边 3，且不小于 ROW2_MIN */
@@ -1428,7 +1433,7 @@ struct CandidatePanel {
 
         }
       .width('100%')
-      .height(ROW1_H)
+      .height(this.row1H())
       .alignItems(VerticalAlign.Center)
       // 编码区不画底色：拼音行一律用面板底色，codeBack（hilited_back_color）只保留解析、不参与渲染
 
