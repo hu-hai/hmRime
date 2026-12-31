@@ -41,7 +41,8 @@ import { BUILTIN_SCHEMA_IDS, DEFAULT_CUSTOM, PatchBlock, atomicWriteText, ensure
   rimeUserDir, rimeSharedDir, readTextOrEmpty } from './RimeConfigWriter';
 import { DEFAULT_SKIN_ID, pairedDarkIdOf, skinPayload } from './Skin';
 import { HMRIME_VERSION, HmrimeField, HmrimeRaw, KEY_ASCII, KEY_CANDIDATE_LIMIT, KEY_CLEAR_SEQ, KEY_COMMENT,
-  KEY_DARK_MODE, KEY_DEPLOY_SEQ, KEY_FONT_POINT, KEY_FUZZY, KEY_FUZZY_GROUPS, KEY_FULL_SHAPE, KEY_LAYOUT, KEY_LEARN,
+  KEY_AUX_CODE, KEY_AUX_DICT, KEY_DARK_MODE, KEY_DEPLOY_SEQ, KEY_FONT_POINT, KEY_FUZZY, KEY_FUZZY_GROUPS,
+  KEY_FULL_SHAPE, KEY_LAYOUT, KEY_LEARN,
   KEY_PUNCT, KEY_QUICK_INPUT, KEY_RESET_SEQ, KEY_SCHEMA, KEY_SHOW_STATUS_BAR, KEY_SIMPLIFIED, KEY_SKIN_DARK,
   KEY_SKIN_LIGHT, hmrimeCustomPath, readHmrimeRaw, writeHmrime } from './HmrimeConfig';
 
@@ -174,6 +175,10 @@ export interface RimeSettings {
   fuzzyGroups?: string;
   /** 快捷输入（date/time/week/datetime/rmb）总开关，默认 true */
   quickInput?: boolean;
+  /** 辅助码插件（rime-lua-aux-code）总开关，默认 false */
+  auxCode?: boolean;
+  /** 辅助码码表名（不含 .txt），默认随包自然码表 */
+  auxDict?: string;
   /** 状态条显隐，默认 true */
   showStatusBar?: boolean;
   /** 输入方案 id（取 RimeEngine.SCHEMAS 里的 id：luna_pinyin / double_pinyin / double_pinyin_fuzhu） */
@@ -216,6 +221,8 @@ export const DEFAULT_SETTINGS: RimeSettings = {
   fuzzy: false,
   fuzzyGroups: '',
   quickInput: true,
+  auxCode: false,
+  auxDict: 'ZRM_Aux-code_4.3',
   showStatusBar: true,
   schema: 'luna_pinyin',
   skin: DEFAULT_SKIN_ID,
@@ -238,6 +245,8 @@ let cache: RimeSettings = {
   fuzzy: DEFAULT_SETTINGS.fuzzy,
   fuzzyGroups: DEFAULT_SETTINGS.fuzzyGroups,
   quickInput: DEFAULT_SETTINGS.quickInput,
+  auxCode: DEFAULT_SETTINGS.auxCode,
+  auxDict: DEFAULT_SETTINGS.auxDict,
   showStatusBar: DEFAULT_SETTINGS.showStatusBar,
   schema: DEFAULT_SETTINGS.schema,
   skin: DEFAULT_SETTINGS.skin,
@@ -493,6 +502,13 @@ function applySettingValue(out: RimeSettings, key: string, value: string): void 
     out.fuzzy = out.fuzzyGroups.length > 0;
   } else if (key === KEY_QUICK_INPUT || key === 'hmrime/input/quick_input') {
     out.quickInput = value === 'true';
+  } else if (key === KEY_AUX_CODE || key === 'hmrime/input/aux_code') {
+    out.auxCode = value === 'true';
+  } else if (key === KEY_AUX_DICT || key === 'hmrime/input/aux_code_dict') {
+    const v: string = value.trim();
+    if (v.length > 0) {
+      out.auxDict = v;
+    }
   } else if (key === KEY_SHOW_STATUS_BAR || key === 'hmrime/input/show_status_bar') {
     out.showStatusBar = value === 'true';
   } else if (key === 'hmrime/schema' || key === KEY_SCHEMA) {
@@ -563,6 +579,8 @@ function parseDetailed(text: string): ParsedPatch {
     fuzzy: DEFAULT_SETTINGS.fuzzy,
     fuzzyGroups: DEFAULT_SETTINGS.fuzzyGroups,
     quickInput: DEFAULT_SETTINGS.quickInput,
+    auxCode: DEFAULT_SETTINGS.auxCode,
+    auxDict: DEFAULT_SETTINGS.auxDict,
     showStatusBar: DEFAULT_SETTINGS.showStatusBar,
     schema: DEFAULT_SETTINGS.schema,
     skin: DEFAULT_SETTINGS.skin,
@@ -1269,6 +1287,8 @@ function hmrimeFieldsOf(s: RimeSettings): HmrimeField[] {
     { key: KEY_FUZZY, value: String(s.fuzzy === true) } as HmrimeField,
     { key: KEY_FUZZY_GROUPS, value: parseFuzzyGroups(s.fuzzyGroups ?? '') } as HmrimeField,
     { key: KEY_QUICK_INPUT, value: String(s.quickInput !== false) } as HmrimeField,
+    { key: KEY_AUX_CODE, value: String(s.auxCode === true) } as HmrimeField,
+    { key: KEY_AUX_DICT, value: (s.auxDict ?? DEFAULT_SETTINGS.auxDict ?? 'ZRM_Aux-code_4.3') } as HmrimeField,
     { key: KEY_SHOW_STATUS_BAR, value: String(s.showStatusBar !== false) } as HmrimeField,
     { key: KEY_COMMENT, value: String(s.showComment) } as HmrimeField,
     { key: KEY_SCHEMA, value: s.schema } as HmrimeField,
@@ -1365,6 +1385,12 @@ function sameSetting(key: string, a: RimeSettings, b: RimeSettings): boolean {
   if (key === 'hmrime/show_status_bar') {
     return (a.showStatusBar !== false) === (b.showStatusBar !== false);
   }
+  if (key === 'hmrime/aux_code') {
+    return (a.auxCode === true) === (b.auxCode === true);
+  }
+  if (key === 'hmrime/aux_code_dict') {
+    return (a.auxDict ?? '') === (b.auxDict ?? '');
+  }
   if (key === 'hmrime/schema') {
     return a.schema === b.schema;
   }
@@ -1423,6 +1449,8 @@ function writeSettings(context: common.Context, next: RimeSettings, broadcast: b
     fuzzy: groups.length > 0,
     fuzzyGroups: groups,
     quickInput: next.quickInput === undefined ? (cache.quickInput !== false) : next.quickInput === true,
+    auxCode: next.auxCode === undefined ? (cache.auxCode === true) : next.auxCode === true,
+    auxDict: (next.auxDict ?? cache.auxDict ?? 'ZRM_Aux-code_4.3'),
     showStatusBar: next.showStatusBar === undefined ? (cache.showStatusBar !== false) : next.showStatusBar === true,
     schema: next.schema,
     skin: next.skin,
@@ -1580,6 +1608,7 @@ export function persistWantedSchema(context: common.Context, id: string): boolea
     candidateLimit: cur.candidateLimit, fontSize: cur.fontSize, darkMode: cur.darkMode,
     showComment: cur.showComment, ascii: cur.ascii, simplified: cur.simplified,
     punct: cur.punct, fullShape: cur.fullShape, learn: cur.learn, schema: id, skin: cur.skin,
+    auxCode: cur.auxCode, auxDict: cur.auxDict,
     layout: cur.layout, fuzzy: cur.fuzzy, fuzzyGroups: cur.fuzzyGroups,
     quickInput: cur.quickInput, showStatusBar: cur.showStatusBar,
     skinLight: cur.skinLight,
@@ -1622,6 +1651,8 @@ function serializeYaml(s: RimeSettings): string {
     '  hmrime/fuzzy: ' + String(s.fuzzy),
     '  hmrime/fuzzy_groups: ' + yamlScalar(parseFuzzyGroups(s.fuzzyGroups ?? '')),
     '  hmrime/quick_input: ' + String(s.quickInput !== false),
+    '  hmrime/aux_code: ' + String(s.auxCode === true),
+    '  hmrime/aux_code_dict: ' + yamlScalar(s.auxDict ?? 'ZRM_Aux-code_4.3'),
     '  hmrime/show_status_bar: ' + String(s.showStatusBar !== false),
     '  hmrime/schema: ' + s.schema,
     '  hmrime/skin_light: ' + (s.skinLight ?? ''),

@@ -78,6 +78,10 @@ export const KEY_FUZZY = 'hmrime/input/fuzzy';
 export const KEY_FUZZY_GROUPS = 'hmrime/fuzzy_groups';
 /** 快捷输入总开关（date/time/week/datetime/rmb），默认 true */
 export const KEY_QUICK_INPUT = 'hmrime/quick_input';
+/** 辅助码插件总开关；`hmrime/input/aux_code` 为读侧别名 */
+export const KEY_AUX_CODE = 'hmrime/aux_code';
+/** 辅助码码表名（rime-user/aux_code 或随包 aux_code 目录下，不含 .txt） */
+export const KEY_AUX_DICT = 'hmrime/aux_code_dict';
 /** 状态条显隐，默认 true */
 export const KEY_SHOW_STATUS_BAR = 'hmrime/show_status_bar';
 export const KEY_COMMENT = 'hmrime/input/comment';
@@ -102,6 +106,8 @@ export const V2_KEYS: string[] = [
   KEY_FUZZY,
   KEY_FUZZY_GROUPS,
   KEY_QUICK_INPUT,
+  KEY_AUX_CODE,
+  KEY_AUX_DICT,
   KEY_SHOW_STATUS_BAR,
   KEY_COMMENT,
   KEY_SCHEMA,

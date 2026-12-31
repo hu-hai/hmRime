@@ -1025,7 +1025,7 @@ async function extractZip(context: common.Context, uri: string): Promise<Extract
     // 以及 opencc/ 子目录。包里方案若埋在更深一层（如 schemes/xxx.schema.yaml），原样落盘
     // 就是"导入成功、方案却不出现"——真机上表现为「导入后无变化、也没报错」。
     // 所以除 opencc/ 外一律压平到用户目录根（lua 已在上面单独处理）。
-    if (rel.includes('/') && !rel.startsWith('opencc/')) {
+    if (rel.includes('/') && !rel.startsWith('opencc/') && !rel.startsWith('aux_code/')) {
       const base: string = rel.substring(rel.lastIndexOf('/') + 1);
       if (base.length > 0 && base !== rel) {
         hilog.info(DOMAIN, TAG, 'flatten nested entry %{public}s -> %{public}s', rel, base);
@@ -1605,11 +1605,156 @@ function applyFuzzyBlock(text: string, rules: string[]): string {
   return injectFuzzyBlock(text, rules);
 }
 
+/**
+ * 辅助码（rime-lua-aux-code）注入块：独立标记，和模糊音/快捷输入互不清除。
+ * 块里的 speller/alphabet 要带 `;`（插件靠它触发提示/学习），从方案本体读取。
+ */
+const AUX_BEGIN = '  # >>> hmrime aux (auto) >>>';
+const AUX_END = '  # <<< hmrime aux (auto) <<<';
+const AUX_DEFAULT_DICT = 'ZRM_Aux-code_4.3';
+
+function auxNativeIn(text: string): boolean {
+  return text.indexOf('aux_code') >= 0 || text.indexOf('moran_aux') >= 0;
+}
+
+/** 摘掉辅助码注入块（保留用户其它 patch） */
+function stripAuxBlock(text: string): string {
+  const out: string[] = [];
+  let skip = false;
+  for (const line of text.split('\n')) {
+    const t: string = line.trim();
+    if (t === AUX_BEGIN.trim()) {
+      skip = true;
+      continue;
+    }
+    if (t === AUX_END.trim()) {
+      skip = false;
+      continue;
+    }
+    if (!skip) {
+      out.push(line);
+    }
+  }
+  return out.join('\n');
+}
+
+/** 文本里是否已经有扁平键 key（不解析 YAML，只做行级判断） */
+function hasFlatKey(text: string, key: string): boolean {
+  for (const raw of text.split('\n')) {
+    const t: string = stripComment(raw.replace(/\r$/, '')).trim();
+    if (t.startsWith(`${key}:`) || t.startsWith(`"${key}":`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 从方案本体取 speller/alphabet（块形式）；去掉引号并确保以 `;` 结尾。
+ * 找不到返回空串（此时注入块不带 alphabet 行，避免写坏）。
+ */
+function auxAlphabetOf(schemaText: string): string {
+  const lines: string[] = schemaText.split('\n');
+  let inSpeller: boolean = false;
+  let baseIndent: number = 0;
+  for (const raw of lines) {
+    const line: string = stripComment(raw.replace(/\r$/, ''));
+    const t: string = line.trim();
+    if (t.length === 0) {
+      continue;
+    }
+    if (!inSpeller) {
+      if (t === 'speller:') {
+        inSpeller = true;
+        baseIndent = indentWidth(line);
+      }
+      continue;
+    }
+    if (indentWidth(line) <= baseIndent) {
+      inSpeller = false;
+      continue;
+    }
+    if (t.startsWith('alphabet:')) {
+      let v: string = unquote(t.substring('alphabet:'.length).trim());
+      if (v.length === 0) {
+        return '';
+      }
+      if (!v.endsWith(';')) {
+        v += ';';
+      }
+      return v;
+    }
+  }
+  return '';
+}
+
+function auxBlockLines(dict: string, alphabet: string, withAlphabet: boolean): string[] {
+  const out: string[] = [
+    AUX_BEGIN,
+    '  "engine/filters/@next": lua_filter@*aux_code',
+    `  aux_code/dictionary: ${dict}`,
+    '  aux_code/learn_trigger: ";"',
+    '  aux_code/no_learn_trigger: ";;"',
+    '  aux_code/show_aux_notice: true',
+    '  aux_code/update_mode: off'
+  ];
+  if (withAlphabet && alphabet.length > 0) {
+    out.push(`  speller/alphabet: "${alphabet}"`);
+  }
+  out.push(AUX_END);
+  return out;
+}
+
+function injectAuxBlock(text: string, dict: string, alphabet: string): string {
+  const base: string = stripAuxBlock(text);
+  let withAlphabet: boolean = alphabet.length > 0;
+  if (withAlphabet && hasFlatKey(base, 'speller/alphabet')) {
+    withAlphabet = false;
+    hilog.info(DOMAIN, TAG, 'aux alphabet skipped (user custom)');
+  }
+  const block: string[] = auxBlockLines(dict, alphabet, withAlphabet);
+  const src: string[] = base.split('\n');
+  const out: string[] = [];
+  let inserted: boolean = false;
+  for (let i = 0; i < src.length; i++) {
+    out.push(src[i]);
+    if (!inserted && src[i].trim() === 'patch:') {
+      for (const b of block) {
+        out.push(b);
+      }
+      inserted = true;
+    }
+  }
+  if (!inserted) {
+    out.push('patch:');
+    for (const b of block) {
+      out.push(b);
+    }
+  }
+  return out.join('\n').replace(/\n+$/, '') + '\n';
+}
+
+/** 按开关应用辅助码块；native 方案（魔然·辅筛）不注入 */
+function applyAuxBlock(text: string, enabled: boolean, dict: string, alphabet: string,
+  schemaNative: boolean): string {
+  const had: boolean = text.indexOf(AUX_BEGIN) >= 0;
+  const base: string = had ? stripAuxBlock(text) : text;
+  if (!enabled) {
+    return had ? base : text;
+  }
+  if (schemaNative || auxNativeIn(base)) {
+    return had ? base : text;
+  }
+  return injectAuxBlock(base, dict, alphabet);
+}
+
 /** 把模糊音 + 快捷输入应用到一份 custom 文件；内容没变返回 false（幂等，不写盘） */
-function writePatchedCustom(file: string, rules: string[], quickOn: boolean): boolean {
+function writePatchedCustom(file: string, rules: string[], quickOn: boolean,
+  auxOn: boolean, auxDict: string, alphabet: string, schemaNative: boolean): boolean {
   const text: string = readTextOrEmpty(file);
   let next: string = applyFuzzyBlock(text, rules);
   next = applyQuickBlock(next, quickOn);
+  next = applyAuxBlock(next, auxOn, auxDict, alphabet, schemaNative);
   if (next === text) {
     return false;
   }
@@ -1662,11 +1807,15 @@ export function syncFuzzyPatches(context: common.Context): number {
   const groups: string[] = fuzzyGroups.length > 0 ? fuzzyGroups.split(',') : [];
   const rules: string[] = fuzzyRulesFor(groups);
   const quickOn: boolean = settings.quickInput !== false;
+  const auxWant: boolean = settings.auxCode === true;
+  const auxDict: string = (settings.auxDict ?? AUX_DEFAULT_DICT).length > 0
+    ? (settings.auxDict ?? AUX_DEFAULT_DICT) : AUX_DEFAULT_DICT;
   const shared: string = sharedDir(context);
   const user: string = userDir(context);
   const ids: string[] = deployedSchemaIds(context);
   let touched: number = 0;
   let shadowed: number = 0;
+  let auxNative: number = 0;
   for (const id of ids) {
     // 只有方案本体在场才写：schema_list 里可能有已删除方案的残留 id
     const userSchema: string = `${user}/${id}.schema.yaml`;
@@ -1674,27 +1823,37 @@ export function syncFuzzyPatches(context: common.Context): number {
     if (!exists(userSchema) && !exists(sharedSchema)) {
       continue;
     }
+    const schemaText: string = readTextOrEmpty(exists(userSchema) ? userSchema : sharedSchema);
+    const alphabet: string = auxAlphabetOf(schemaText);
     const userFile: string = `${user}/${id}.custom.yaml`;
     const sharedFile: string = `${shared}/${id}.custom.yaml`;
-    if (exists(userFile)) {
-      // 用户自带 custom：模糊音让位（只清理旧版本注入的块），快捷输入仍追加
+    const userHasCustom: boolean = exists(userFile);
+    // 新建：跟方案本体走，保证同一套规则（用户方案不往 shared 里写）
+    const target: string = userHasCustom ? userFile
+      : (exists(sharedFile) ? sharedFile : (exists(userSchema) ? userFile : sharedFile));
+    const customNative: boolean = auxNativeIn(stripAuxBlock(readTextOrEmpty(target)));
+    const native: boolean = auxNativeIn(schemaText) || customNative;
+    let auxOn: boolean = auxWant && !native;
+    if (auxWant && native) {
+      auxNative++;
+      hilog.info(DOMAIN, TAG, 'aux skipped native: %{public}s', id);
+    }
+    let fileRules: string[] = rules;
+    if (userHasCustom) {
+      // 用户自带 custom：模糊音让位（只清理旧版本注入的块），快捷/辅助码仍追加
       if (rules.length > 0) {
         shadowed++;
         hilog.info(DOMAIN, TAG, 'fuzzy shadowed by user custom: %{public}s', id);
       }
-      if (writePatchedCustom(userFile, [], quickOn)) {
-        touched++;
-      }
-      continue;
+      fileRules = [];
     }
-    // 新建：跟方案本体走，保证同一套规则（用户方案不往 shared 里写）
-    const target: string = exists(sharedFile) ? sharedFile : (exists(userSchema) ? userFile : sharedFile);
-    if (writePatchedCustom(target, rules, quickOn)) {
+    if (writePatchedCustom(target, fileRules, quickOn, auxOn, auxDict, alphabet, native)) {
       touched++;
     }
   }
-  hilog.info(DOMAIN, TAG, 'fuzzy=[%{public}s] quick=%{public}s shadowed=%{public}d schemas=%{public}d touched=%{public}d',
-    groups.join(','), String(quickOn), shadowed, ids.length, touched);
+  hilog.info(DOMAIN, TAG,
+    'fuzzy=[%{public}s] quick=%{public}s aux=%{public}s native=%{public}d shadowed=%{public}d schemas=%{public}d touched=%{public}d',
+    groups.join(','), String(quickOn), String(auxWant), auxNative, shadowed, ids.length, touched);
   return touched;
 }
 
@@ -1749,6 +1908,19 @@ export function applyQuickInputSetting(context: common.Context, on: boolean): bo
   const saved: boolean = saveSettings(context, s);
   requestRedeploy(context);
   hilog.info(DOMAIN, TAG, 'quick input -> %{public}s saved=%{public}s', String(on), String(saved));
+  return saved;
+}
+
+/**
+ * 设置页「辅助码」开关的统一入口：写设置 → 重新部署（部署期注入/摘除 aux 标记块）。
+ * 与模糊音/快捷输入一样，patch 必须在扩展进程的部署路径里写（跨进程 filesDir 不同）。
+ */
+export function applyAuxSetting(context: common.Context, on: boolean): boolean {
+  const s: RimeSettings = loadSettings(context);
+  s.auxCode = on === true;
+  const saved: boolean = saveSettings(context, s);
+  requestRedeploy(context);
+  hilog.info(DOMAIN, TAG, 'aux code -> %{public}s saved=%{public}s', String(on), String(saved));
   return saved;
 }
 

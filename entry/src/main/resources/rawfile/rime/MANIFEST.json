@@ -1,9 +1,10 @@
 {
-  "generated": "2026-12-30T09:31:42",
-  "dataVersion": "d73960d2ae31c",
-  "dataHash": "73960d2ae31c3d8001c426c86fdf3541a2040f0f00b61b2d6513eb77d8afd6d8",
+  "generated": "2026-12-31T00:47:04",
+  "dataVersion": "d3be3b3bddfef",
+  "dataHash": "3be3b3bddfef596b4854d512bcb5ff78465d60b6109b485cdea297f7b4e63f10",
   "rimeVersion": "1.18.0",
   "files": [
+    "aux_code/ZRM_Aux-code_4.3.txt",
     "cangjie5.base.dict.yaml",
     "cangjie5.dict.yaml",
     "cangjie5.extended.dict.yaml",
@@ -22,6 +23,7 @@
     "essay.txt",
     "hmrime.yaml",
     "key_bindings.yaml",
+    "lua/aux_code.lua",
     "lua/date.lua",
     "lua/quick.lua",
     "lua/time.lua",

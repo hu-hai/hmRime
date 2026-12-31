@@ -24,7 +24,8 @@ import { exportUserDict } from '../common/Backup';
 import { UserDictRequest, UserDictResult, writeRequest, readResult, saveImportText } from '../common/UserDict';
 import { scanSchemas, pickSchemeFiles, importSchemeFiles, ImportReport, ImportedDict, SchemaEntry, removeSchema,
   friendlyImportError, pickConfigFile, importConfigFile, fileNameFromUri, ConfigImportResult,
-  bundledSchemas, BundledSchema, allSchemaEntries, applyFuzzyGroupsSetting, applyQuickInputSetting } from '../common/SchemeImport';
+  bundledSchemas, BundledSchema, allSchemaEntries, applyFuzzyGroupsSetting, applyQuickInputSetting,
+  applyAuxSetting } from '../common/SchemeImport';
 import { DictApplyMeta, listImportedDicts, currentDictApply, applyImportedDict, restoreSchemaDict,
   dictStatusLabel } from '../common/DictApply';
 import { prepareSharedDir } from '../common/SharedDir';
@@ -53,6 +54,7 @@ import {
   exportCustomZip as exportCustomZipApi,
   exportCustomDirToDownload
 } from '../common/CustomDir';
+import { AuxTableInfo, AuxActionResult, AuxImportResult, listAuxTables, readAuxTable, importAuxTable, saveAuxTable, deleteAuxTable, applyAuxDictSetting } from '../common/AuxCode';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/SettingsPage';
@@ -126,6 +128,13 @@ struct Settings {
   @State learnOn: boolean = true;
   /** 快捷输入总开关（date/time/week/rmb） */
   @State quickInputOn: boolean = true;
+  /** 辅助码筛选总开关（首版固定自然码表） */
+  @State auxCodeOn: boolean = false;
+  @State auxDictName: string = 'ZRM_Aux-code_4.3';
+  @State auxTables: AuxTableInfo[] = [];
+  @State auxEditName: string = '';
+  @State auxEditText: string = '';
+  @State auxHint: string = '';
   /** 模糊音分组（规范串，空 = 关闭） */
   @State fuzzyGroups: string = '';
   /** 模糊音开关改完后等扩展进程重新部署：期间禁用全部开关，定时复位（不假进度） */
@@ -399,6 +408,8 @@ struct Settings {
     this.commentOn = s.showComment;
     this.learnOn = s.learn;
     this.quickInputOn = s.quickInput !== false;
+    this.auxCodeOn = s.auxCode === true;
+    this.auxDictName = s.auxDict || 'ZRM_Aux-code_4.3';
     this.fuzzyGroups = fuzzyGroupsOf(s);
     this.showStatusBar = s.showStatusBar !== false;
     this.fullShape = s.fullShape === true;
@@ -1448,6 +1459,132 @@ struct Settings {
     this.hint = ok ? (on ? '已开启快捷输入，正在重新部署' : '已关闭快捷输入，正在重新部署') : '保存失败';
   }
 
+  private setAuxCode(on: boolean): void {
+    this.auxCodeOn = on;
+    const ok: boolean = applyAuxSetting(this.ctx, on);
+    this.hint = ok ? (on ? '已开启辅助码筛选，正在重新部署' : '已关闭辅助码筛选，正在重新部署') : '保存失败';
+  }
+
+  private loadAuxTables(): void {
+    this.auxTables = listAuxTables(this.ctx);
+  }
+
+  private openAuxTables(): void {
+    this.loadAuxTables();
+    this.auxEditName = '';
+    this.auxEditText = '';
+    this.auxHint = '';
+    this.openSub('auxcode');
+  }
+
+  /** 选用码表：写设置并触发重新部署 */
+  private useAuxTable(name: string): void {
+    if (applyAuxDictSetting(this.ctx, name)) {
+      this.auxDictName = name;
+      this.auxHint = '已切换，正在重新部署';
+    } else {
+      this.auxHint = '切换失败';
+    }
+  }
+
+  /** 编辑：读入文本（内置表保存时会落成用户覆盖副本） */
+  private editAuxTable(name: string): void {
+    this.auxEditName = name;
+    this.auxEditText = readAuxTable(this.ctx, name);
+    this.auxHint = '';
+  }
+
+  private saveAuxEdit(): void {
+    if (this.auxEditName.length === 0) {
+      return;
+    }
+    const r: AuxActionResult = saveAuxTable(this.ctx, this.auxEditName, this.auxEditText);
+    if (!r.ok) {
+      this.auxHint = r.message;
+      return;
+    }
+    this.loadAuxTables();
+    if (this.auxEditName === this.auxDictName) {
+      applyAuxDictSetting(this.ctx, this.auxEditName);
+    }
+    this.auxHint = '已保存，正在重新部署';
+  }
+
+  /** 删除用户码表：若删的是当前表，切回默认（或第一张） */
+  private deleteAux(name: string): void {
+    AlertDialog.show({
+      title: '删除码表',
+      message: `删除「${name}」？内置表不可删除，用户表删除后回落内置表。`,
+      primaryButton: {
+        value: '取消',
+        action: () => {}
+      },
+      secondaryButton: {
+        value: '删除',
+        fontColor: $r('sys.color.warning'),
+        action: () => {
+          const r: AuxActionResult = deleteAuxTable(this.ctx, name);
+          if (!r.ok) {
+            this.auxHint = r.message;
+            return;
+          }
+          if (this.auxEditName === name) {
+            this.auxEditName = '';
+            this.auxEditText = '';
+          }
+          this.loadAuxTables();
+          if (this.auxDictName !== name) {
+            this.auxHint = '已删除';
+            return;
+          }
+          let next: string = '';
+          for (const t of this.auxTables) {
+            if (t.name === 'ZRM_Aux-code_4.3') {
+              next = t.name;
+              break;
+            }
+          }
+          if (next.length === 0 && this.auxTables.length > 0) {
+            next = this.auxTables[0].name;
+          }
+          if (next.length > 0) {
+            this.useAuxTable(next);
+          } else {
+            this.auxHint = '已删除，暂无可用码表';
+          }
+        }
+      }
+    });
+  }
+
+  /** 导入 .txt 码表：成功后自动切换并重新部署 */
+  private importAuxTableFile(): void {
+    const view = new picker.DocumentViewPicker(this.ctx);
+    const options = new picker.DocumentSelectOptions();
+    options.maxSelectNumber = 1;
+    options.fileSuffixFilters = ['txt'];
+    view.select(options).then((uris: string[]) => {
+      if (uris.length === 0) {
+        return;
+      }
+      const uri: string = uris[0];
+      const r: AuxImportResult = importAuxTable(this.ctx, uri, fileNameFromUri(uri));
+      if (!r.ok) {
+        this.auxHint = r.message;
+        return;
+      }
+      this.loadAuxTables();
+      if (applyAuxDictSetting(this.ctx, r.name)) {
+        this.auxDictName = r.name;
+        this.auxHint = `${r.message}，正在重新部署`;
+      } else {
+        this.auxHint = r.message;
+      }
+    }).catch((e: Error) => {
+      this.auxHint = '导入失败：' + e.message;
+    });
+  }
+
   /** 状态条显隐只落设置：扩展进程监听设置事件自行 show/hide，不触发部署 */
   private setStatusBar(on: boolean): void {
     const c: RimeSettings = this.liveModes();
@@ -1926,6 +2063,11 @@ build() {
         this.schemaPanel()
       }
       .title('全部方案')
+    } else if (name === 'auxcode') {
+      NavDestination() {
+        this.auxTablesPanel()
+      }
+      .title('辅助码表')
     } else if (name === 'customdir') {
       NavDestination() {
         this.customFilesPanel()
@@ -2109,6 +2251,27 @@ build() {
                 this.setQuickInput(isOn);
               })
           }
+          this.rowSep()
+          PcRow({ label: '辅助码筛选', hint: '自然码 · ZRM_Aux-code_4.3' }) {
+            Toggle({ type: ToggleType.Switch, isOn: this.auxCodeOn })
+              .onChange((isOn: boolean) => {
+                if (isOn === this.auxCodeOn) {
+                  return;
+                }
+                this.setAuxCode(isOn);
+              })
+          }
+          Text('打拼音后按 ; 筛选，;; 不学习')
+            .fontSize($r('sys.float.ohos_id_text_size_caption'))
+            .fontColor($r('sys.color.font_secondary'))
+            .width('100%')
+            .padding({ left: 12, right: 12, bottom: 8 })
+          this.rowSep()
+          PcLinkRow({
+            label: '辅助码表',
+            value: this.auxDictName,
+            onTap: () => this.openAuxTables()
+          })
           this.rowSep()
           PcLinkRow({
             label: '模糊音',
@@ -2893,6 +3056,136 @@ build() {
     .width('100%')
     .height('100%')
     .backgroundColor($r('app.color.hm_page_bg'))
+    .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+  }
+
+  // ================================================================ 子页：辅助码表
+
+  @Builder auxTablesPanel() {
+    Scroll() {
+      Column({ space: $r('sys.float.padding_level4') }) {
+        this.sectionTitle('当前码表')
+        Column() {
+          PcLinkRow({ label: '码表', value: this.auxDictName, chevron: false })
+          this.rowSep()
+          Text('每行 字=码，UTF-8；修改后需重新部署。')
+            .fontSize($r('sys.float.ohos_id_text_size_caption'))
+            .fontColor($r('sys.color.font_secondary'))
+            .width('100%')
+            .padding({ left: 16, right: 16, top: 8, bottom: 10 })
+        }
+        .width('100%')
+        .cardShell()
+
+        this.sectionTitle('码表列表')
+        Column() {
+          if (this.auxTables.length === 0) {
+            Text('没有找到码表')
+              .fontSize($r('sys.float.ohos_id_text_size_body2'))
+              .fontColor($r('sys.color.font_secondary'))
+              .width('100%')
+              .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+          } else {
+            ForEach(this.auxTables, (t: AuxTableInfo, i: number) => {
+              if (i > 0) {
+                this.rowSep()
+              }
+              Row({ space: 8 }) {
+                Column({ space: 2 }) {
+                  Text(t.name)
+                    .fontSize($r('sys.float.ohos_id_text_size_body2'))
+                    .fontColor($r('sys.color.font_primary'))
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  Text(`${t.entries} 条 · ${t.source === 'user' ? '用户' : '内置'}`)
+                    .fontSize($r('sys.float.ohos_id_text_size_caption'))
+                    .fontColor($r('sys.color.font_secondary'))
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+                .onClick(() => { this.useAuxTable(t.name); })
+                if (this.auxDictName === t.name) {
+                  Text('使用中')
+                    .fontSize($r('sys.float.ohos_id_text_size_caption'))
+                    .fontColor($r('sys.color.font_on_primary'))
+                    .backgroundColor($r('sys.color.comp_background_emphasize'))
+                    .borderRadius($r('sys.float.corner_radius_level4'))
+                    .padding({ left: 4, right: 4 })
+                }
+                Button('编辑')
+                  .fontSize($r('sys.float.ohos_id_text_size_caption'))
+                  .height(28)
+                  .backgroundColor($r('sys.color.comp_background_tertiary'))
+                  .fontColor($r('sys.color.font_primary'))
+                  .onClick(() => { this.editAuxTable(t.name); })
+                if (t.source === 'user') {
+                  Button('删除')
+                    .fontSize($r('sys.float.ohos_id_text_size_caption'))
+                    .height(28)
+                    .backgroundColor($r('sys.color.comp_background_tertiary'))
+                    .fontColor($r('sys.color.warning'))
+                    .onClick(() => { this.deleteAux(t.name); })
+                }
+              }
+              .width('100%')
+              .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+            }, (t: AuxTableInfo) => `${t.name}-${t.source}`)
+          }
+        }
+        .width('100%')
+        .cardShell()
+
+        if (this.auxEditName.length > 0) {
+          this.sectionTitle(`编辑：${this.auxEditName}`)
+          Column({ space: 8 }) {
+            TextArea({ text: this.auxEditText, placeholder: '字=码' })
+              .width('100%')
+              .height(240)
+              .fontSize($r('sys.float.ohos_id_text_size_body2'))
+              .onChange((v: string) => { this.auxEditText = v; })
+            Row({ space: 8 }) {
+              Button('保存')
+                .fontSize($r('sys.float.ohos_id_text_size_body2'))
+                .height(32)
+                .onClick(() => { this.saveAuxEdit(); })
+              Button('取消')
+                .fontSize($r('sys.float.ohos_id_text_size_body2'))
+                .height(32)
+                .backgroundColor($r('sys.color.comp_background_tertiary'))
+                .fontColor($r('sys.color.font_primary'))
+                .onClick(() => {
+                  this.auxEditName = '';
+                  this.auxEditText = '';
+                })
+            }
+            .width('100%')
+          }
+          .width('100%')
+          .padding(16)
+          .cardShell()
+        }
+
+        Row({ space: 8 }) {
+          Button('导入码表')
+            .fontSize($r('sys.float.ohos_id_text_size_body2'))
+            .height(32)
+            .onClick(() => { this.importAuxTableFile(); })
+          Text(this.auxHint)
+            .fontSize($r('sys.float.ohos_id_text_size_caption'))
+            .fontColor($r('sys.color.font_secondary'))
+            .layoutWeight(1)
+            .maxLines(3)
+        }
+        .width('100%')
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+      .padding($r('sys.float.padding_level8'))
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor($r('app.color.hm_page_bg'))
+    .scrollBar(BarState.Auto)
     .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
   }
 

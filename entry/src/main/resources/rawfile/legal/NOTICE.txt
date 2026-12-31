@@ -27,3 +27,11 @@
    本项目只取其中的「词 / 频次」两列，换算成权重写进 luna_pinyin.dict.yaml
    第三列（tools/add-dict-weights.py），未包含 jieba 的任何代码。
    jieba 未覆盖的整词按 essay.txt（见第 2 条）兜底，仍没有词频的冷僻字词给 1。
+
+5) 辅助码插件（rime-lua-aux-code）与自然码码表
+   插件：entry/src/main/resources/rawfile/rime/lua/aux_code.lua
+   来源：https://github.com/hchunhui/rime-lua-aux-code
+   许可：MIT License（见 LICENSE-aux-code.txt，Copyright (c) 2023 浩瀚猫）
+   码表：entry/src/main/resources/rawfile/rime/aux_code/ZRM_Aux-code_4.3.txt
+   来源：https://github.com/copperay/ZRM_Aux-code
+   说明：码表按插件约定随包分发，update_mode=off，不联网更新。
