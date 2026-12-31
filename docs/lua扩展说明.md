@@ -65,5 +65,5 @@ patch:
 
 ## 5. 待做
 
-- 用户自带 lua 脚本的导入入口（方案包里的 `lua/` 目录随包导入，已在方案导入里支持）。
+- 用户自带 lua 脚本的导入入口（方案包里的 `lua/` 目录随包导入，已在方案导入里支持）。导入 zip 的 `lua/` 下非 `.lua` 资源（如 `.txt`/`.json`）也会落到 `rime-user/lua/`；`ProbeLua` 自检现含 processor/segmentor。
 - `rime.lua` 全局函数注入（现在每个脚本各自 `return` 函数，没用 `rime.lua`）。
