@@ -39,8 +39,9 @@ if (t.klass[0] == '*') {
 
 ## 3. 本项目的落地方式
 
-- 脚本随包放在 `entry/src/main/resources/rawfile/rime/lua/`（`date.lua`、`time.lua`），
+- 脚本随包放在 `entry/src/main/resources/rawfile/rime/lua/`（`date.lua`、`time.lua`、`aux_code.lua`），
   部署时铺到 `<filesDir>/rime-shared/lua/`。
+- **vendor 插件 `rime-lua-aux-code`（MIT）**：随包只保留 `lua/aux_code.lua` 与默认码表 `aux_code/ZRM_Aux-code_4.3.txt`，**不带**插件自带的网络更新器（`aux_code_user.lua` 等联网组件不随包）；其注入块由部署期按 `hmrime/aux_code` 开关生成（`lua_filter@*aux_code` + `aux_code/dictionary` + `;`/`;;` 触发 + `speller/alphabet` 补 `;`），关闭时整块撤回，原生 aux 方案（魔然·辅筛）跳过注入。码表来源 copperay/ZRM_Aux-code，许可说明见随包 NOTICE。
 - 不改官方 schema（会被 `tools/update-rime-data.ps1` 覆盖），改用补丁：
 
 ```yaml
