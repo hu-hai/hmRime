@@ -59,6 +59,8 @@ import { DeployStatus, readDeployStatus } from '../common/DeployStatus';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/SettingsPage';
+const CUSTOM_LIST_W: number = 260;
+const CUSTOM_LIST_H: number = 168;
 const DARK_AUTO = 'auto';
 /** 版本号展示的兜底值：正常从 bundleManager 读，读不到时用它 */
 const APP_VERSION_FALLBACK = '1.0.0';
@@ -85,6 +87,8 @@ struct Settings {
   /** 版本号（bundleManager 读的是真实 versionName，不再写死） */
   @State appVersion: string = APP_VERSION_FALLBACK;
   @State candidateLimit: number = 5;
+  @State sliderCandidate: number = 5;
+  @State sliderFontSize: number = 16;
   @State fontSize: number = 17;
   @State darkMode: string = DARK_AUTO;
   @State simplified: boolean = true;
@@ -156,18 +160,14 @@ struct Settings {
   private deploySeqWanted: number = -1;
   /** 模糊音分组（规范串，空 = 关闭） */
   @State fuzzyGroups: string = '';
-  /** 模糊音开关改完后等扩展进程重新部署：期间禁用全部开关，定时复位（不假进度） */
+  /** 模糊音开关改完后等扩展进程重新部署：期间禁用全部开关（进度由全局 pendingBanner 展示） */
   @State fuzzyDeploying: boolean = false;
-  /** 模糊音子页的提示（部署中 / 已生效 / 失败） */
-  @State fuzzyHint: string = '';
   /** 状态条显隐（只 saveSettings，扩展进程自己 show/hide） */
   @State showStatusBar: boolean = true;
   /** 自定义短语文本（内容来自 rime-user/custom_phrase.txt） */
   @State phrasesText: string = '';
   @State phrasesHint: string = '';
   private ctx: common.Context = getContext(this) as common.Context;
-  /** 模糊音部署宽容期的复位定时器（-1 = 没有定时器） */
-  private fuzzyTimer: number = -1;
   /** 用户词互导：用户粘贴的官方文本 + 最近一次结果 */
   @State importText: string = '';
   @State userDictHint: string = '';
@@ -177,6 +177,9 @@ struct Settings {
   @State allSchemas: SchemaEntry[] = [];
   /** 当前实际生效的方案 id（注册表镜像，引擎为权威） */
   @State activeSchemaId: string = '';
+  /** 方案列表行的 hover / 焦点 id */
+  @State hoverSchemaId: string = '';
+  @State focusSchemaId: string = '';
   /**
    * 随包但还没部署的方案（rawfile 里有、部署目录里没有，scanSchemas 扫不到）。
    * 例如「笔画」：设置页在扩展进程之外，看不到扩展进程的部署目录，只能靠 engine-data
@@ -186,6 +189,9 @@ struct Settings {
   /** 「随包方案」卡片行的 hover / 焦点 id（复用皮肤行的电脑端交互样式） */
   @State hoverBundledId: string = '';
   @State focusedBundledId: string = '';
+  /** 自定义配置内容页返回键的 hover / 焦点态 */
+  @State backHovered: boolean = false;
+  @State backFocused: boolean = false;
   /** 外部方案导入结果 */
   @State importHint: string = '';
   /** 当前方案词库状态（默认 / 已合并 N 个 / 已替换），与「词库」子页共用 */
@@ -245,6 +251,17 @@ struct Settings {
     this.bindImeWatch();
     // 首屏落在「方案与词库」；导航栈在 Navigation 挂载前 push 也有效（栈由 NavPathStack 持有）
     this.selectCategory(0);
+  }
+
+  aboutToDisappear(): void {
+    if (this.deployPollTimer >= 0) {
+      clearInterval(this.deployPollTimer);
+      this.deployPollTimer = -1;
+    }
+    if (this.deployTimer >= 0) {
+      clearTimeout(this.deployTimer);
+      this.deployTimer = -1;
+    }
   }
 
   /** 订阅输入法切换事件（只注册一次）；API 不可用时静默降级 */
@@ -435,7 +452,9 @@ struct Settings {
     // force=true：以本页自己的设置文件为准，不被扩展进程发来的旧快照（adoptSettings 覆盖的 cache）盖掉
     const s: RimeSettings = loadSettings(this.ctx, true);
     this.candidateLimit = s.candidateLimit;
+    this.sliderCandidate = s.candidateLimit;
     this.fontSize = s.fontSize;
+    this.sliderFontSize = s.fontSize;
     this.darkMode = s.darkMode;
     this.simplified = s.simplified;
     this.punct = s.punct;
@@ -559,7 +578,7 @@ struct Settings {
     // 面板那侧会推「部署中…」，设置页不重复造状态。
     this.apply(this.next(2, 0, b.id), '方案 ' + label);
     if (b.pendingCompile) {
-      promptAction.showToast({ message: '首次使用该方案需编译，约 15 秒' });
+      this.toast('首次使用该方案需编译，约 15 秒');
     }
   }
 
@@ -893,6 +912,7 @@ struct Settings {
     }
     this.deploying = false;
     this.pendingDeploy = false;
+    this.fuzzyDeploying = false;
     if (!ok) {
       this.deployDone = false;
       this.deployError = message;
@@ -901,7 +921,6 @@ struct Settings {
     }
     this.deployError = '';
     this.deployDone = true;
-    this.notify(message, true);
     if (this.deployTimer >= 0) {
       clearTimeout(this.deployTimer);
     }
@@ -1003,7 +1022,9 @@ struct Settings {
     hilog.info(DOMAIN, TAG, 'save %{public}s => %{public}s', msg, String(ok));
     // 直接用刚写入的值回填状态，不回读文件
     this.candidateLimit = next.candidateLimit;
+    this.sliderCandidate = next.candidateLimit;
     this.fontSize = next.fontSize;
+    this.sliderFontSize = next.fontSize;
     this.darkMode = next.darkMode;
     this.simplified = next.simplified;
     this.commentOn = next.showComment;
@@ -1304,7 +1325,7 @@ struct Settings {
     try {
       const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, this.fileContent);
       pasteboard.getSystemPasteboard().setData(data).then(() => {
-        promptAction.showToast({ message: '已复制到剪贴板' });
+        this.toast('已复制到剪贴板');
       }).catch((e: Error) => {
         this.hint = '复制失败：' + e.message;
       });
@@ -1670,32 +1691,21 @@ struct Settings {
   }
 
   /**
-   * 写模糊音分组并请求重新部署。部署在扩展进程，设置页只能等：
-   * 期间禁用开关，1.2s 后复位并提示「已生效…」（不假进度条）。
+   * 写模糊音分组并请求重新部署；fuzzyDeploying 仅用于期间禁用开关与行尾「部署中…」，
+   * 进度由全局 pendingBanner 展示。
    */
   private applyFuzzyGroups(groups: string): void {
     const normalized: string = parseFuzzyGroups(groups);
-    if (this.fuzzyTimer >= 0) {
-      clearTimeout(this.fuzzyTimer);
-      this.fuzzyTimer = -1;
-    }
     this.fuzzyGroups = normalized;
     this.fuzzyDeploying = true;
-    this.fuzzyHint = '正在重新部署…';
     const ok: boolean = applyFuzzyGroupsSetting(this.ctx, normalized);
     if (!ok) {
       this.fuzzyDeploying = false;
-      this.fuzzyHint = '设置保存失败，请重试';
-      this.notify(this.fuzzyHint, false);
+      this.notify('设置保存失败，请重试', false);
       return;
     }
     this.markDeploy();
-    this.notify('模糊音已保存，正在重新部署');
-    this.fuzzyTimer = setTimeout(() => {
-      this.fuzzyTimer = -1;
-      this.fuzzyDeploying = false;
-      this.fuzzyHint = '已生效，需重新部署的内容正在编译';
-    }, 1200);
+    this.notify('模糊音已保存，正在应用更改');
   }
 
   private pickFuzzyPreset(index: number): void {
@@ -2089,7 +2099,7 @@ struct Settings {
     }
     this.apply(this.next(2, 0, sc.id), '方案 ' + sc.label);
     if (sc.source === 'bundled' && sc.built !== true) {
-      promptAction.showToast({ message: '首次使用该方案需编译，约 15 秒' });
+      this.toast('首次使用该方案需编译，约 15 秒');
     }
     // 选完方案回到上一层（本列表在子页里，选完没必要停留在列表）
     if (this.pathStack.size() > 1) {
@@ -2192,18 +2202,16 @@ build() {
   /** 窄窗口（<600vp）顶部：分类下拉，替代被收起的侧边导航 */
   @Builder narrowBar() {
     Row() {
-      Text(this.navLabels[this.category])
-        .fontSize($r('sys.float.ohos_id_text_size_body1'))
-        .fontColor($r('sys.color.font_primary'))
-        .layoutWeight(1)
       Select(this.navOptions())
         .selected(this.category)
         .value(this.navLabels[this.category])
         .font({ size: $r('sys.float.ohos_id_text_size_body2') })
+        .layoutWeight(1)
         .onSelect((index: number) => { this.selectCategory(index); })
     }
     .width('100%')
     .height(52)
+    .justifyContent(FlexAlign.Start)
     .padding({ left: $r('sys.float.padding_level6'), right: $r('sys.float.padding_level6') })
     .backgroundColor($r('app.color.hm_page_bg'))
   }
@@ -2213,6 +2221,7 @@ build() {
     Column() {
       Text('橙子输入法')
         .fontSize($r('sys.float.ohos_id_text_size_body1'))
+        .fontWeight(FontWeight.Medium)
         .fontColor($r('sys.color.font_primary'))
         .width('100%')
         .padding({
@@ -2279,11 +2288,15 @@ build() {
   /** 页头：当前页名 + 帮助入口（帮助 = 帮助与排障子页） */
   @Builder titleBar() {
     Row() {
-      Text(this.navLabels[this.category])
-        .fontSize($r('sys.float.ohos_id_text_size_body1'))
-        .fontColor($r('sys.color.font_primary'))
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
+      if (!this.narrow) {
+        // 页头主标题：24vp（无标题级 token，按规范固定 24）
+        Text(this.navLabels[this.category])
+          .fontSize(24)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('sys.color.font_primary'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
       Blank()
       Button('帮助', { type: ButtonType.Normal, stateEffect: true })
         .fontSize($r('sys.float.ohos_id_text_size_body2'))
@@ -2292,11 +2305,12 @@ build() {
         .height(40)
         .padding({ left: $r('sys.float.padding_level4'), right: $r('sys.float.padding_level4') })
         .borderRadius($r('sys.float.corner_radius_level8'))
-        .onClick(() => { this.openSub('help'); })
+        .onClick(() => { this.openGuide(); })
     }
     .width('100%')
     .height(52)
     .padding({ left: $r('sys.float.padding_level8'), right: $r('sys.float.padding_level8') })
+    .backgroundColor($r('app.color.hm_page_bg'))
   }
 
 // ================================================================ 页面分发
@@ -2304,82 +2318,209 @@ build() {
   @Builder pageMap(name: string) {
     if (name === 'cat0') {
       NavDestination() {
-        this.catPlan()
+        Row() {
+          this.catPlan()
+        }
+        .width('100%')
+        .height('100%')
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Top)
+        .backgroundColor($r('app.color.hm_page_bg'))
       }
       .title(this.titleBar)
+      .backgroundColor($r('app.color.hm_page_bg'))
     } else if (name === 'cat1') {
       NavDestination() {
-        this.catInput()
+        Row() {
+          this.catInput()
+        }
+        .width('100%')
+        .height('100%')
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Top)
+        .backgroundColor($r('app.color.hm_page_bg'))
       }
       .title(this.titleBar)
+      .backgroundColor($r('app.color.hm_page_bg'))
     } else if (name === 'cat2') {
       NavDestination() {
-        this.catLook()
+        Row() {
+          this.catLook()
+        }
+        .width('100%')
+        .height('100%')
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Top)
+        .backgroundColor($r('app.color.hm_page_bg'))
       }
       .title(this.titleBar)
+      .backgroundColor($r('app.color.hm_page_bg'))
     } else if (name === 'cat3') {
       NavDestination() {
-        this.catData()
+        Row() {
+          this.catData()
+        }
+        .width('100%')
+        .height('100%')
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Top)
+        .backgroundColor($r('app.color.hm_page_bg'))
       }
       .title(this.titleBar)
+      .backgroundColor($r('app.color.hm_page_bg'))
     } else if (name === 'cat4') {
       NavDestination() {
-        this.catAbout()
+        Row() {
+          this.catAbout()
+        }
+        .width('100%')
+        .height('100%')
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Top)
+        .backgroundColor($r('app.color.hm_page_bg'))
       }
       .title(this.titleBar)
+      .backgroundColor($r('app.color.hm_page_bg'))
     } else if (name === 'skin') {
       NavDestination() {
-        this.skinPanel()
+        Row() {
+          this.skinPanel()
+        }
+        .width('100%')
+        .height('100%')
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Top)
+        .backgroundColor($r('app.color.hm_page_bg'))
       }
       .title('皮肤')
+      .backgroundColor($r('app.color.hm_page_bg'))
     } else if (name === 'dict') {
       NavDestination() {
-        this.dictPanel()
+        Row() {
+          this.dictPanel()
+        }
+        .width('100%')
+        .height('100%')
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Top)
+        .backgroundColor($r('app.color.hm_page_bg'))
       }
       .title('用户词')
+      .backgroundColor($r('app.color.hm_page_bg'))
     } else if (name === 'phrases') {
       NavDestination() {
-        this.phrasesPanel()
+        Row() {
+          this.phrasesPanel()
+        }
+        .width('100%')
+        .height('100%')
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Top)
+        .backgroundColor($r('app.color.hm_page_bg'))
       }
       .title('自定义短语')
+      .backgroundColor($r('app.color.hm_page_bg'))
     } else if (name === 'wordbank') {
       NavDestination() {
-        this.wordBankPanel()
+        Row() {
+          this.wordBankPanel()
+        }
+        .width('100%')
+        .height('100%')
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Top)
+        .backgroundColor($r('app.color.hm_page_bg'))
       }
       .title('基础词库')
+      .backgroundColor($r('app.color.hm_page_bg'))
     } else if (name === 'fuzzy') {
       NavDestination() {
-        this.fuzzyPanel()
+        Row() {
+          this.fuzzyPanel()
+        }
+        .width('100%')
+        .height('100%')
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Top)
+        .backgroundColor($r('app.color.hm_page_bg'))
       }
       .title('模糊音')
+      .backgroundColor($r('app.color.hm_page_bg'))
     } else if (name === 'legal') {
       NavDestination() {
-        this.legalPanel()
+        Row() {
+          this.legalPanel()
+        }
+        .width('100%')
+        .height('100%')
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Top)
+        .backgroundColor($r('app.color.hm_page_bg'))
       }
       .title('开源许可与隐私')
+      .backgroundColor($r('app.color.hm_page_bg'))
     } else if (name === 'terms') {
       NavDestination() {
-        this.termsPanel()
+        Row() {
+          this.termsPanel()
+        }
+        .width('100%')
+        .height('100%')
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Top)
+        .backgroundColor($r('app.color.hm_page_bg'))
       }
       .title('用户协议')
+      .backgroundColor($r('app.color.hm_page_bg'))
     } else if (name === 'help') {
       NavDestination() {
-        this.helpPanel()
+        Row() {
+          this.helpPanel()
+        }
+        .width('100%')
+        .height('100%')
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Top)
+        .backgroundColor($r('app.color.hm_page_bg'))
       }
       .title('帮助与排障')
+      .backgroundColor($r('app.color.hm_page_bg'))
     } else if (name === 'schema') {
       NavDestination() {
-        this.schemaPanel()
+        Row() {
+          this.schemaPanel()
+        }
+        .width('100%')
+        .height('100%')
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Top)
+        .backgroundColor($r('app.color.hm_page_bg'))
       }
       .title('输入方案')
+      .backgroundColor($r('app.color.hm_page_bg'))
     } else if (name === 'auxcode') {
       NavDestination() {
-        this.auxTablesPanel()
+        Row() {
+          this.auxTablesPanel()
+        }
+        .width('100%')
+        .height('100%')
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Top)
+        .backgroundColor($r('app.color.hm_page_bg'))
       }
       .title('辅助码')
+      .backgroundColor($r('app.color.hm_page_bg'))
     } else if (name === 'customdir') {
       NavDestination() {
-        this.customFilesPanel()
+        Row() {
+          this.customFilesPanel()
+        }
+        .width('100%')
+        .height('100%')
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Top)
+        .backgroundColor($r('app.color.hm_page_bg'))
       }
       // 自己画工具条（BackButton + 文件名 + 复制/重新载入），不要系统标题栏
       .hideTitleBar(true)
@@ -2443,6 +2584,7 @@ build() {
         Button('重试')
           .fontSize($r('sys.float.ohos_id_text_size_caption'))
           .height(32)
+          .enabled(!this.deploying)
           .backgroundColor($r('sys.color.comp_background_tertiary'))
           .fontColor($r('sys.color.font_primary'))
           .onClick(() => { this.maintain('redeploy'); })
@@ -2450,9 +2592,9 @@ build() {
     }
     .width('100%')
     .constraintSize({ minHeight: 56 })
-    .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+    .padding({ left: $r('sys.float.padding_level4'), right: $r('sys.float.padding_level4'), top: $r('sys.float.padding_level2'), bottom: $r('sys.float.padding_level2') })
     .borderRadius($r('sys.float.corner_radius_level12'))
-    .backgroundColor($r('sys.color.comp_background_emphasize'))
+    .backgroundColor(this.deployError.length > 0 ? $r('sys.color.warning') : $r('sys.color.comp_background_emphasize'))
   }
 
   @Builder catPlan() {
@@ -2506,6 +2648,7 @@ build() {
     }
     .width('100%')
     .constraintSize({ maxWidth: 840 })
+    .alignSelf(ItemAlign.Center)
     .height('100%')
     .padding({ left: 16, right: 16, bottom: 16 })
     .backgroundColor($r('app.color.hm_page_bg'))
@@ -2543,15 +2686,7 @@ build() {
               onPick: (index: number) => { this.apply(this.cur(this.simplified, index === 0), index === 0 ? '中文标点' : '英文标点'); }
             })
           }
-        }
-        .width('100%')
-        .cardShell()
-      }
-      ListItem() {
-        this.sectionTitle('输入行为')
-      }
-      ListItem() {
-        Column() {
+          this.rowSep()
           PcRow({ label: '全角/半角' }) {
             SegChips({
               labels: ['半角', '全角'],
@@ -2565,7 +2700,15 @@ build() {
               }
             })
           }
-          this.rowSep()
+        }
+        .width('100%')
+        .cardShell()
+      }
+      ListItem() {
+        this.sectionTitle('输入行为')
+      }
+      ListItem() {
+        Column() {
           PcRow({ label: '显示编码提示' }) {
             Toggle({ type: ToggleType.Switch, isOn: this.commentOn })
               .onChange((isOn: boolean) => {
@@ -2576,7 +2719,7 @@ build() {
               })
           }
           this.rowSep()
-          PcRow({ label: '学习新词' }) {
+          PcRow({ label: '学习新词', desc: '重启输入法后生效' }) {
             Toggle({ type: ToggleType.Switch, isOn: this.learnOn })
               .onChange((isOn: boolean) => {
                 if (isOn === this.learnOn) {
@@ -2614,6 +2757,7 @@ build() {
     }
     .width('100%')
     .constraintSize({ maxWidth: 840 })
+    .alignSelf(ItemAlign.Center)
     .height('100%')
     .padding({ left: 16, right: 16, bottom: 16 })
     .backgroundColor($r('app.color.hm_page_bg'))
@@ -2641,7 +2785,7 @@ build() {
         .cardShell()
       }
       ListItem() {
-        this.sectionTitle('窗口与排版')
+        this.sectionTitle('外观')
       }
       ListItem() {
         Column() {
@@ -2655,7 +2799,15 @@ build() {
               }
             })
           }
-          this.rowSep()
+        }
+        .width('100%')
+        .cardShell()
+      }
+      ListItem() {
+        this.sectionTitle('窗口与排版')
+      }
+      ListItem() {
+        Column() {
           PcRow({ label: '排布' }) {
             SegChips({
               labels: ['横排', '竖排'],
@@ -2667,20 +2819,22 @@ build() {
             })
           }
           this.rowSep()
-          PcRow({ label: '每页候选', hint: String(this.candidateLimit) }) {
-            Slider({ value: this.candidateLimit, min: 1, max: 9, step: 1, style: SliderStyle.OutSet })
+          PcRow({ label: '每页候选', hint: String(this.sliderCandidate) }) {
+            Slider({ value: this.sliderCandidate, min: 1, max: 9, step: 1, style: SliderStyle.OutSet })
               .width(160)
               .onChange((value: number, mode: SliderChangeMode) => {
+                this.sliderCandidate = Math.round(value);
                 if (mode === SliderChangeMode.End) {
                   this.apply(this.next(0, Math.round(value)), '每页候选');
                 }
               })
           }
           this.rowSep()
-          PcRow({ label: '候选字号', hint: String(this.fontSize) }) {
-            Slider({ value: this.fontSize, min: 12, max: 24, step: 1, style: SliderStyle.OutSet })
+          PcRow({ label: '候选字号', hint: String(this.sliderFontSize) + ' vp' }) {
+            Slider({ value: this.sliderFontSize, min: 12, max: 24, step: 1, style: SliderStyle.OutSet })
               .width(160)
               .onChange((value: number, mode: SliderChangeMode) => {
+                this.sliderFontSize = Math.round(value);
                 if (mode === SliderChangeMode.End) {
                   this.apply(this.next(1, Math.round(value)), '候选字号');
                 }
@@ -2703,6 +2857,7 @@ build() {
     }
     .width('100%')
     .constraintSize({ maxWidth: 840 })
+    .alignSelf(ItemAlign.Center)
     .height('100%')
     .padding({ left: 16, right: 16, bottom: 16 })
     .backgroundColor($r('app.color.hm_page_bg'))
@@ -2734,6 +2889,8 @@ build() {
           PcLinkRow({
             label: '重新部署',
             value: '使修改生效',
+            chevron: false,
+            interactive: !this.deploying,
             onTap: () => { this.maintain('redeploy'); }
           })
           this.rowSep()
@@ -2770,6 +2927,7 @@ build() {
             label: '清空学习记录',
             value: '将删除学习记录，不可恢复',
             danger: true,
+            interactive: !this.deploying,
             onTap: () => { this.confirmMaintain('clear', '清空学习记录'); }
           })
           this.rowSep()
@@ -2777,6 +2935,7 @@ build() {
             label: '重置并重装数据',
             value: '恢复随包词库',
             danger: true,
+            interactive: !this.deploying,
             onTap: () => { this.confirmMaintain('reset', '重置并重装数据'); }
           })
         }
@@ -2796,6 +2955,7 @@ build() {
     }
     .width('100%')
     .constraintSize({ maxWidth: 840 })
+    .alignSelf(ItemAlign.Center)
     .height('100%')
     .padding({ left: 16, right: 16, bottom: 16 })
     .backgroundColor($r('app.color.hm_page_bg'))
@@ -2817,8 +2977,9 @@ build() {
               .borderRadius($r('sys.float.corner_radius_level12'))
               .objectFit(ImageFit.Cover)
             Column({ space: 4 }) {
+              // 关于页 hero 品牌：24vp
               Text('橙子输入法')
-                .fontSize($r('sys.float.ohos_id_text_size_body1'))
+                .fontSize(24)
                 .fontWeight(FontWeight.Medium)
                 .fontColor($r('sys.color.font_primary'))
               Text('v' + this.appVersion)
@@ -2836,9 +2997,6 @@ build() {
         }
         .width('100%')
         .cardShell()
-      }
-      ListItem() {
-        this.sectionTitle('关于')
       }
       ListItem() {
         Column() {
@@ -2863,11 +3021,13 @@ build() {
           })
         }
         .width('100%')
+        .margin({ top: $r('sys.float.padding_level3') })
         .cardShell()
       }
     }
     .width('100%')
     .constraintSize({ maxWidth: 840 })
+    .alignSelf(ItemAlign.Center)
     .height('100%')
     .padding({ left: 16, right: 16, bottom: 16 })
     .backgroundColor($r('app.color.hm_page_bg'))
@@ -2906,6 +3066,8 @@ build() {
       .padding($r('sys.float.padding_level8'))
     }
     .width('100%')
+    .constraintSize({ maxWidth: 840 })
+    .alignSelf(ItemAlign.Center)
     .height('100%')
     .backgroundColor($r('app.color.hm_page_bg'))
     .scrollBar(BarState.Auto)
@@ -3048,16 +3210,22 @@ build() {
           .fontSize($r('sys.float.ohos_id_text_size_body2'))
           .layoutWeight(1)
           .height(32)
+          .backgroundColor($r('sys.color.comp_background_tertiary'))
+          .fontColor($r('sys.color.font_primary'))
           .onClick(() => { this.copyCurrentSkin(); })
         Button('重命名')
           .fontSize($r('sys.float.ohos_id_text_size_body2'))
           .layoutWeight(1)
           .height(32)
+          .backgroundColor($r('sys.color.comp_background_tertiary'))
+          .fontColor($r('sys.color.font_primary'))
           .onClick(() => { this.startRename(); })
         Button('删除')
           .fontSize($r('sys.float.ohos_id_text_size_body2'))
           .layoutWeight(1)
           .height(32)
+          .backgroundColor($r('sys.color.comp_background_tertiary'))
+          .fontColor($r('sys.color.font_primary'))
           .onClick(() => { this.removeSkin(); })
       }
       .width('100%')
@@ -3067,17 +3235,17 @@ build() {
         Row({ space: 6 }) {
           TextInput({ text: this.renameDraft, placeholder: '新名称' })
             .layoutWeight(1)
-            .height(30)
+            .height(32)
             .fontSize($r('sys.float.ohos_id_text_size_caption'))
             .onChange((v: string) => { this.renameDraft = v; })
             .onSubmit(() => { this.finishRename(); })
           Button('确定')
             .fontSize($r('sys.float.ohos_id_text_size_caption'))
-            .height(30)
+            .height(32)
             .onClick(() => { this.finishRename(); })
           Button('取消')
             .fontSize($r('sys.float.ohos_id_text_size_caption'))
-            .height(30)
+            .height(32)
             .onClick(() => { this.renameOpen = false; })
         }
         .width('100%')
@@ -3139,6 +3307,8 @@ build() {
           Button('导出官方文本')
             .fontSize($r('sys.float.ohos_id_text_size_body2'))
             .height(32)
+            .backgroundColor($r('sys.color.comp_background_tertiary'))
+            .fontColor($r('sys.color.font_primary'))
             .onClick(() => { this.requestUserDict('export'); })
           Button('备份快照')
             .fontSize($r('sys.float.ohos_id_text_size_body2'))
@@ -3150,12 +3320,13 @@ build() {
         TextInput({ placeholder: '粘贴 *.userdb.txt 内容（文字\\t编码\\t权重\\t次数）' })
           .fontSize($r('sys.float.ohos_id_text_size_caption'))
           .width('100%')
-          .height(36)
+          .height(32)
           .onChange((v: string) => { this.importText = v; })
         Row({ space: $r('sys.float.padding_level2') }) {
           Button('导入（合并）')
             .fontSize($r('sys.float.ohos_id_text_size_body2'))
             .height(32)
+            .enabled(!this.deploying)
             .onClick(() => { this.requestUserDict('import'); })
           Text(this.userDictHint)
             .fontSize($r('sys.float.ohos_id_text_size_caption'))
@@ -3173,10 +3344,14 @@ build() {
       .width('100%')
       .alignItems(HorizontalAlign.Start)
       .padding($r('sys.float.padding_level8'))
+      .cardShell()
     }
     .width('100%')
+    .constraintSize({ maxWidth: 840 })
+    .alignSelf(ItemAlign.Center)
     .height('100%')
     .backgroundColor($r('app.color.hm_page_bg'))
+    .scrollBar(BarState.Auto)
     .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
   }
 
@@ -3189,31 +3364,27 @@ build() {
           this.pendingBanner()
         }
         Row({ space: 8 }) {
-          Text('基础词库')
-            .fontSize($r('sys.float.ohos_id_text_size_body1'))
-            .fontColor($r('sys.color.font_primary'))
-            .layoutWeight(1)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
           Button('导入基础词库')
             .fontSize($r('sys.float.ohos_id_text_size_body2'))
-            .height(36)
+            .height(32)
+            .enabled(!this.deploying)
             .onClick(() => { this.importBaseDict(); })
         }
         .width('100%')
+        .justifyContent(FlexAlign.End)
         this.sectionTitle('当前方案')
         Column() {
-          PcLinkRow({ label: '方案', value: this.currentSchemaDisplay(), chevron: false })
+          PcLinkRow({ label: '方案', value: this.currentSchemaDisplay(), chevron: false, interactive: false })
           this.rowSep()
-          PcLinkRow({ label: '词库模式', value: this.dictModeLabel(), chevron: false })
+          PcLinkRow({ label: '词库模式', value: this.dictModeLabel(), chevron: false, interactive: false })
           this.rowSep()
-          PcLinkRow({ label: '已应用词库', value: this.dictAppliedNames(), chevron: false })
+          PcLinkRow({ label: '已应用词库', value: this.dictAppliedNames(), chevron: false, interactive: false })
           this.rowSep()
           PcRow({ label: '恢复默认词库', hint: this.dictMeta === null ? '当前已是默认' : '' }) {
             Button('恢复')
               .fontSize($r('sys.float.ohos_id_text_size_body2'))
               .height(32)
-              .enabled(this.dictMeta !== null)
+              .enabled(this.dictMeta !== null && !this.deploying)
               .backgroundColor($r('sys.color.comp_background_tertiary'))
               .fontColor($r('sys.color.font_primary'))
               .onClick(() => { this.confirmRestoreDict(); })
@@ -3225,14 +3396,10 @@ build() {
         this.sectionTitle('已导入词库')
         if (this.importedDicts.length === 0) {
           Column({ space: 8 }) {
-            Text('还没有导入词库')
+            Text('还没有导入词库，点右上角「导入基础词库」')
               .fontSize($r('sys.float.ohos_id_text_size_body2'))
               .fontColor($r('sys.color.font_secondary'))
               .width('100%')
-            Button('导入基础词库')
-              .fontSize($r('sys.float.ohos_id_text_size_body2'))
-              .height(36)
-              .onClick(() => { this.importBaseDict(); })
           }
           .width('100%')
           .alignItems(HorizontalAlign.Start)
@@ -3272,10 +3439,12 @@ build() {
                 Button('合并')
                   .fontSize($r('sys.float.ohos_id_text_size_body2'))
                   .height(32)
+                  .enabled(!this.deploying)
                   .onClick(() => { this.applyDict(d.file, 'merge'); })
                 Button('替换')
                   .fontSize($r('sys.float.ohos_id_text_size_body2'))
                   .height(32)
+                  .enabled(!this.deploying)
                   .backgroundColor($r('sys.color.comp_background_tertiary'))
                   .fontColor($r('sys.color.warning'))
                   .onClick(() => { this.confirmReplaceDict(d); })
@@ -3305,8 +3474,11 @@ build() {
       .padding($r('sys.float.padding_level8'))
     }
     .width('100%')
+    .constraintSize({ maxWidth: 840 })
+    .alignSelf(ItemAlign.Center)
     .height('100%')
     .backgroundColor($r('app.color.hm_page_bg'))
+    .scrollBar(BarState.Auto)
     .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
   }
 
@@ -3329,7 +3501,7 @@ build() {
           }
           .width('100%')
           .alignItems(HorizontalAlign.Start)
-          .padding(12)
+          .padding($r('sys.float.padding_level3'))
           .cardShell()
         }
         Text('每行一条：文字<Tab>编码[<Tab>权重]。例如「谢谢<Tab>shsh」；改完点下面按钮重新部署。')
@@ -3345,6 +3517,7 @@ build() {
           Button('保存并重新部署')
             .fontSize($r('sys.float.ohos_id_text_size_body2'))
             .height(32)
+            .enabled(!this.deploying)
             .onClick(() => { this.savePhrasesNow(); })
           Button('重新载入')
             .fontSize($r('sys.float.ohos_id_text_size_body2'))
@@ -3360,10 +3533,14 @@ build() {
       .width('100%')
       .alignItems(HorizontalAlign.Start)
       .padding($r('sys.float.padding_level8'))
+      .cardShell()
     }
     .width('100%')
+    .constraintSize({ maxWidth: 840 })
+    .alignSelf(ItemAlign.Center)
     .height('100%')
     .backgroundColor($r('app.color.hm_page_bg'))
+    .scrollBar(BarState.Auto)
     .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
   }
 
@@ -3375,7 +3552,6 @@ build() {
         if (this.pendingDeploy || this.deployDone || this.deployError.length > 0) {
           this.pendingBanner()
         }
-        this.sectionTitle('辅助码')
         Column() {
           PcRow({ label: '启用辅助码筛选', hint: '自然码 · ZRM_Aux-code_4.3' }) {
             Toggle({ type: ToggleType.Switch, isOn: this.auxCodeOn })
@@ -3397,20 +3573,22 @@ build() {
 
         Row({ space: 8 }) {
           Text('码表')
-            .fontSize($r('sys.float.ohos_id_text_size_body1'))
+            .fontSize(20)
+            .fontWeight(FontWeight.Medium)
             .fontColor($r('sys.color.font_primary'))
             .layoutWeight(1)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
           Button('导入码表')
             .fontSize($r('sys.float.ohos_id_text_size_body2'))
-            .height(36)
+            .height(32)
+            .enabled(!this.deploying)
             .onClick(() => { this.importAuxTableFile(); })
         }
         .width('100%')
         this.sectionTitle('当前码表')
         Column() {
-          PcLinkRow({ label: '码表', value: this.auxDictName, chevron: false })
+          PcLinkRow({ label: '码表', value: this.auxDictName, chevron: false, interactive: false })
           this.rowSep()
           Text('每行 字=码，UTF-8；修改后需重新部署。')
             .fontSize($r('sys.float.ohos_id_text_size_caption'))
@@ -3425,14 +3603,10 @@ build() {
         Column() {
           if (this.auxTables.length === 0) {
             Column({ space: 8 }) {
-              Text('没有找到码表')
+              Text('没有找到码表，点右上角「导入码表」')
                 .fontSize($r('sys.float.ohos_id_text_size_body2'))
                 .fontColor($r('sys.color.font_secondary'))
                 .width('100%')
-              Button('导入码表')
-                .fontSize($r('sys.float.ohos_id_text_size_body2'))
-                .height(36)
-                .onClick(() => { this.importAuxTableFile(); })
             }
             .width('100%')
             .alignItems(HorizontalAlign.Start)
@@ -3466,14 +3640,15 @@ build() {
                 }
                 Button('编辑')
                   .fontSize($r('sys.float.ohos_id_text_size_caption'))
-                  .height(28)
+                  .height(32)
                   .backgroundColor($r('sys.color.comp_background_tertiary'))
                   .fontColor($r('sys.color.font_primary'))
                   .onClick(() => { this.editAuxTable(t.name); })
                 if (t.source === 'user') {
                   Button('删除')
                     .fontSize($r('sys.float.ohos_id_text_size_caption'))
-                    .height(28)
+                    .height(32)
+                    .enabled(!this.deploying)
                     .backgroundColor($r('sys.color.comp_background_tertiary'))
                     .fontColor($r('sys.color.warning'))
                     .onClick(() => { this.deleteAux(t.name); })
@@ -3499,6 +3674,7 @@ build() {
               Button('保存')
                 .fontSize($r('sys.float.ohos_id_text_size_body2'))
                 .height(32)
+                .enabled(!this.deploying)
                 .onClick(() => { this.saveAuxEdit(); })
               Button('取消')
                 .fontSize($r('sys.float.ohos_id_text_size_body2'))
@@ -3531,6 +3707,8 @@ build() {
       .padding($r('sys.float.padding_level8'))
     }
     .width('100%')
+    .constraintSize({ maxWidth: 840 })
+    .alignSelf(ItemAlign.Center)
     .height('100%')
     .backgroundColor($r('app.color.hm_page_bg'))
     .scrollBar(BarState.Auto)
@@ -3545,69 +3723,66 @@ build() {
         if (this.pendingDeploy || this.deployDone || this.deployError.length > 0) {
           this.pendingBanner()
         }
-        PcRow({ label: '预设', hint: this.fuzzyDeploying ? '部署中…' : '' }) {
-          SegChips({
-            labels: ['关闭', '常用', '全部'],
-            selected: this.fuzzyPresetIndex(),
-            onPick: (index: number) => { this.pickFuzzyPreset(index); }
-          })
+        Column() {
+          PcRow({ label: '预设', hint: this.fuzzyDeploying ? '部署中…' : '' }) {
+            SegChips({
+              labels: ['关闭', '常用', '全部'],
+              selected: this.fuzzyPresetIndex(),
+              onPick: (index: number) => { this.pickFuzzyPreset(index); }
+            })
+          }
+          this.rowSep()
+          PcRow({ label: this.fuzzyLabel('zh') }) {
+            Toggle({ type: ToggleType.Switch, isOn: this.fuzzyHas('zh') })
+              .enabled(!this.fuzzyDeploying)
+              .onChange((isOn: boolean) => { this.setFuzzyGroup('zh', isOn); })
+          }
+          this.rowSep()
+          PcRow({ label: this.fuzzyLabel('ch') }) {
+            Toggle({ type: ToggleType.Switch, isOn: this.fuzzyHas('ch') })
+              .enabled(!this.fuzzyDeploying)
+              .onChange((isOn: boolean) => { this.setFuzzyGroup('ch', isOn); })
+          }
+          this.rowSep()
+          PcRow({ label: this.fuzzyLabel('sh') }) {
+            Toggle({ type: ToggleType.Switch, isOn: this.fuzzyHas('sh') })
+              .enabled(!this.fuzzyDeploying)
+              .onChange((isOn: boolean) => { this.setFuzzyGroup('sh', isOn); })
+          }
+          this.rowSep()
+          PcRow({ label: this.fuzzyLabel('an') }) {
+            Toggle({ type: ToggleType.Switch, isOn: this.fuzzyHas('an') })
+              .enabled(!this.fuzzyDeploying)
+              .onChange((isOn: boolean) => { this.setFuzzyGroup('an', isOn); })
+          }
+          PcRow({ label: this.fuzzyLabel('en') }) {
+            Toggle({ type: ToggleType.Switch, isOn: this.fuzzyHas('en') })
+              .enabled(!this.fuzzyDeploying)
+              .onChange((isOn: boolean) => { this.setFuzzyGroup('en', isOn); })
+          }
+          PcRow({ label: this.fuzzyLabel('in') }) {
+            Toggle({ type: ToggleType.Switch, isOn: this.fuzzyHas('in') })
+              .enabled(!this.fuzzyDeploying)
+              .onChange((isOn: boolean) => { this.setFuzzyGroup('in', isOn); })
+          }
+          PcRow({ label: this.fuzzyLabel('nl') }) {
+            Toggle({ type: ToggleType.Switch, isOn: this.fuzzyHas('nl') })
+              .enabled(!this.fuzzyDeploying)
+              .onChange((isOn: boolean) => { this.setFuzzyGroup('nl', isOn); })
+          }
+          PcRow({ label: this.fuzzyLabel('fh') }) {
+            Toggle({ type: ToggleType.Switch, isOn: this.fuzzyHas('fh') })
+              .enabled(!this.fuzzyDeploying)
+              .onChange((isOn: boolean) => { this.setFuzzyGroup('fh', isOn); })
+          }
+          PcRow({ label: this.fuzzyLabel('rl') }) {
+            Toggle({ type: ToggleType.Switch, isOn: this.fuzzyHas('rl') })
+              .enabled(!this.fuzzyDeploying)
+              .onChange((isOn: boolean) => { this.setFuzzyGroup('rl', isOn); })
+          }
         }
-        Divider()
-          .strokeWidth(1)
-          .color($r('sys.color.comp_divider'))
-          .margin({ top: 4, bottom: 4 })
-        PcRow({ label: this.fuzzyLabel('zh') }) {
-          Toggle({ type: ToggleType.Switch, isOn: this.fuzzyHas('zh') })
-            .enabled(!this.fuzzyDeploying)
-            .onChange((isOn: boolean) => { this.setFuzzyGroup('zh', isOn); })
-        }
-        PcRow({ label: this.fuzzyLabel('ch') }) {
-          Toggle({ type: ToggleType.Switch, isOn: this.fuzzyHas('ch') })
-            .enabled(!this.fuzzyDeploying)
-            .onChange((isOn: boolean) => { this.setFuzzyGroup('ch', isOn); })
-        }
-        PcRow({ label: this.fuzzyLabel('sh') }) {
-          Toggle({ type: ToggleType.Switch, isOn: this.fuzzyHas('sh') })
-            .enabled(!this.fuzzyDeploying)
-            .onChange((isOn: boolean) => { this.setFuzzyGroup('sh', isOn); })
-        }
-        PcRow({ label: this.fuzzyLabel('an') }) {
-          Toggle({ type: ToggleType.Switch, isOn: this.fuzzyHas('an') })
-            .enabled(!this.fuzzyDeploying)
-            .onChange((isOn: boolean) => { this.setFuzzyGroup('an', isOn); })
-        }
-        PcRow({ label: this.fuzzyLabel('en') }) {
-          Toggle({ type: ToggleType.Switch, isOn: this.fuzzyHas('en') })
-            .enabled(!this.fuzzyDeploying)
-            .onChange((isOn: boolean) => { this.setFuzzyGroup('en', isOn); })
-        }
-        PcRow({ label: this.fuzzyLabel('in') }) {
-          Toggle({ type: ToggleType.Switch, isOn: this.fuzzyHas('in') })
-            .enabled(!this.fuzzyDeploying)
-            .onChange((isOn: boolean) => { this.setFuzzyGroup('in', isOn); })
-        }
-        PcRow({ label: this.fuzzyLabel('nl') }) {
-          Toggle({ type: ToggleType.Switch, isOn: this.fuzzyHas('nl') })
-            .enabled(!this.fuzzyDeploying)
-            .onChange((isOn: boolean) => { this.setFuzzyGroup('nl', isOn); })
-        }
-        PcRow({ label: this.fuzzyLabel('fh') }) {
-          Toggle({ type: ToggleType.Switch, isOn: this.fuzzyHas('fh') })
-            .enabled(!this.fuzzyDeploying)
-            .onChange((isOn: boolean) => { this.setFuzzyGroup('fh', isOn); })
-        }
-        PcRow({ label: this.fuzzyLabel('rl') }) {
-          Toggle({ type: ToggleType.Switch, isOn: this.fuzzyHas('rl') })
-            .enabled(!this.fuzzyDeploying)
-            .onChange((isOn: boolean) => { this.setFuzzyGroup('rl', isOn); })
-        }
-        if (this.fuzzyHint.length > 0) {
-          Text(this.fuzzyHint)
-            .fontSize($r('sys.float.ohos_id_text_size_caption'))
-            .fontColor($r('sys.color.font_secondary'))
-            .width('100%')
-            .padding({ left: 12, right: 12, top: 8 })
-        }
+        .width('100%')
+        .cardShell()
         Text('模糊音只放宽编码匹配，不改词库；用户自带 *.custom.yaml 时不会覆盖。')
           .fontSize($r('sys.float.ohos_id_text_size_caption'))
           .fontColor($r('sys.color.font_secondary'))
@@ -3619,6 +3794,8 @@ build() {
       .padding($r('sys.float.padding_level8'))
     }
     .width('100%')
+    .constraintSize({ maxWidth: 840 })
+    .alignSelf(ItemAlign.Center)
     .height('100%')
     .backgroundColor($r('app.color.hm_page_bg'))
     .scrollBar(BarState.Auto)
@@ -3643,7 +3820,7 @@ build() {
           Row() {
             Text(f)
               .fontFamily('monospace')
-              .fontSize(14)
+              .fontSize($r('sys.float.ohos_id_text_size_body2'))
               .layoutWeight(1)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -3651,18 +3828,19 @@ build() {
           }
           .width('100%')
           .height(40)
-          .padding({ left: 12, right: 12 })
+          .padding({ left: $r('sys.float.padding_level4'), right: $r('sys.float.padding_level4') })
           .borderRadius($r('sys.float.corner_radius_level8'))
           .backgroundColor(f === this.selectedFile ? $r('sys.color.comp_background_tertiary') : $r('sys.color.comp_background_primary'))
           .onClick(() => { this.selectCustomFile(f); })
         }
       }, (f: string) => f)
     }
-    .width(this.customPanelWidth >= 800 ? 260 : '100%')
-    .height(this.customPanelWidth >= 800 ? '100%' : 168)
-    .padding(4)
+    .width(this.customPanelWidth >= 800 ? CUSTOM_LIST_W : '100%')
+    .height(this.customPanelWidth >= 800 ? '100%' : CUSTOM_LIST_H)
+    .padding($r('sys.float.padding_level1'))
     .borderRadius($r('sys.float.corner_radius_level12'))
     .backgroundColor($r('sys.color.comp_background_primary'))
+    .scrollBar(BarState.Auto)
     .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
   }
 
@@ -3670,12 +3848,12 @@ build() {
     Column() {
       if (this.fileErr.length > 0) {
         Text(this.fileErr)
-          .fontSize(14)
+          .fontSize($r('sys.float.ohos_id_text_size_body2'))
           .width('100%')
           .padding(12)
       } else if (this.fileContent.length === 0) {
         Text(this.fileNote.length > 0 ? this.fileNote : '（空文件）')
-          .fontSize(14)
+          .fontSize($r('sys.float.ohos_id_text_size_body2'))
           .fontColor($r('sys.color.font_secondary'))
           .width('100%')
           .padding(12)
@@ -3683,7 +3861,7 @@ build() {
         Scroll() {
           Text(this.fileContent)
             .fontFamily('monospace')
-            .fontSize(14)
+            .fontSize($r('sys.float.ohos_id_text_size_body2'))
             .width('100%')
             .padding(12)
         }
@@ -3715,7 +3893,7 @@ build() {
             .wordBreak(WordBreak.BREAK_ALL)
           Button('复制')
             .fontSize($r('sys.float.ohos_id_text_size_body2'))
-            .height(36)
+            .height(32)
             .backgroundColor($r('sys.color.comp_background_tertiary'))
             .fontColor($r('sys.color.font_primary'))
             .onClick(() => { this.copyCustomDirPath(); })
@@ -3730,40 +3908,44 @@ build() {
         Flex({ wrap: FlexWrap.Wrap }) {
           Button('打开')
             .fontSize($r('sys.float.ohos_id_text_size_body2'))
-            .height(36)
+            .height(32)
             .margin({ right: 8, bottom: 8 })
+            .backgroundColor($r('sys.color.comp_background_tertiary'))
+            .fontColor($r('sys.color.font_primary'))
             .onClick(() => { this.openCustomDirInFileManager(); })
           Button('生成示例')
             .fontSize($r('sys.float.ohos_id_text_size_body2'))
-            .height(36)
+            .height(32)
             .margin({ right: 8, bottom: 8 })
             .backgroundColor($r('sys.color.comp_background_tertiary'))
             .fontColor($r('sys.color.font_primary'))
             .onClick(() => { this.ensureCustomSamples(); })
           Button('查看文件')
             .fontSize($r('sys.float.ohos_id_text_size_body2'))
-            .height(36)
+            .height(32)
             .margin({ right: 8, bottom: 8 })
             .backgroundColor($r('sys.color.comp_background_tertiary'))
             .fontColor($r('sys.color.font_primary'))
             .onClick(() => { this.reloadCustomFileList(); })
           Button('导入 .custom.yaml')
             .fontSize($r('sys.float.ohos_id_text_size_body2'))
-            .height(36)
+            .height(32)
+            .enabled(!this.deploying)
             .margin({ right: 8, bottom: 8 })
             .backgroundColor($r('sys.color.comp_background_tertiary'))
             .fontColor($r('sys.color.font_primary'))
             .onClick(() => { this.importCustomYaml(); })
           Button('导出')
             .fontSize($r('sys.float.ohos_id_text_size_body2'))
-            .height(36)
+            .height(32)
             .margin({ right: 8, bottom: 8 })
             .backgroundColor($r('sys.color.comp_background_tertiary'))
             .fontColor($r('sys.color.font_primary'))
             .onClick(() => { this.exportCustomZip(); })
           Button('重新部署')
             .fontSize($r('sys.float.ohos_id_text_size_body2'))
-            .height(36)
+            .height(32)
+            .enabled(!this.deploying)
             .margin({ right: 8, bottom: 8 })
             .onClick(() => { this.maintain('redeploy'); })
         }
@@ -3788,12 +3970,32 @@ build() {
             .width(20).height(20)
         }
         .width(40)
-        .height(36)
+        .height(32)
         .justifyContent(FlexAlign.Center)
         .borderRadius($r('sys.float.corner_radius_level8'))
+        .focusable(true)
+        .backgroundColor(this.backHovered ? $r('sys.color.interactive_hover') : Color.Transparent)
+        .border({
+          width: this.backFocused ? 2 : 0,
+          color: $r('sys.color.comp_background_emphasize'),
+          radius: $r('sys.float.corner_radius_level8')
+        })
+        .onHover((isHover: boolean) => { this.backHovered = isHover; })
+        .onFocus(() => { this.backFocused = true; })
+        .onBlur(() => { this.backFocused = false; })
         .onClick(() => { this.pathStack.pop(); })
+        .onKeyEvent((e: KeyEvent) => {
+          if (e.type !== KeyType.Down) {
+            return;
+          }
+          if (e.keyCode === KeyCode.KEYCODE_ENTER || e.keyCode === KeyCode.KEYCODE_NUMPAD_ENTER ||
+            e.keyCode === KeyCode.KEYCODE_SPACE) {
+            e.stopPropagation();
+            this.pathStack.pop();
+          }
+        })
         Text(this.customFileHeader())
-          .fontSize($r('sys.float.ohos_id_text_size_body1'))
+          .fontSize(20)
           .fontWeight(FontWeight.Medium)
           .layoutWeight(1)
           .maxLines(1)
@@ -3809,7 +4011,7 @@ build() {
           .fontColor($r('sys.color.font_primary'))
           .onClick(() => {
             this.loadCustomFile(this.selectedFile);
-            promptAction.showToast({ message: '已重新载入' });
+            this.toast('已重新载入');
           })
       }
       .width('100%')
@@ -3836,6 +4038,8 @@ build() {
       }
     }
     .width('100%')
+    .constraintSize({ maxWidth: 840 })
+    .alignSelf(ItemAlign.Center)
     .height('100%')
     .backgroundColor($r('app.color.hm_page_bg'))
     .onAreaChange((_old: Area, next: Area) => {
@@ -3852,10 +4056,11 @@ build() {
     Scroll() {
       Column({ space: $r('sys.float.padding_level2') }) {
         Text(this.legalText.length > 0 ? this.legalText : '正在读取…')
-          .fontSize($r('sys.float.ohos_id_text_size_caption'))
-          .fontColor($r('sys.color.font_secondary'))
+          .fontSize($r('sys.float.ohos_id_text_size_body2'))
+          .fontColor($r('sys.color.font_primary'))
           .width('100%')
-          .lineHeight(20)
+          .lineHeight(24)
+          .constraintSize({ maxWidth: 720 })
         Row({ space: $r('sys.float.padding_level2') }) {
           Button('重新读取')
             .fontSize($r('sys.float.ohos_id_text_size_body2'))
@@ -3891,6 +4096,8 @@ build() {
       .padding($r('sys.float.padding_level8'))
     }
     .width('100%')
+    .constraintSize({ maxWidth: 840 })
+    .alignSelf(ItemAlign.Center)
     .height('100%')
     .backgroundColor($r('app.color.hm_page_bg'))
     .scrollBar(BarState.Auto)
@@ -3910,6 +4117,7 @@ build() {
           .fontColor($r('sys.color.font_primary'))
           .lineHeight(24)
           .width('100%')
+          .constraintSize({ maxWidth: 720 })
           .copyOption(CopyOptions.LocalDevice)   // 允许选中复制，审核常点
         Button('查看隐私政策')
           .fontSize($r('sys.float.ohos_id_text_size_body2'))
@@ -3924,6 +4132,8 @@ build() {
       .padding($r('sys.float.padding_level8'))
     }
     .width('100%')
+    .constraintSize({ maxWidth: 840 })
+    .alignSelf(ItemAlign.Center)
     .height('100%')
     .backgroundColor($r('app.color.hm_page_bg'))
     .scrollBar(BarState.Auto)
@@ -4064,6 +4274,8 @@ build() {
       .padding($r('sys.float.padding_level8'))
     }
     .width('100%')
+    .constraintSize({ maxWidth: 840 })
+    .alignSelf(ItemAlign.Center)
     .height('100%')
     .backgroundColor($r('app.color.hm_page_bg'))
     .scrollBar(BarState.Auto)
@@ -4077,18 +4289,14 @@ build() {
     Scroll() {
       Column({ space: $r('sys.float.padding_level2') }) {
         Row({ space: 8 }) {
-          Text('输入方案')
-            .fontSize($r('sys.float.ohos_id_text_size_body1'))
-            .fontColor($r('sys.color.font_primary'))
-            .layoutWeight(1)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
           Button('导入方案文件')
             .fontSize($r('sys.float.ohos_id_text_size_body2'))
-            .height(36)
+            .height(32)
+            .enabled(!this.deploying)
             .onClick(() => { this.importSchemePackage(); })
         }
         .width('100%')
+        .justifyContent(FlexAlign.End)
         Text('内置 / 随包方案不可删除；只有「已导入」方案可删（只删方案文件，码表保留）。点一行切换/启用。')
           .fontSize($r('sys.float.ohos_id_text_size_caption'))
           .fontColor($r('sys.color.font_secondary'))
@@ -4101,6 +4309,13 @@ build() {
         } else {
           ForEach(this.allSchemas, (sc: SchemaEntry) => {
             Row({ space: 8 }) {
+              if (sc.id === this.activeSchemaId) {
+                Row()
+                  .width(3)
+                  .height(24)
+                  .borderRadius(2)
+                  .backgroundColor($r('sys.color.comp_background_emphasize'))
+              }
               Row({ space: 8 }) {
                 Text(this.sourceTag(sc))
                   .fontSize($r('sys.float.ohos_id_text_size_caption'))
@@ -4122,18 +4337,41 @@ build() {
               .height('100%')
               .onClick(() => { this.pickSchemaEntry(sc); })
               if (sc.source === 'imported' && sc.id !== this.activeSchemaId) {
-                Text('删除')
-                  .fontSize($r('sys.float.ohos_id_text_size_caption'))
+                Button('删除')
+                  .fontSize($r('sys.float.ohos_id_text_size_body2'))
+                  .height(32)
+                  .enabled(!this.deploying)
+                  .backgroundColor($r('sys.color.comp_background_tertiary'))
                   .fontColor($r('sys.color.warning'))
                   .onClick(() => { this.confirmRemoveSchema(sc); })
               }
             }
             .width('100%')
             .height(48)
-            .padding({ left: 12, right: 12 })
+            .padding({ left: $r('sys.float.padding_level4'), right: $r('sys.float.padding_level4') })
             .borderRadius($r('sys.float.corner_radius_level8'))
             .backgroundColor(sc.id === this.activeSchemaId
-              ? $r('sys.color.interactive_hover') : $r('app.color.hm_page_bg'))
+              ? $r('sys.color.comp_background_primary')
+              : (this.hoverSchemaId === sc.id ? $r('sys.color.interactive_hover') : $r('app.color.hm_page_bg')))
+            .focusable(true)
+            .border({
+              width: this.focusSchemaId === sc.id ? 2 : 0,
+              color: $r('sys.color.comp_background_emphasize'),
+              radius: $r('sys.float.corner_radius_level8')
+            })
+            .onHover((isHover: boolean) => { this.hoverSchemaId = isHover ? sc.id : ''; })
+            .onFocus(() => { this.focusSchemaId = sc.id; })
+            .onBlur(() => { this.focusSchemaId = ''; })
+            .onKeyEvent((e: KeyEvent) => {
+              if (e.type !== KeyType.Down) {
+                return;
+              }
+              if (e.keyCode === KeyCode.KEYCODE_ENTER || e.keyCode === KeyCode.KEYCODE_NUMPAD_ENTER ||
+                e.keyCode === KeyCode.KEYCODE_SPACE) {
+                e.stopPropagation();
+                this.pickSchemaEntry(sc);
+              }
+            })
           }, (sc: SchemaEntry) => sc.id)
         }
         if (this.importHint.length > 0) {
@@ -4148,8 +4386,11 @@ build() {
       .width('100%')
       .alignItems(HorizontalAlign.Start)
       .padding($r('sys.float.padding_level8'))
+      .cardShell()
     }
     .width('100%')
+    .constraintSize({ maxWidth: 840 })
+    .alignSelf(ItemAlign.Center)
     .height('100%')
     .backgroundColor($r('app.color.hm_page_bg'))
     .scrollBar(BarState.Auto)

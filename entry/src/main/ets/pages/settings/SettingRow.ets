@@ -6,6 +6,8 @@
  * 侧栏与行统一 6vp 圆角（无 6vp 的 token，按 40vp 高控件取小圆角），字号统一 14/16 两级。
  */
 
+import { KeyCode } from '@kit.InputKit';
+
 /** 行内容与卡片边缘的内缩量：hover 块不贴边 */
 const ROW_INSET: number = 4;
 const NAV_RADIUS: number = 6;
@@ -52,6 +54,16 @@ export struct SettingsNavItem {
     .onFocus(() => { this.focused = true; })
     .onBlur(() => { this.focused = false; })
     .onClick(() => { this.onTap(); })
+    .onKeyEvent((e: KeyEvent) => {
+      if (e.type !== KeyType.Down) {
+        return;
+      }
+      if (e.keyCode === KeyCode.KEYCODE_ENTER || e.keyCode === KeyCode.KEYCODE_NUMPAD_ENTER ||
+        e.keyCode === KeyCode.KEYCODE_SPACE) {
+        e.stopPropagation();
+        this.onTap();
+      }
+    })
   }
 }
 
@@ -107,9 +119,9 @@ export struct PcRow {
         bottom: this.desc.length > 0 ? 8 : 0
       })
       .borderRadius($r('sys.float.corner_radius_level8'))
-      .backgroundColor(this.hovered ? $r('sys.color.interactive_hover') : Color.Transparent)
+      .backgroundColor(this.hovered && this.rowFocusable ? $r('sys.color.interactive_hover') : Color.Transparent)
       .border({ width: this.focused ? 2 : 0, color: $r('sys.color.comp_background_emphasize'), radius: $r('sys.float.corner_radius_level8') })
-      .onHover((isHover: boolean) => { this.hovered = isHover; })
+      .onHover((isHover: boolean) => { this.hovered = this.rowFocusable ? isHover : false; })
       .focusable(this.rowFocusable)
       .onFocus(() => { this.focused = true; })
       .onBlur(() => { this.focused = false; })
@@ -128,6 +140,8 @@ export struct PcLinkRow {
   @Prop desc: string = '';
   @Prop danger: boolean = false;
   @Prop chevron: boolean = true;
+  /** false = 只读展示行：不聚焦、不 hover、不响应点击 */
+  @Prop interactive: boolean = true;
   onTap: () => void = () => {};
   @State hovered: boolean = false;
   @State focused: boolean = false;
@@ -181,13 +195,23 @@ export struct PcLinkRow {
         bottom: this.desc.length > 0 ? 8 : 0
       })
       .borderRadius($r('sys.float.corner_radius_level8'))
-      .backgroundColor(this.hovered ? $r('sys.color.interactive_hover') : Color.Transparent)
+      .backgroundColor(this.hovered && this.interactive ? $r('sys.color.interactive_hover') : Color.Transparent)
       .border({ width: this.focused ? 2 : 0, color: $r('sys.color.comp_background_emphasize'), radius: $r('sys.float.corner_radius_level8') })
-      .onHover((isHover: boolean) => { this.hovered = isHover; })
-      .focusable(true)
+      .onHover((isHover: boolean) => { this.hovered = this.interactive ? isHover : false; })
+      .focusable(this.interactive)
       .onFocus(() => { this.focused = true; })
       .onBlur(() => { this.focused = false; })
-      .onClick(() => { this.onTap(); })
+      .onClick(() => { if (this.interactive) { this.onTap(); } })
+      .onKeyEvent((e: KeyEvent) => {
+        if (!this.interactive || e.type !== KeyType.Down) {
+          return;
+        }
+        if (e.keyCode === KeyCode.KEYCODE_ENTER || e.keyCode === KeyCode.KEYCODE_NUMPAD_ENTER ||
+          e.keyCode === KeyCode.KEYCODE_SPACE) {
+          e.stopPropagation();
+          this.onTap();
+        }
+      })
     }
     .width('100%')
     .constraintSize({ minHeight: this.desc.length > 0 ? 60 : 48 })
@@ -237,5 +261,15 @@ struct Chip {
       .onFocus(() => { this.focused = true; })
       .onBlur(() => { this.focused = false; })
       .onClick(() => { this.onTap(); })
+      .onKeyEvent((e: KeyEvent) => {
+        if (e.type !== KeyType.Down) {
+          return;
+        }
+        if (e.keyCode === KeyCode.KEYCODE_ENTER || e.keyCode === KeyCode.KEYCODE_NUMPAD_ENTER ||
+          e.keyCode === KeyCode.KEYCODE_SPACE) {
+          e.stopPropagation();
+          this.onTap();
+        }
+      })
   }
 }
