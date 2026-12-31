@@ -27,7 +27,35 @@ import {
   userDictExport,
   userDictImport,
   userDictBackup, hasComponent } from 'libhmrime.so';
-import type { RimeContext, EngineOptions } from 'libhmrime.so';
+import type { Candidate, RimeContext, EngineOptions } from 'libhmrime.so';
+import * as rimeNative from 'libhmrime.so';
+
+
+/** NAPI 扩展函数（与 cpp/types/libhmrime/index.d.ts 一致；用命名空间对象访问，避开类型声明缓存） */
+interface RimeNativeExtras {
+  getInput: () => string;
+  getCaretPos: () => number;
+  setCaretPos: (pos: number) => boolean;
+  setInput: (text: string) => boolean;
+}
+
+function nativeExtras(): RimeNativeExtras {
+  return rimeNative as Object as RimeNativeExtras;
+}
+
+/** 上下文视图：在 RimeContext 基础上补组合串元信息（旧引擎缺字段时按 0） */
+interface RimeContextView {
+  preedit: string;
+  cursor: number;
+  selectKeys: string;
+  highlighted: number;
+  page: number;
+  isLastPage: boolean;
+  candidates: Candidate[];
+  length?: number;
+  selStart?: number;
+  selEnd?: number;
+}
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/Engine';
@@ -129,6 +157,10 @@ export const KEY_STATUS = 'rimeStatus';
 export const KEY_STATUS_HIDDEN = 'statusBarHidden';
 /** 全角/半角（librime full_shape）：状态条据此显示「全/半」 */
 export const KEY_FULL_SHAPE = 'rimeFullShape';
+/** 组合串当前段起止（高亮）与总长度：面板分段渲染用 */
+export const KEY_SEL_START = 'rimeSelStart';
+export const KEY_SEL_END = 'rimeSelEnd';
+export const KEY_COMPOSE_LEN = 'rimeComposeLen';
 export const KEY_LAT = 'rimeLatency';
 
 /**
@@ -379,7 +411,7 @@ class RimeEngineImpl {
       return null;
     }
     this.flushCommit();
-    const ctx: RimeContext = this.context();
+    const ctx: RimeContextView = this.context();
     this.publish();
     return this.viewOf(ctx);
   }
@@ -398,7 +430,7 @@ class RimeEngineImpl {
       return null;
     }
     this.flushCommit();
-    const ctx: RimeContext = this.context();
+    const ctx: RimeContextView = this.context();
     this.publish();
     return this.viewOf(ctx);
   }
@@ -423,7 +455,7 @@ class RimeEngineImpl {
    * 返回 false 表示 n 超出本页条数——调用方应吞掉按键，而不是把它交给宿主。
    */
   selectFromDigit(n: number): boolean {
-    const ctx: RimeContext = this.context();
+    const ctx: RimeContextView = this.context();
     if (ctx.preedit.length === 0) {
       return false;
     }
@@ -2695,7 +2727,7 @@ class RimeEngineImpl {
     if (!this.ready) {
       return;
     }
-    const ctx: RimeContext = this.context();
+    const ctx: RimeContextView = this.context();
     const count: number = Math.min(ctx.candidates.length, this.candidateLimit);
     if (index >= 0 && index < count) {
       this.selectAt(index);
@@ -2714,8 +2746,8 @@ class RimeEngineImpl {
     return this.context().preedit.length;
   }
 
-  context(): RimeContext {
-    const empty: RimeContext = {
+  context(): RimeContextView {
+    const empty: RimeContextView = {
       preedit: '', cursor: 0, selectKeys: '', highlighted: 0,
       page: 0, isLastPage: true, candidates: []
     };
@@ -2724,10 +2756,70 @@ class RimeEngineImpl {
     }
     try {
       const raw: string = getContext();
-      return JSON.parse(raw) as RimeContext;
+      return JSON.parse(raw) as RimeContextView;
     } catch (e) {
       hilog.error(DOMAIN, TAG, 'getContext parse failed: %{public}s', (e as Error).message);
       return empty;
+    }
+  }
+
+  /** 当前组合串（librime get_input；未就绪为空串） */
+  input(): string {
+    if (!this.ready) {
+      return '';
+    }
+    try {
+      return nativeExtras().getInput();
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'getInput failed: %{public}s', (e as Error).message);
+      return '';
+    }
+  }
+
+  /** 当前光标位置（字节偏移；未就绪为 0） */
+  caretPos(): number {
+    if (!this.ready) {
+      return 0;
+    }
+    try {
+      return nativeExtras().getCaretPos();
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'getCaretPos failed: %{public}s', (e as Error).message);
+      return 0;
+    }
+  }
+
+  /** 设置光标位置（字节偏移），面板点字符时用 */
+  setCaretPos(pos: number): boolean {
+    if (!this.ready || pos < 0) {
+      return false;
+    }
+    try {
+      const ok: boolean = nativeExtras().setCaretPos(pos);
+      if (ok) {
+        this.publish();
+      }
+      return ok;
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'setCaretPos failed: %{public}s', (e as Error).message);
+      return false;
+    }
+  }
+
+  /** 直接设置组合串（高级接口；面板点击分段暂未使用） */
+  setInput(text: string): boolean {
+    if (!this.ready) {
+      return false;
+    }
+    try {
+      const ok: boolean = nativeExtras().setInput(text);
+      if (ok) {
+        this.publish();
+      }
+      return ok;
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'setInput failed: %{public}s', (e as Error).message);
+      return false;
     }
   }
 
@@ -3798,7 +3890,7 @@ class RimeEngineImpl {
   }
 
   publish(): void {
-    const ctx: RimeContext = this.context();
+    const ctx: RimeContextView = this.context();
     if (this.firstCandidateAt === 0 && (ctx.preedit.length > 0 || ctx.candidates.length > 0)) {
       this.firstCandidateAt = Date.now();
       // 首字延迟从「第一次按键」算起：从会话建立算会把用户看屏、找输入框的时间也算进去
@@ -3826,6 +3918,16 @@ class RimeEngineImpl {
     panelStorage.setOrCreate<boolean>(KEY_SHOW_COMMENT, currentSettings().showComment);
     panelStorage.setOrCreate<number>(KEY_HIGHLIGHTED, ctx.highlighted);
     panelStorage.setOrCreate<number>(KEY_CURSOR, ctx.cursor);
+    // 组合串元信息：旧引擎/旧 JSON 缺字段按 0，selEnd 至少不早于 selStart，长度取 preedit 兜底
+    const composeLen: number = typeof ctx.length === 'number' && ctx.length > 0 ? ctx.length : ctx.preedit.length;
+    const selStart: number = typeof ctx.selStart === 'number' && ctx.selStart >= 0 ? ctx.selStart : 0;
+    let selEnd: number = typeof ctx.selEnd === 'number' && ctx.selEnd >= selStart ? ctx.selEnd : selStart;
+    if (selEnd > composeLen) {
+      selEnd = composeLen;
+    }
+    panelStorage.setOrCreate<number>(KEY_COMPOSE_LEN, composeLen);
+    panelStorage.setOrCreate<number>(KEY_SEL_START, selStart);
+    panelStorage.setOrCreate<number>(KEY_SEL_END, selEnd);
     panelStorage.setOrCreate<boolean>(KEY_ASCII, this.isAscii());
     panelStorage.setOrCreate<boolean>(KEY_SIMPLIFIED, this.isSimplified());
     panelStorage.setOrCreate<boolean>(KEY_PUNCT, this.isChinesePunct());

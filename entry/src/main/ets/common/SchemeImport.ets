@@ -75,7 +75,7 @@ export interface ImportReport {
   missing: string[];
   /** 与内置方案同名、因而不覆盖的 yaml（形如 "luna_pinyin.schema.yaml"） */
   conflicts: string[];
-  /** 本次写进 rime-user/lua 的脚本（相对 lua/ 的路径） */
+  /** 本次写进 rime-user/lua 的脚本/资源（相对 lua/ 的路径） */
   lua: string[];
   /** 给用户看的一句话结论 */
   message: string;
@@ -881,6 +881,16 @@ function safeLuaRel(rel: string): string {
 }
 
 /**
+ * lua 目录下的任意资源（脚本或数据文件）：只做 safeRel 校验，不限后缀。
+ *
+ * moran_aux 这类方案会 `Module.open_rime_file('lua/zrmdb.txt')` 读辅助码表；
+ * 以前只收 .lua 会把 txt/json 等资源一起滤掉，表现为「导入成功但码表缺失」。
+ */
+function safeLuaAsset(rel: string): string {
+  return safeRel(rel);
+}
+
+/**
  * 这个文件会不会影响部署产物（build/ 里的 *.schema.yaml、table.bin、prism.bin、reverse.bin…）。
  *
  * 只认 librime 真正会读的东西：yaml（方案 / *.custom.yaml / default.yaml 等）与 opencc/ 下的词表。
@@ -989,7 +999,7 @@ async function extractZip(context: common.Context, uri: string): Promise<Extract
     // 包内 lua/ 目录：写到用户 lua 目录，不再进 rime-shared
     if (stripIsLua || relRaw.toLowerCase().startsWith('lua/')) {
       const childRel: string = stripIsLua ? relRaw : relRaw.substring('lua/'.length);
-      const luaRel: string = safeLuaRel(childRel);
+      const luaRel: string = safeLuaAsset(childRel);
       if (luaRel.length === 0) {
         hilog.warn(DOMAIN, TAG, 'skip unsafe lua entry: %{public}s', e.raw);
         continue;
@@ -2005,7 +2015,7 @@ export async function importSchemeFiles(context: common.Context, uris: string[])
   }
   report.ok = report.missing.length === 0 && report.conflicts.length === 0;
   const names: string[] = report.schemas.map((s: SchemaEntry) => s.label);
-  const luaNote: string = report.lua.length > 0 ? `，lua 脚本 ${report.lua.length} 个` : '';
+  const luaNote: string = report.lua.length > 0 ? `，lua 脚本/资源 ${report.lua.length} 个` : '';
   const gramNote: string = gramFiles.length > 0 ? `，语法模型 ${gramFiles.length} 个（暂未启用）` : '';
   const dictNames: string[] = report.dicts.map((d: ImportedDict) => `${d.name}（${d.entries} 条）`);
   const dictNote: string = dictNames.length > 0 ? `检测到词库 ${dictNames.join('、')}` : '';
@@ -2023,7 +2033,7 @@ export async function importSchemeFiles(context: common.Context, uris: string[])
       report.message = `已导入 ${report.imported.length} 个文件${gramNote}；${dictNote}，` +
         '在设置页「输入方案」中应用后再部署。';
     } else if (report.lua.length > 0) {
-      report.message = `已导入 lua 脚本 ${report.lua.length} 个${gramNote}（不重建码表，无需部署）。` +
+      report.message = `已导入 lua 脚本/资源 ${report.lua.length} 个${gramNote}（不重建码表，无需部署）。` +
         '若脚本与已加载的模块同名，重启输入法后生效。';
     } else {
       report.message = `已导入 ${report.imported.length} 个文件${gramNote}，没有需要部署的内容。`;

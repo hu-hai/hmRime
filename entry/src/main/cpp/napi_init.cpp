@@ -127,6 +127,10 @@ std::string ContextToJson(const RimeContext& ctx) {
   const char* preedit = ctx.composition.preedit != nullptr ? ctx.composition.preedit : "";
   json += "\"preedit\":\"" + JsonEscape(preedit) + "\",";
   json += "\"cursor\":" + std::to_string(ctx.composition.cursor_pos) + ",";
+  // 组合串元信息（面板高亮分段/光标点击用）；cursor 字段保留兼容
+  json += "\"length\":" + std::to_string(ctx.composition.length) + ",";
+  json += "\"selStart\":" + std::to_string(ctx.composition.sel_start) + ",";
+  json += "\"selEnd\":" + std::to_string(ctx.composition.sel_end) + ",";
   const char* select_keys = ctx.menu.select_keys != nullptr ? ctx.menu.select_keys : "";
   json += "\"selectKeys\":\"" + JsonEscape(select_keys) + "\",";
   json += "\"highlighted\":" + std::to_string(ctx.menu.highlighted_candidate_index) + ",";
@@ -466,6 +470,74 @@ napi_value GetContext(napi_env env, napi_callback_info /*info*/) {
   return MakeString(env, json);
 }
 
+// ---------------------------------------------------------------- getInput / caret
+//
+// 组合串与光标位置：面板要做「当前段高亮 + 点字符移动光标」时必须走这几条。
+// get_input 返回的指针归 librime 所有（不要 free）；set_caret_pos 无返回值。
+
+napi_value GetInput(napi_env env, napi_callback_info /*info*/) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (!EnsureReady()) {
+    return MakeString(env, "");
+  }
+  const char* input = Api()->get_input(g_session);
+  return MakeString(env, input != nullptr ? input : "");
+}
+
+napi_value GetCaretPos(napi_env env, napi_callback_info /*info*/) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (!EnsureReady()) {
+    napi_value zero = nullptr;
+    napi_create_int32(env, 0, &zero);
+    return zero;
+  }
+  size_t pos = Api()->get_caret_pos(g_session);
+  napi_value result = nullptr;
+  napi_create_int32(env, static_cast<int32_t>(pos), &result);
+  return result;
+}
+
+napi_value SetCaretPos(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value args[1] = {nullptr};
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+  int32_t pos = 0;
+  if (argc < 1 || !GetNumberArg(env, args[0], &pos) || pos < 0) {
+    napi_throw_type_error(env, nullptr, "setCaretPos(pos) requires a non-negative number");
+    return nullptr;
+  }
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (!EnsureReady()) {
+    return MakeBool(env, false);
+  }
+  Api()->set_caret_pos(g_session, static_cast<size_t>(pos));
+  return MakeBool(env, true);
+}
+
+napi_value SetInput(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value args[1] = {nullptr};
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+  if (argc < 1 || TypeOf(env, args[0]) != napi_string) {
+    napi_throw_type_error(env, nullptr, "setInput(text) requires a string");
+    return nullptr;
+  }
+  size_t len = 0;
+  if (napi_get_value_string_utf8(env, args[0], nullptr, 0, &len) != napi_ok) {
+    return MakeBool(env, false);
+  }
+  std::vector<char> buf(len + 1, '\0');
+  if (napi_get_value_string_utf8(env, args[0], buf.data(), buf.size(), &len) != napi_ok) {
+    return MakeBool(env, false);
+  }
+  std::string text(buf.data(), len);
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (!EnsureReady()) {
+    return MakeBool(env, false);
+  }
+  return MakeBool(env, Api()->set_input(g_session, text.c_str()) != 0);
+}
+
 // ---------------------------------------------------------------- getCommit
 
 napi_value GetCommit(napi_env env, napi_callback_info /*info*/) {
@@ -756,10 +828,16 @@ static napi_value ProbeLua(napi_env env, napi_callback_info info) {
   }
   const bool translator = rime::Registry::instance().Find("lua_translator") != nullptr;
   const bool filter = rime::Registry::instance().Find("lua_filter") != nullptr;
+  const bool processor = rime::Registry::instance().Find("lua_processor") != nullptr;
+  const bool segmentor = rime::Registry::instance().Find("lua_segmentor") != nullptr;
   std::string out = "translator=";
   out += translator ? "1" : "0";
   out += " filter=";
   out += filter ? "1" : "0";
+  out += " processor=";
+  out += processor ? "1" : "0";
+  out += " segmentor=";
+  out += segmentor ? "1" : "0";
   out += " engine=";
   out += already ? "1" : "0";
   return MakeString(env, out.c_str());
@@ -781,6 +859,10 @@ napi_property_descriptor desc[] = {
     {"schemaId", nullptr, SchemaId, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"getContext", nullptr, GetContext, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"getCommit", nullptr, GetCommit, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"getInput", nullptr, GetInput, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"getCaretPos", nullptr, GetCaretPos, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"setCaretPos", nullptr, SetCaretPos, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"setInput", nullptr, SetInput, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"selectCandidate", nullptr, SelectCandidate, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"selectCandidateOnCurrentPage", nullptr, SelectCandidateOnCurrentPage, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"clearComposition", nullptr, ClearComposition, nullptr, nullptr, nullptr, napi_default, nullptr},

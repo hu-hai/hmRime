@@ -147,6 +147,17 @@ const KEYCODE_PAGE_UP = 2068;
 const KEYCODE_PAGE_DOWN = 2069;
 const KEYCODE_SHIFT_LEFT = 2047;
 const KEYCODE_SHIFT_RIGHT = 2048;
+const KEYCODE_TAB = 2049;
+const KEYCODE_GRAVE = 2056;
+const KEYCODE_LEFT_BRACKET = 2059;
+const KEYCODE_RIGHT_BRACKET = 2060;
+const KEYCODE_BACKSLASH = 2061;
+const KEYCODE_SEMICOLON = 2062;
+const KEYCODE_APOSTROPHE = 2063;
+const KEYCODE_SLASH = 2064;
+const KEYCODE_MOVE_HOME = 2081;
+const KEYCODE_MOVE_END = 2082;
+const KEYCODE_INSERT = 2083;
 
 /**
  * X11 keysym：Delete（删除光标后一个字符）。
@@ -235,6 +246,9 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
   private enterConsumedAt: number = 0;
   /** 上一次「组合态提交」按键的真实 keyCode（回车与空格同码 2050 时靠它配对 keyUp） */
   private enterCode: number = 0;
+  /** 组合态 Tab 被消费的时刻/键码：连 keyUp 一起吃掉（同 Enter 的 300ms 配对） */
+  private tabConsumedAt: number = 0;
+  private tabCode: number = 0;
   /** 当前编辑框是否“按英文直通”处理（URI/邮箱类字段） */
   private asciiField: boolean = false;
   /** 上一次见过的 inputPattern：只在该字段类型变化时才推键盘层，避免把用户手点的「符」顶回去 */
@@ -459,6 +473,12 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
         this.enterCode = 0;
         return true;
       }
+      if (code === this.tabCode && this.tabConsumedAt > 0 && Date.now() - this.tabConsumedAt < 300) {
+        // 与 keyDown 配对：Tab 已在组合态被消费（走候选/按词移动），keyUp 不能再放给宿主
+        this.tabConsumedAt = 0;
+        this.tabCode = 0;
+        return true;
+      }
       return false;
     });
 
@@ -510,6 +530,8 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     this.openKeys.clear();
     this.openHandled.clear();
     this.openAt.clear();
+    this.tabConsumedAt = 0;
+    this.tabCode = 0;
   }
 
   private processThinKeyInner(code: number): boolean {
@@ -531,6 +553,14 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       this.enterCode = consumed ? code : 0;
       hilog.info(DOMAIN, TAG, 'enter keyDown code=%{public}d consumed=%{public}s preedit=%{public}d',
         code, String(consumed), RimeEngine.preeditLength());
+    }
+    if (sym === 0xFF09) {
+      // Tab：组合态由 selector 走 next_candidate（被消费），keyUp 也要配对吃掉；
+      // 非组合态返回 false 透传给宿主（Tab 焦点切换）。
+      this.tabConsumedAt = consumed ? Date.now() : 0;
+      this.tabCode = consumed ? code : 0;
+      hilog.info(DOMAIN, TAG, 'tab code=%{public}d composing=%{public}s consumed=%{public}s',
+        code, String(RimeEngine.preeditLength() > 0), String(consumed));
     }
     return consumed;
   }
@@ -1335,6 +1365,40 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     if (code === KEYCODE_PAGE_DOWN) {
       return XK_NEXT;
     }
+    if (code === KEYCODE_TAB) {
+      return 0xFF09; // XK_Tab
+    }
+    if (code === KEYCODE_MOVE_HOME) {
+      return 0xFF50; // XK_Home
+    }
+    if (code === KEYCODE_MOVE_END) {
+      return 0xFF57; // XK_End
+    }
+    if (code === KEYCODE_INSERT) {
+      return 0xFF63; // XK_Insert
+    }
+    // 常用标点：部分客户端只给 keyCode、不给 unicodeChar（见 toKeysym 的兜底注释）
+    if (code === KEYCODE_GRAVE) {
+      return 0x60;
+    }
+    if (code === KEYCODE_LEFT_BRACKET) {
+      return 0x5B;
+    }
+    if (code === KEYCODE_RIGHT_BRACKET) {
+      return 0x5D;
+    }
+    if (code === KEYCODE_BACKSLASH) {
+      return 0x5C;
+    }
+    if (code === KEYCODE_SEMICOLON) {
+      return 0x3B;
+    }
+    if (code === KEYCODE_APOSTROPHE) {
+      return 0x27;
+    }
+    if (code === KEYCODE_SLASH) {
+      return 0x2F;
+    }
     return -1;
   }
 
@@ -1345,8 +1409,19 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     // XK_Delete，退格被当成「删光标后一个字符」——真机 2026-12-11 17:12 复现）、
     // 8（BS 控制码，等价于退格）。
     if (uc !== undefined && uc > 0 && uc !== 0xFFFF) {
+      // 控制字符先映射成对应 keysym：直接把 9/13/27 当 keysym 送进引擎，librime 不认，
+      // 表现就是「Tab/回车/ESC 没反应」。
       if (uc === 8) {
         return XK_BACKSPACE;
+      }
+      if (uc === 9) {
+        return 0xFF09;
+      }
+      if (uc === 13) {
+        return XK_RETURN;
+      }
+      if (uc === 27) {
+        return XK_ESCAPE;
       }
       return uc;
     }
@@ -1360,7 +1435,11 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     // 没给 unicodeChar 的客户端（注入器、按物理键位转发的宿主）：用 keyCode 兜底。
     // 字母/数字/标点/方向键/翻页都在 keyCodeToSym 里——只在这里列一部分的话，
     // keyEvent 通道先拿到键却返回 -1（不消费），宿主收到一个键码什么都打不出来。
-    return this.keyCodeToSym(code);
+    const fallback: number = this.keyCodeToSym(code);
+    if (fallback >= 0) {
+      hilog.info(DOMAIN, TAG, 'keysym fallback code=%{public}d sym=%{public}d', code, fallback);
+    }
+    return fallback;
   }
 
   /**

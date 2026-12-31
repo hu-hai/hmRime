@@ -16,10 +16,12 @@ import { getContext as rimeContextJson } from 'libhmrime.so';
 import { display } from '@kit.ArkUI';
 import measure, { MeasureOptions } from '@ohos.measure';
 import { common } from '@kit.AbilityKit';
+import { util } from '@kit.ArkTS';
 import { skinById, nextSkinId, colorsOf, loadSkinId, saveSkinId, loadCustomSkins, SkinColors, recalledColors, adoptSharedColors, colorsSignature, refreshSkinsIfChanged, DEFAULT_BORDER_WIDTH } from '../../common/Skin';
 import {
   RimeEngine, panelStorage, KEY_LIMIT, KEY_FONT, KEY_DARK, KEY_SKIN, KEY_OPEN_SETTINGS, KEY_PREEDIT, KEY_CANDIDATES, KEY_HIGHLIGHTED, KEY_CURSOR, KEY_ASCII, KEY_COMMENTS, KEY_SHOW_COMMENT,
-  KEY_SIMPLIFIED, KEY_PUNCT, KEY_PAGE, KEY_LAST_PAGE, KEY_ERROR, KEY_LAYOUT
+  KEY_SIMPLIFIED, KEY_PUNCT, KEY_PAGE, KEY_LAST_PAGE, KEY_ERROR, KEY_LAYOUT,
+  KEY_SEL_START, KEY_SEL_END, KEY_COMPOSE_LEN
 } from '../../common/RimeEngine';
 import {
   currentSettings, settingsVersion, saveSettings, loadSettings, RimeSettings, DARK_AUTO, DARK_LIGHT, DARK_DARK
@@ -60,6 +62,23 @@ export interface PanelSelectKeys {
   selectKeys?: string;
 }
 
+/** 段内一个字符（保留逐字符点击定位） */
+interface PreeditChar {
+  text: string;
+  /** 该字符在 UTF-8 组合串里的字节起点（librime set_caret_pos 口径） */
+  byteStart: number;
+}
+
+/** 编码行的一个连续段：普通字符段 / 光标占位（不再做高亮底色） */
+interface PreeditRun {
+  /** 光标占位（渲染「|」） */
+  caret: boolean;
+  /** 段首字节偏移（光标段=光标位置） */
+  byteStart: number;
+  /** 段内字符；光标段为空 */
+  chars: PreeditChar[];
+}
+
 export function selectKeysFromContextJson(json: string): string {
   if (json.length === 0) {
     return '';
@@ -84,6 +103,10 @@ export function splitSelectKeys(keys: string): string[] {
 @Component
 struct CandidatePanel {
   @State preedit: string = '';
+  /** 当前段/光标（字节偏移，librime 口径）：分段高亮与点字符移动光标 */
+  @State selStart: number = 0;
+  @State selEnd: number = 0;
+  @State composeLen: number = 0;
   @State status: string = '';
   @State candRaw: string = '[]';
   @State commentRaw: string = '[]';
@@ -231,6 +254,9 @@ struct CandidatePanel {
     const cmt: string = panelStorage.get<string>(KEY_COMMENTS) ?? '[]';
     const show: boolean = panelStorage.get<boolean>(KEY_SHOW_COMMENT) ?? false;
     const h: number = panelStorage.get<number>(KEY_HIGHLIGHTED) ?? 0;
+    const selS: number = panelStorage.get<number>(KEY_SEL_START) ?? 0;
+    const selE: number = panelStorage.get<number>(KEY_SEL_END) ?? 0;
+    const compLen: number = panelStorage.get<number>(KEY_COMPOSE_LEN) ?? 0;
     const cur: number = panelStorage.get<number>(KEY_CURSOR) ?? 0;
     const asc: boolean = panelStorage.get<boolean>(KEY_ASCII) ?? false;
     const sim: boolean = panelStorage.get<boolean>(KEY_SIMPLIFIED) ?? true;
@@ -288,6 +314,7 @@ struct CandidatePanel {
     const changed: boolean = p !== this.preedit || c !== this.candRaw || cmt !== this.commentRaw || show !== this.showComment || h !== this.highlighted
       || cur !== this.cursor || asc !== this.ascii || sim !== this.simplified || pun !== this.punct
       || pg !== this.page || last !== this.lastPage || err !== this.errorText || lay !== this.layout
+      || selS !== this.selStart || selE !== this.selEnd || compLen !== this.composeLen
       || settingsChanged || skinBefore !== this.skinId || colorsChanged;
     if (!changed) {
       return;
@@ -306,10 +333,17 @@ struct CandidatePanel {
       this.hoverIdx = -1;
     }
     this.preedit = p;
+    if (selS !== this.selStart || selE !== this.selEnd || cur !== this.cursor) {
+      hilog.info(DOMAIN, TAG, 'preedit sel=[%{public}d,%{public}d] cursor=%{public}d',
+        selS, selE, cur);
+    }
     this.candRaw = c;
     this.commentRaw = cmt;
     this.showComment = show;
     this.highlighted = h;
+    this.selStart = selS;
+    this.selEnd = selE;
+    this.composeLen = compLen;
     this.cursor = cur;
     this.ascii = asc;
     this.simplified = sim;
@@ -437,13 +471,85 @@ struct CandidatePanel {
   }
 
   /** 组合串 + 光标（用 | 标记，librime 的 cursor 是串内位置） */
-  private preeditWithCaret(): string {
-    const n: number = this.preedit.length;
-    let c: number = this.cursor;
-    if (c < 0 || c > n) {
-      c = n;
+  /** UTF-8 字节偏移 → UTF-16 字符下标（到字符边界；越界钳到 0..len） */
+  private charIndexAtByte(s: string, byte: number): number {
+    if (byte <= 0 || s.length === 0) {
+      return 0;
     }
+    let acc: number = 0;
+    for (let i = 0; i < s.length; i++) {
+      acc += this.preeditByteLen(s.charAt(i));
+      if (acc >= byte) {
+        return i + 1;
+      }
+    }
+    return s.length;
+  }
+
+  private preeditWithCaret(): string {
+    // cursor 是 librime 的 UTF-8 字节偏移，不能直接当 UTF-16 下标（含中文时会错位）
+    const c: number = this.charIndexAtByte(this.preedit, this.cursor);
     return `${this.preedit.substring(0, c)}|${this.preedit.substring(c)}`;
+  }
+
+  /** 组合串 UTF-8 字节长度（光标是字节偏移） */
+  private preeditByteLen(s: string): number {
+    if (s.length === 0) {
+      return 0;
+    }
+    try {
+      return util.TextEncoder.create('utf-8').encodeInto(s).length;
+    } catch (e) {
+      return s.length;
+    }
+  }
+
+  /**
+   * 把组合串切成逐字符段：普通 / 当前段（hilited 浅底）/ 光标位置。
+   * 光标按 librime 的字节偏移对齐到字符边界；末尾越界时补一个空段显示「|」。
+   */
+  private preeditRuns(): PreeditRun[] {
+    const out: PreeditRun[] = [];
+    const s: string = this.preedit;
+    if (s.length === 0) {
+      return out;
+    }
+    const total: number = this.preeditByteLen(s);
+    const caret: number = Math.max(0, Math.min(this.cursor, total));
+    let byte: number = 0;
+    let caretPlaced: boolean = false;
+    let run: PreeditRun | null = null;
+    const pushCaret = (): void => {
+      const c: PreeditRun = { caret: true, byteStart: caret, chars: [] } as PreeditRun;
+      out.push(c);
+      caretPlaced = true;
+      run = null;
+    };
+    for (let i = 0; i < s.length; i++) {
+      const ch: string = s.charAt(i);
+      const start: number = byte;
+      const clen: number = this.preeditByteLen(ch);
+      byte = start + (clen > 0 ? clen : (ch.charCodeAt(0) < 0x80 ? 1 : 2));
+      if (!caretPlaced && start >= caret) {
+        pushCaret();
+      }
+      if (run === null) {
+        run = { caret: false, byteStart: start, chars: [] } as PreeditRun;
+        out.push(run);
+      }
+      run.chars.push({ text: ch, byteStart: start } as PreeditChar);
+    }
+    if (!caretPlaced) {
+      pushCaret();
+    }
+    return out;
+  }
+
+  /** 点编码行的某个字符：把光标移到该字符的字节起点 */
+  private moveCaretTo(byte: number): void {
+    const ok: boolean = RimeEngine.setCaretPos(byte);
+    hilog.info(DOMAIN, TAG, 'preedit caret click byte=%{public}d ok=%{public}s', byte, String(ok));
+    this.pull();
   }
 
   /** 宽字符按 1.02×字号、其它按 0.56×字号粗估（仅在测量 API 不可用时兜底） */
@@ -1244,12 +1350,44 @@ struct CandidatePanel {
               this.pull();
             })
         } else if (this.preedit.length > 0) {
-          Text(this.preeditWithCaret())
-            .fontSize(this.fontSize)
-            .fontColor(this.codeTextColor())
-            .maxLines(1)
+          Row({ space: 0 }) {
+            Scroll() {
+              Row({ space: 0 }) {
+                ForEach(this.preeditRuns(), (run: PreeditRun, ridx: number) => {
+                  if (run.caret) {
+                    Text('|')
+                      .fontSize(this.fontSize)
+                      .fontColor(this.codeTextColor())
+                      .height(this.fontSize * TEXT_BOX_RATIO)
+                      .lineHeight(this.fontSize * TEXT_BOX_RATIO)
+                  } else {
+                    Row({ space: 0 }) {
+                      ForEach(run.chars, (ch: PreeditChar, cidx: number) => {
+                        Text(ch.text)
+                          .fontSize(this.fontSize)
+                          .fontColor(this.codeTextColor())
+                          .height(this.fontSize * TEXT_BOX_RATIO)
+                          .lineHeight(this.fontSize * TEXT_BOX_RATIO)
+                          .onClick(() => this.moveCaretTo(ch.byteStart))
+                      }, (ch: PreeditChar, cidx: number) => `${ridx}-n${cidx}-${ch.text}-${ch.byteStart}`)
+                    }
+                    .height(this.fontSize * TEXT_BOX_RATIO)
+                  }
+                }, (run: PreeditRun, ridx: number) => `${ridx}-${run.caret ? 'k' : 't'}-${run.byteStart}-${run.caret ? '' : run.chars.map((c: PreeditChar) => c.text).join('')}`)
+              }
+              .constraintSize({ minWidth: '100%' })
+              .justifyContent(FlexAlign.Start)
+              .alignItems(VerticalAlign.Center)
+            }
+            .scrollable(ScrollDirection.Horizontal)
+            .scrollBar(BarState.Off)
+            .height(this.fontSize * TEXT_BOX_RATIO)
             .layoutWeight(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .clip(true)
+          }
+          .layoutWeight(1)
+          .justifyContent(FlexAlign.Start)
+          .alignItems(VerticalAlign.Center)
         } else {
           Text(this.status)
             .fontSize(11)
@@ -1285,6 +1423,7 @@ struct CandidatePanel {
             .accessibilityText('下一页')
             .onClick(() => this.goPage(false))
           }
+          .flexShrink(0)
         }
 
         }

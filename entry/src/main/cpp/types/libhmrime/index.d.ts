@@ -20,6 +20,11 @@ export interface Candidate {
 export interface RimeContext {
   preedit: string;
   cursor: number;
+  /** 组合串长度（字符数；旧版本缺失按 0） */
+  length?: number;
+  /** 当前段起止（高亮区间；旧版本缺失按 0） */
+  selStart?: number;
+  selEnd?: number;
   selectKeys: string;
   highlighted: number;
   page: number;
@@ -43,6 +48,14 @@ export const processKey: (keycode: number, mask: number) => boolean;
 export const getContext: () => string;
 /** 取已上屏文本，无则为空串 */
 export const getCommit: () => string;
+/** 当前组合串（librime get_input；未就绪为空串） */
+export const getInput: () => string;
+/** 当前光标位置（字节偏移；未就绪为 0） */
+export const getCaretPos: () => number;
+/** 设置光标位置（字节偏移），返回是否成功 */
+export const setCaretPos: (pos: number) => boolean;
+/** 直接设置组合串（高级接口，返回是否成功） */
+export const setInput: (text: string) => boolean;
 /** 选择候选词（index 是全局序号，跨页；面板请用 selectCandidateOnCurrentPage） */
 export const selectCandidate: (index: number) => boolean;
 /** 选择当前页内第 index 个候选（0-based；数字键/点选用这个，避免跨页偏移） */
