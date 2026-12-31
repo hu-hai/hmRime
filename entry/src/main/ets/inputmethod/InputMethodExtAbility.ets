@@ -30,6 +30,7 @@ import type { KeyDef } from '../common/KeyboardLayout';
 // RimeEngine 归 engine-data 所有，这里直接调原生 option 接口补上 live 路径。
 import { getOption, setOption } from 'libhmrime.so';
 import { loadSettings, saveSettings, persistSettings, subscribeSettings, settingsVersion, RimeSettings, requestSettings, publishSnapshot, subscribeSettingsRequest } from '../common/Settings';
+import { writeDeployStatus } from '../common/DeployStatus';
 import {
   RimeEngine, CandidatePage, initPanelState, panelStorage, KEY_STATUS, KEY_STATUS_HIDDEN, KEY_ERROR,
   XK_BACKSPACE, XK_RETURN, XK_ESCAPE, XK_LEFT, XK_UP, XK_RIGHT, XK_DOWN, XK_PRIOR, XK_NEXT,
@@ -2737,24 +2738,38 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     if (!deploy && !reset && !clear) {
       return;
     }
+    const seq: number = reset ? (s.resetSeq ?? 0)
+      : (clear ? (s.clearSeq ?? 0) : (s.deploySeq ?? 0));
     if (this.maintenanceBusy) {
       hilog.warn(DOMAIN, TAG, 'maintenance busy, request dropped: deploy=%{public}s reset=%{public}s',
         String(deploy), String(reset));
+      writeDeployStatus(this.context, {
+        seq: seq, state: 'error', message: 'maintenance busy', updated: Date.now()
+      });
       return;
     }
     this.maintenanceBusy = true;
-    hilog.info(DOMAIN, TAG, 'maintenance start deploy=%{public}s reset=%{public}s clear=%{public}s',
-      String(deploy), String(reset), String(clear));
+    hilog.info(DOMAIN, TAG, 'maintenance start deploy=%{public}s reset=%{public}s clear=%{public}s seq=%{public}d',
+      String(deploy), String(reset), String(clear), seq);
+    writeDeployStatus(this.context, {
+      seq: seq, state: 'running', message: '部署中', updated: Date.now()
+    });
     const task: Promise<void> = reset
       ? RimeEngine.runResetAll(this.context)
       : (clear ? RimeEngine.runResetUser(this.context) : RimeEngine.runRedeploy(this.context));
     task.then(() => {
-      hilog.info(DOMAIN, TAG, 'maintenance done');
+      hilog.info(DOMAIN, TAG, 'maintenance done seq=%{public}d', seq);
       // 维护会重建 build：回到会话时必须把「用户设置」重新打回引擎，
       // 否则会退回数据默认值（page_size=9、simplifier 关闭 → 繁体），表现为"重新部署后配置变了"。
       this.reapplySettingsAfterMaintenance();
+      writeDeployStatus(this.context, {
+        seq: seq, state: 'done', message: '部署完成', updated: Date.now()
+      });
     }).catch((e: Error) => {
       hilog.error(DOMAIN, TAG, 'maintenance failed: %{public}s', e.message);
+      writeDeployStatus(this.context, {
+        seq: seq, state: 'error', message: e.message, updated: Date.now()
+      });
     }).finally(() => {
       this.maintenanceBusy = false;
     });

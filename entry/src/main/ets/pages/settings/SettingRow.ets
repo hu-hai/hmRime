@@ -60,7 +60,10 @@ export struct SettingsNavItem {
 export struct PcRow {
   @Prop label: string = '';
   @Prop hint: string = '';
+  @Prop desc: string = '';
   @Prop danger: boolean = false;
+  /** 纯展示行保持 false，不占 Tab；含控件的行由控件自己接焦点 */
+  @Prop rowFocusable: boolean = false;
   @State hovered: boolean = false;
   @State focused: boolean = false;
   @BuilderParam trailing: () => void;
@@ -69,12 +72,24 @@ export struct PcRow {
     // 外层只负责内缩留白，hover/焦点背景落在内层，形成"卡片里浮一条高亮"
     Row() {
       Row() {
-        Text(this.label)
-          .fontSize($r('sys.float.ohos_id_text_size_body1'))
-          .fontColor(this.danger ? $r('sys.color.warning') : $r('sys.color.font_primary'))
-          .layoutWeight(1)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Column({ space: 2 }) {
+          Text(this.label)
+            .fontSize($r('sys.float.ohos_id_text_size_body1'))
+            .fontColor(this.danger ? $r('sys.color.warning') : $r('sys.color.font_primary'))
+            .width('100%')
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          if (this.desc.length > 0) {
+            Text(this.desc)
+              .fontSize($r('sys.float.ohos_id_text_size_caption'))
+              .fontColor($r('sys.color.font_secondary'))
+              .width('100%')
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
         if (this.hint.length > 0) {
           Text(this.hint)
             .fontSize($r('sys.float.ohos_id_text_size_body2'))
@@ -84,16 +99,23 @@ export struct PcRow {
         this.trailing()
       }
       .width('100%')
-      .height(44)
-      .padding({ left: $r('sys.float.padding_level6'), right: $r('sys.float.padding_level6') })
+      .constraintSize({ minHeight: this.desc.length > 0 ? 56 : 44 })
+      .padding({
+        left: $r('sys.float.padding_level6'),
+        right: $r('sys.float.padding_level6'),
+        top: this.desc.length > 0 ? 8 : 0,
+        bottom: this.desc.length > 0 ? 8 : 0
+      })
       .borderRadius($r('sys.float.corner_radius_level8'))
+      .backgroundColor(this.hovered ? $r('sys.color.interactive_hover') : Color.Transparent)
       .border({ width: this.focused ? 2 : 0, color: $r('sys.color.comp_background_emphasize'), radius: $r('sys.float.corner_radius_level8') })
-      .focusable(true)
+      .onHover((isHover: boolean) => { this.hovered = isHover; })
+      .focusable(this.rowFocusable)
       .onFocus(() => { this.focused = true; })
       .onBlur(() => { this.focused = false; })
     }
     .width('100%')
-    .height(48)
+    .constraintSize({ minHeight: this.desc.length > 0 ? 60 : 48 })
     .padding({ left: ROW_INSET, right: ROW_INSET, top: 2, bottom: 2 })
   }
 }
@@ -103,6 +125,7 @@ export struct PcRow {
 export struct PcLinkRow {
   @Prop label: string = '';
   @Prop value: string = '';
+  @Prop desc: string = '';
   @Prop danger: boolean = false;
   @Prop chevron: boolean = true;
   onTap: () => void = () => {};
@@ -112,16 +135,28 @@ export struct PcLinkRow {
   build() {
     Row() {
       Row() {
-        Text(this.label)
-          .fontSize($r('sys.float.ohos_id_text_size_body1'))
-          .fontColor(this.danger ? $r('sys.color.warning') : $r('sys.color.font_primary'))
-          .layoutWeight(1)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Column({ space: 2 }) {
+          Text(this.label)
+            .fontSize($r('sys.float.ohos_id_text_size_body1'))
+            .fontColor(this.danger ? $r('sys.color.warning') : $r('sys.color.font_primary'))
+            .width('100%')
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          if (this.desc.length > 0) {
+            Text(this.desc)
+              .fontSize($r('sys.float.ohos_id_text_size_caption'))
+              .fontColor($r('sys.color.font_secondary'))
+              .width('100%')
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
         if (this.value.length > 0) {
           Text(this.value)
             .fontSize($r('sys.float.ohos_id_text_size_body2'))
-            .fontColor(this.danger ? $r('sys.color.warning') : $r('sys.color.font_secondary'))
+            .fontColor($r('sys.color.font_secondary'))
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .margin({ left: $r('sys.float.padding_level4') })
@@ -138,10 +173,15 @@ export struct PcLinkRow {
         }
       }
       .width('100%')
-      .height(44)
-      .padding({ left: $r('sys.float.padding_level6'), right: $r('sys.float.padding_level6') })
+      .constraintSize({ minHeight: this.desc.length > 0 ? 56 : 44 })
+      .padding({
+        left: $r('sys.float.padding_level6'),
+        right: $r('sys.float.padding_level6'),
+        top: this.desc.length > 0 ? 8 : 0,
+        bottom: this.desc.length > 0 ? 8 : 0
+      })
       .borderRadius($r('sys.float.corner_radius_level8'))
-      .backgroundColor((this.hovered && this.chevron) ? $r('sys.color.interactive_hover') : Color.Transparent)
+      .backgroundColor(this.hovered ? $r('sys.color.interactive_hover') : Color.Transparent)
       .border({ width: this.focused ? 2 : 0, color: $r('sys.color.comp_background_emphasize'), radius: $r('sys.float.corner_radius_level8') })
       .onHover((isHover: boolean) => { this.hovered = isHover; })
       .focusable(true)
@@ -150,7 +190,7 @@ export struct PcLinkRow {
       .onClick(() => { this.onTap(); })
     }
     .width('100%')
-    .height(48)
+    .constraintSize({ minHeight: this.desc.length > 0 ? 60 : 48 })
     .padding({ left: ROW_INSET, right: ROW_INSET, top: 2, bottom: 2 })
   }
 }
@@ -183,8 +223,10 @@ struct Chip {
     Text(this.label)
       .fontSize($r('sys.float.ohos_id_text_size_body2'))
       .fontColor(this.on ? $r('sys.color.font_on_primary') : $r('sys.color.font_secondary'))
-      .height(28)
+      .height(32)
       .padding({ left: $r('sys.float.padding_level4'), right: $r('sys.float.padding_level4') })
+      // 视觉 32vp，命中区扩到 40vp（上下各 -4）不改变行布局
+      .responseRegion({ x: 0, y: -4, width: '100%', height: 40 })
       .borderRadius($r('sys.float.corner_radius_level4'))
       .textAlign(TextAlign.Center)
       .backgroundColor(this.on ? $r('sys.color.comp_background_emphasize') :

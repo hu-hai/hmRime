@@ -46,7 +46,7 @@ import { inputMethod } from '@kit.IMEKit';
 // 设置页的行组件（hover + focusable + 焦点描边；危险操作红字）在 pages/settings/ 下
 import { PcRow, PcLinkRow, SegChips, SettingsNavItem } from './settings/SettingRow';
 import { SkinPreview } from './settings/SkinPreview';
-// 定制目录的界面 API（engine-data，22eedf2）：路径只能是扩展进程视角，设置页不自己拼
+// 高级配置的界面 API（engine-data，22eedf2）：路径只能是扩展进程视角，设置页不自己拼
 import {
   customDirView as customDirViewApi,
   listCustomFiles as listCustomFilesApi,
@@ -55,6 +55,7 @@ import {
   exportCustomDirToDownload
 } from '../common/CustomDir';
 import { AuxTableInfo, AuxActionResult, AuxImportResult, listAuxTables, readAuxTable, importAuxTable, saveAuxTable, deleteAuxTable, applyAuxDictSetting } from '../common/AuxCode';
+import { DeployStatus, readDeployStatus } from '../common/DeployStatus';
 
 const DOMAIN = 0x0A21;
 const TAG = 'HmRime/SettingsPage';
@@ -65,9 +66,16 @@ const APP_VERSION_FALLBACK = '1.0.0';
 interface ManifestData {
   dataVersion?: string;
 }
+/** 帮助页「概念说明」一行 */
+interface HelpConcept {
+  name: string;
+  what: string;
+  where: string;
+  when: string;
+}
 /** 启用与排障子页的步骤文案（「复制启用步骤」原样复制这一段） */
 const GUIDE_STEPS: string = '1. 打开系统「设置 → 输入法」；\n' +
-  '2. 在输入法列表启用「橙子Rime输入法」；\n' +
+  '2. 在输入法列表启用「橙子输入法」；\n' +
   '3. 切换为当前输入法，在任意输入框聚焦；屏幕出现「中 / Ω / ⚙」状态条即表示生效。\n' +
   '4. 备注：基础访问模式限制剪贴板等能力，需要时在系统输入法设置里切换「完整体验模式」。';
 
@@ -114,7 +122,7 @@ struct Settings {
   @State guideHint: string = '';
   /** imeChange 监听只注册一次 */
   private imeWatchBound: boolean = false;
-  /** 定制目录子页：文件清单 / 当前文件 / 只读内容（改 yaml 后点「重新载入」刷新） */
+  /** 高级配置子页：文件清单 / 当前文件 / 只读内容（改 yaml 后点「重新载入」刷新） */
   @State customFiles: string[] = [];
   @State selectedFile: string = '';
   @State fileContent: string = '';
@@ -135,6 +143,17 @@ struct Settings {
   @State auxEditName: string = '';
   @State auxEditText: string = '';
   @State auxHint: string = '';
+  /** 有改动尚未确认部署生效 */
+  @State pendingDeploy: boolean = false;
+  /** 部署请求已发出、短暂显示进行中 */
+  @State deploying: boolean = false;
+  /** 部署完成后短暂显示成功态 */
+  @State deployDone: boolean = false;
+  /** 真实部署失败原因 */
+  @State deployError: string = '';
+  private deployTimer: number = -1;
+  private deployPollTimer: number = -1;
+  private deploySeqWanted: number = -1;
   /** 模糊音分组（规范串，空 = 关闭） */
   @State fuzzyGroups: string = '';
   /** 模糊音开关改完后等扩展进程重新部署：期间禁用全部开关，定时复位（不假进度） */
@@ -149,7 +168,7 @@ struct Settings {
   private ctx: common.Context = getContext(this) as common.Context;
   /** 模糊音部署宽容期的复位定时器（-1 = 没有定时器） */
   private fuzzyTimer: number = -1;
-  /** 用户词典互导：用户粘贴的官方文本 + 最近一次结果 */
+  /** 用户词互导：用户粘贴的官方文本 + 最近一次结果 */
   @State importText: string = '';
   @State userDictHint: string = '';
   /** 输入方案列表（含导入的外部方案；空则回落到内置 SCHEMAS） */
@@ -171,7 +190,7 @@ struct Settings {
   @State importHint: string = '';
   /** 当前方案词库状态（默认 / 已合并 N 个 / 已替换），与「词库」子页共用 */
   @State dictStatus: string = '默认';
-  /** rime-user 下可应用的自定义词库 */
+  /** rime-user 下可应用的基础词库 */
   @State importedDicts: ImportedDict[] = [];
   /** 当前方案的词库应用元数据（null = 默认） */
   @State dictMeta: DictApplyMeta | null = null;
@@ -188,7 +207,7 @@ struct Settings {
   @State aboutHint: string = '';
   /** 引擎组件自检结果（lua 插件是否注册），只用于诊断，不改任何行为 */
   @State luaProbe: string = '检测中…';
-  /** 卡片内的展开面板（皮肤 / 用户词典 / 短语 / 许可全文） */
+  /** 卡片内的展开面板（皮肤 / 用户词 / 短语 / 许可全文） */
   @State showSkins: boolean = false;
   @State showUserDict: boolean = false;
   @State showPhrases: boolean = false;
@@ -203,6 +222,20 @@ struct Settings {
   private pathStack: NavPathStack = new NavPathStack();
   private readonly navLabels: string[] = ['方案与词库', '输入', '外观', '数据', '关于'];
   private readonly navKeys: string[] = ['cat0', 'cat1', 'cat2', 'cat3', 'cat4'];
+  private readonly helpConcepts: HelpConcept[] = [
+    { name: '输入方案', what: 'Rime 的 .schema.yaml 方案，决定拼音/双拼等输入规则',
+      where: '「输入方案」页导入或切换', when: '切换/导入后部署完成生效' },
+    { name: '基础词库', what: '方案的 .dict.yaml 词库，提供候选词',
+      where: '「基础词库」页合并/替换/恢复', when: '应用后重新部署约几秒' },
+    { name: '用户词', what: '打字学习到的词（.userdb）',
+      where: '「用户词」页导出/导入/清空', when: '导入或清空后重新部署' },
+    { name: '自定义短语', what: '固定的输入→输出映射',
+      where: '「自定义短语」页编辑', when: '保存后重新部署' },
+    { name: '辅助码', what: '按 ; 用辅助码筛选候选，;; 不学习',
+      where: '「辅助码」页开关、选表、编辑或导入', when: '切换后重新部署' },
+    { name: '高级配置', what: '直接覆盖默认配置的 .custom.yaml',
+      where: '「数据 → 高级配置」页', when: '导入/编辑后点重新部署' }
+  ];
 
   aboutToAppear(): void {
     this.appVersion = this.readVersionName();
@@ -224,7 +257,7 @@ struct Settings {
       const setting: inputMethod.InputMethodSetting = inputMethod.getSetting();
       setting.on('imeChange', (prop: inputMethod.InputMethodProperty) => {
         const s: string = JSON.stringify(prop);
-        this.currentIme = s.indexOf('org.hmrime.ime') >= 0 ? '橙子Rime 输入法' : '其他输入法';
+        this.currentIme = s.indexOf('org.hmrime.ime') >= 0 ? '橙子输入法' : '其他输入法';
       });
     } catch (e) {
       hilog.warn(DOMAIN, TAG, 'imeChange watch failed: %{public}s', (e as Error).message);
@@ -260,7 +293,7 @@ struct Settings {
   private openGuide(): void {
     this.guideHint = '';
     this.loadGuideStatus();
-    this.openSub('guide');
+    this.openSub('help');
   }
 
   /** 设置页各处「复制」统一走系统粘贴板（无权限申请） */
@@ -291,7 +324,8 @@ struct Settings {
       '当前方案：' + this.currentSchemaDisplay(),
       '候选数：' + this.candidateLimit,
       '字号：' + this.fontSize,
-      '全角状态：' + (this.fullShape ? '全角' : '半角')
+      '全角状态：' + (this.fullShape ? '全角' : '半角'),
+      'Lua 自检：' + this.luaProbe
     ].join('\n');
   }
 
@@ -361,7 +395,7 @@ struct Settings {
   }
 
   /**
-   * 定制目录（扩展进程视角）绝对路径：统一由 common/CustomDir.customDirView() 给出，
+   * 高级配置（扩展进程视角）绝对路径：统一由 common/CustomDir.customDirView() 给出，
    * 设置页不自己拼 /data/storage/... 绝对路径。接口异常时返回空串，卡片显示提示文案。
    */
   private customDirView(): string {
@@ -553,11 +587,94 @@ struct Settings {
       this.confirmApplyDict(report.dicts[0]);
     } else if (report.dicts.length > 1) {
       this.dictHint = `已导入 ${report.dicts.length} 个词库，请在『词库』页选择应用`;
-      this.toast(this.dictHint);
+      this.notify(this.dictHint);
+    } else {
+      if (report.schemas.length > 0) {
+        this.markDeploy();
+      }
+      this.notify(this.importHint);
     }
   }
 
-  // ------------------------------------------------------------ 自定义词库：状态 / 列表 / 应用
+  /** 统一文档选择器：只选指定后缀，最多 1 个文件 */
+  private async pickUris(suffixes: string[]): Promise<string[]> {
+    const view = new picker.DocumentViewPicker(this.ctx);
+    const options = new picker.DocumentSelectOptions();
+    options.maxSelectNumber = 1;
+    options.fileSuffixFilters = suffixes;
+    return await view.select(options);
+  }
+
+  /** 输入方案导入：纯词库文件引导去基础词库，不自动切换 */
+  private async importSchemePackage(): Promise<void> {
+    this.importHint = '请选择文件…';
+    let uris: string[] = [];
+    try {
+      uris = await this.pickUris(['zip', 'yaml']);
+    } catch (e) {
+      this.importHint = '打开文件选择器失败：' + (e as Error).message;
+      this.notify(this.importHint, false);
+      return;
+    }
+    if (uris.length === 0) {
+      this.importHint = '已取消';
+      return;
+    }
+    this.importHint = '导入中…';
+    const report: ImportReport = await importSchemeFiles(this.ctx, uris);
+    this.importHint = report.message + (report.missing.length > 0 ? '\n' + report.missing.join('\n') : '');
+    this.loadWordBank();
+    if (report.dicts.length > 0 && report.schemas.length === 0) {
+      this.importHint = '这是词库文件，请到 方案与词库 → 基础词库 导入';
+      this.notify(this.importHint, false);
+      return;
+    }
+    this.refreshSchemas();
+    if (report.schemas.length > 0) {
+      this.markDeploy();
+    }
+    if (report.dicts.length > 1) {
+      this.dictHint = `已导入 ${report.dicts.length} 个词库，请在『基础词库』页选择应用`;
+      this.notify(this.dictHint);
+      return;
+    }
+    this.notify(report.message);
+  }
+
+  /** 基础词库导入：没有 .dict.yaml 时引导去输入方案/辅助码页 */
+  private async importBaseDict(): Promise<void> {
+    this.dictHint = '请选择文件…';
+    let uris: string[] = [];
+    try {
+      uris = await this.pickUris(['zip', 'yaml']);
+    } catch (e) {
+      this.dictHint = '打开文件选择器失败：' + (e as Error).message;
+      this.notify(this.dictHint, false);
+      return;
+    }
+    if (uris.length === 0) {
+      this.dictHint = '已取消';
+      return;
+    }
+    this.dictHint = '导入中…';
+    const report: ImportReport = await importSchemeFiles(this.ctx, uris);
+    this.dictHint = report.message;
+    if (report.dicts.length === 0) {
+      this.dictHint = '未发现 .dict.yaml，这是输入方案/辅助码？请到对应页面';
+      this.notify(this.dictHint, false);
+      return;
+    }
+    this.refreshSchemas();
+    this.loadWordBank();
+    if (report.dicts.length === 1) {
+      this.confirmApplyDict(report.dicts[0]);
+    } else {
+      this.dictHint = `已导入 ${report.dicts.length} 个词库，请在列表中选择应用`;
+      this.notify(this.dictHint);
+    }
+  }
+
+  // ------------------------------------------------------------ 基础词库：状态 / 列表 / 应用
 
   /** 只刷新当前方案的词库状态（切方案、reload 后调用） */
   private refreshDictStatus(): void {
@@ -605,8 +722,11 @@ struct Settings {
   private applyDict(file: string, mode: string): void {
     const r = applyImportedDict(this.ctx, this.schemaId, file, mode);
     this.dictHint = r.ok ? r.message + '（首次编译约几秒）' : r.message;
+    if (r.ok) {
+      this.markDeploy();
+    }
     this.loadWordBank();
-    this.toast(this.dictHint);
+    this.notify(this.dictHint, r.ok);
   }
 
   private confirmReplaceDict(d: ImportedDict): void {
@@ -625,7 +745,7 @@ struct Settings {
   private confirmRestoreDict(): void {
     AlertDialog.show({
       title: '恢复默认词库？',
-      message: '将移除当前方案的自定义词库补丁并重新部署，恢复为方案自带词库。',
+      message: '将移除当前方案的基础词库补丁并重新部署，恢复为方案自带词库。',
       primaryButton: { value: '取消', action: () => {} },
       secondaryButton: {
         value: '恢复',
@@ -633,8 +753,11 @@ struct Settings {
         action: () => {
           const ok: boolean = restoreSchemaDict(this.ctx, this.schemaId);
           this.dictHint = ok ? '已恢复默认词库，正在重新部署' : '恢复失败，请重试';
+          if (ok) {
+            this.markDeploy();
+          }
           this.loadWordBank();
-          this.toast(this.dictHint);
+          this.notify(this.dictHint, ok);
         }
       }
     });
@@ -686,13 +809,14 @@ struct Settings {
     const r: ConfigImportResult = importConfigFile(this.ctx, uris[0], name);
     this.configHint = r.message;
     if (!r.ok) {
+      this.notify(this.configHint, false);
       return;
     }
     if (r.kind === 'skin') {
       // 皮肤配置不需要重新部署：面板/设置页每次显示都按文件重读
       this.reloadSkins();
       this.skinHint = `已导入皮肤配置 ${r.name}（${r.path}）`;
-      this.toast(r.message);
+      this.notify(r.message);
       return;
     }
     // 导入的可能是 default.custom.yaml：先让内存设置跟上文件（force 绕过「内容没变」缓存），
@@ -701,7 +825,8 @@ struct Settings {
     this.reload();
     const msg: string = r.message.length > 0 ? r.message : `已导入 ${r.name}，正在重新部署`;
     this.apply(this.next(7, 0), msg);
-    this.toast(msg);
+    this.markDeploy();
+    this.notify(msg);
   }
 
   /** Toast 只是锦上添花：部分窗口上下文里 showToast 会抛，不能因此中断导入流程 */
@@ -713,12 +838,85 @@ struct Settings {
     }
   }
 
+  /** 操作结果统一出口：成功/失败都给 Toast */
+  private notify(msg: string, ok: boolean = true): void {
+    this.toast(msg.length > 0 ? msg : (ok ? '已完成' : '操作失败'));
+  }
+
+  /**
+   * 启动一次真实部署监控：扩展进程在 runMaintenance 里写 deploy-status.json，
+   * 这里按当前 deploySeq 轮询到 done/error 才算结束。
+   */
+  private markDeploy(): void {
+    if (this.deployPollTimer >= 0) {
+      clearInterval(this.deployPollTimer);
+      this.deployPollTimer = -1;
+    }
+    if (this.deployTimer >= 0) {
+      clearTimeout(this.deployTimer);
+      this.deployTimer = -1;
+    }
+    let seq: number = 0;
+    try {
+      seq = loadSettings(this.ctx, true).deploySeq ?? 0;
+    } catch (e) {
+      seq = 0;
+    }
+    this.deploySeqWanted = seq;
+    this.deployDone = false;
+    this.deployError = '';
+    this.pendingDeploy = true;
+    this.deploying = true;
+    const started: number = Date.now();
+    this.deployPollTimer = setInterval(() => {
+      const st: DeployStatus | null = readDeployStatus(this.ctx);
+      if (st !== null && st.seq >= seq) {
+        if (st.state === 'done') {
+          this.finishDeploy(true, '部署完成，可以输入了');
+          return;
+        }
+        if (st.state === 'error') {
+          this.finishDeploy(false, st.message.length > 0 ? st.message : '部署失败');
+          return;
+        }
+      }
+      if (Date.now() - started > 30000) {
+        this.finishDeploy(false, '部署超时：请到数据页重新部署或查看排障');
+      }
+    }, 300);
+  }
+
+  private finishDeploy(ok: boolean, message: string): void {
+    if (this.deployPollTimer >= 0) {
+      clearInterval(this.deployPollTimer);
+      this.deployPollTimer = -1;
+    }
+    this.deploying = false;
+    this.pendingDeploy = false;
+    if (!ok) {
+      this.deployDone = false;
+      this.deployError = message;
+      this.notify(message, false);
+      return;
+    }
+    this.deployError = '';
+    this.deployDone = true;
+    this.notify(message, true);
+    if (this.deployTimer >= 0) {
+      clearTimeout(this.deployTimer);
+    }
+    this.deployTimer = setTimeout(() => {
+      this.deployDone = false;
+      this.deployTimer = -1;
+    }, 1800);
+  }
+
   /**
    * 维护动作（部署 / 重置 / 清空学习记录）都必须在扩展进程执行：
    * 设置窗口与扩展是两个沙箱，这里写文件、那里看不到，所以只递增请求序号，
    * 由扩展收到设置事件后执行，避免"点了没反应"。
    */
-  /** 发起一次用户词典请求：op = export | import | backup（扩展进程执行） */
+  /** 发起一次用户词请求：op = export | import | backup（扩展进程执行） */
   private requestUserDict(op: string): void {
     const ctx: common.Context = getContext(this) as common.Context;
     const req: UserDictRequest = new UserDictRequest();
@@ -782,7 +980,19 @@ struct Settings {
     };
     const ok: boolean = saveSettings(this.ctx, next);
     rememberSkinColors(this.ctx, next.skin);
-    this.hint = ok ? '已请求输入法进程执行，稍候在候选窗看进度' : '保存失败';
+    if (kind === 'redeploy') {
+      if (ok) {
+        this.markDeploy();
+        this.hint = '正在应用更改…';
+        this.notify(this.hint);
+      } else {
+        this.hint = '部署请求保存失败';
+        this.notify(this.hint, false);
+      }
+    } else {
+      this.hint = ok ? '已请求输入法进程执行，稍候在候选窗看进度' : '保存失败';
+      this.notify(this.hint, ok);
+    }
     hilog.info(DOMAIN, TAG, 'maintain %{public}s deploy=%{public}d reset=%{public}d clear=%{public}d',
       kind, next.deploySeq ?? 0, next.resetSeq ?? 0, next.clearSeq ?? 0);
   }
@@ -886,15 +1096,15 @@ struct Settings {
   }
 
   /**
-   * 打开定制目录：沙箱目录文件管理器进不去，所以由 CustomDir 自动把 yaml/txt 导出到
+   * 打开高级配置：沙箱目录文件管理器进不去，所以由 CustomDir 自动把 yaml/txt 导出到
    * `Download/<包名>/`（不再弹目录选择器），拿到该目录 uri 后拉起文件管理器定位过去。
-   * 用户在那里改完，回本页点「导入」把文件搬回定制目录，再点「重新部署」生效。
+   * 用户在那里改完，回本页点「导入」把文件搬回高级配置，再点「重新部署」生效。
    */
   private async openCustomDirInFileManager(): Promise<void> {
     try {
       const dirUri: string = await exportCustomDirToDownload();
       if (!dirUri) {
-        this.hint = '导出定制目录失败，稍后再试';
+        this.hint = '导出高级配置失败，稍后再试';
         return;
       }
       // 设置页挂在主 UIAbility 上，startAbility 只有 UIAbilityContext 才有，基类 Context 没有
@@ -932,7 +1142,7 @@ struct Settings {
           return;
         }
       }
-      this.hint = '已导出到「下载/hmRime」并打开；改完点「导入」把文件搬回定制目录，再点「重新部署」才生效';
+      this.hint = '已导出到「下载/hmRime」并打开；改完点「导入」把文件搬回高级配置，再点「重新部署」才生效';
     } catch (e) {
       hilog.warn(DOMAIN, TAG, 'open custom dir failed: %{public}s', (e as Error).message);
       this.hint = '打开文件管理器失败';
@@ -950,7 +1160,7 @@ struct Settings {
     }
   }
 
-  /** 查看定制目录下的文件：弹窗列表，点文件名只读预览内容（.yaml/.txt，名称升序） */
+  /** 查看高级配置下的文件：弹窗列表，点文件名只读预览内容（.yaml/.txt，名称升序） */
   /** 打开「查看文件」子页：左列表选文件、右内容只读预览；空目录只提示不跳转 */
   private viewCustomFiles(): void {
     let names: string[] = [];
@@ -968,6 +1178,66 @@ struct Settings {
     this.selectedFile = names[0];
     this.loadCustomFile(names[0]);
     this.openSub('customdir');
+  }
+
+  /** 从数据页进入高级配置：先刷新文件列表，避免直接 openSub 后左栏为空 */
+  private openCustomDirPanel(): void {
+    this.reloadCustomFileList();
+    this.openSub('customdir');
+  }
+
+  /** 重新扫描高级配置目录；空目录清空预览，有文件时保持/选中首项 */
+  private reloadCustomFileList(): void {
+    let names: string[] = [];
+    try {
+      names = listCustomFilesApi();
+    } catch (e) {
+      this.hint = '读取目录失败：' + (e as Error).message;
+      return;
+    }
+    this.customFiles = names;
+    if (names.length === 0) {
+      this.selectedFile = '';
+      this.fileContent = '';
+      this.fileNote = '';
+      this.fileErr = '';
+      this.hint = '目录里还没有文件，可先点「生成示例」';
+      return;
+    }
+    if (names.indexOf(this.selectedFile) < 0) {
+      this.selectedFile = names[0];
+    }
+    this.loadCustomFile(this.selectedFile);
+  }
+
+  private copyCustomDirPath(): void {
+    const dir: string = this.customDirView();
+    if (dir.length === 0) {
+      this.hint = '高级配置目录未统一，请联系开发者';
+      return;
+    }
+    try {
+      const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, dir);
+      pasteboard.getSystemPasteboard().setData(data).then(() => {
+        this.hint = '已复制路径';
+      }).catch((e: Error) => {
+        this.hint = '复制失败：' + e.message;
+      });
+    } catch (e) {
+      this.hint = '复制失败：' + (e as Error).message;
+    }
+  }
+
+  /** Lua 自检人类可读文本；原始 translator=... 只进复制诊断文本 */
+  private luaStatusText(): string {
+    const s: string = this.luaProbe;
+    if (s.indexOf('检测') >= 0) {
+      return s;
+    }
+    if (s.indexOf('translator=1') >= 0 && s.indexOf('filter=1') >= 0) {
+      return '可用';
+    }
+    return '当前环境不支持';
   }
 
   /** 文件名白名单：只收 .yaml/.txt，名称里出现 / \ .. 一律拒绝（路径穿越） */
@@ -1043,7 +1313,7 @@ struct Settings {
     }
   }
 
-  /** 导入：复用文档选择器，把 .yaml/.yml/.json 复制进定制目录（同名直接覆盖） */
+  /** 导入：复用文档选择器，把 .yaml/.yml/.json 复制进高级配置（同名直接覆盖） */
   private importCustomYaml(): Promise<void> {
     const dir: string = this.customDirView();
     if (dir.length === 0) {
@@ -1075,14 +1345,14 @@ struct Settings {
           hilog.warn(DOMAIN, TAG, 'import custom file failed: %{public}s', (e as Error).message);
         }
       }
-      this.hint = copied > 0 ? `已导入 ${copied} 个文件到定制目录，点「重新部署」生效` : '导入失败：文件没读进来';
+      this.hint = copied > 0 ? `已导入 ${copied} 个文件到高级配置，点「重新部署」生效` : '导入失败：文件没读进来';
     }).catch((e: Error) => {
       this.hint = '导入失败：' + e.message;
     });
   }
 
   /**
-   * 导出：先由扩展进程把定制目录打成 zip（沙箱内），再用保存选择器让用户选位置并拷贝。
+   * 导出：先由扩展进程把高级配置打成 zip（沙箱内），再用保存选择器让用户选位置并拷贝。
    * 不加 READ_WRITE_DOWNLOAD_DIRECTORY 权限（保持 0 权限），取消选择静默不报错。
    */
   private exportCustomZip(): void {
@@ -1095,7 +1365,7 @@ struct Settings {
       zipPath = await exportCustomZipApi();
     } catch (e) {
       const msg: string = (e as Error).message;
-      this.hint = msg.indexOf('empty') >= 0 ? '定制目录为空，没有可导出的内容' : '导出失败：' + msg;
+      this.hint = msg.indexOf('empty') >= 0 ? '高级配置为空，没有可导出的内容' : '导出失败：' + msg;
       return;
     }
     const view = new picker.DocumentViewPicker(this.ctx);
@@ -1160,6 +1430,7 @@ struct Settings {
     this.skinId = id;
     this.apply(this.curSkin(id), '皮肤 ' + skinById(id).label);
     this.refreshSkinText();
+    this.notify('皮肤已应用，候选窗下次显示时生效');
   }
 
   /** 导入皮肤文件（.yaml/.json，字段同 weasel preset_color_schemes，可一次含多个方案） */
@@ -1415,8 +1686,11 @@ struct Settings {
     if (!ok) {
       this.fuzzyDeploying = false;
       this.fuzzyHint = '设置保存失败，请重试';
+      this.notify(this.fuzzyHint, false);
       return;
     }
+    this.markDeploy();
+    this.notify('模糊音已保存，正在重新部署');
     this.fuzzyTimer = setTimeout(() => {
       this.fuzzyTimer = -1;
       this.fuzzyDeploying = false;
@@ -1457,12 +1731,20 @@ struct Settings {
     this.quickInputOn = on;
     const ok: boolean = applyQuickInputSetting(this.ctx, on);
     this.hint = ok ? (on ? '已开启快捷输入，正在重新部署' : '已关闭快捷输入，正在重新部署') : '保存失败';
+    if (ok) {
+      this.markDeploy();
+    }
+    this.notify(this.hint, ok);
   }
 
   private setAuxCode(on: boolean): void {
     this.auxCodeOn = on;
     const ok: boolean = applyAuxSetting(this.ctx, on);
     this.hint = ok ? (on ? '已开启辅助码筛选，正在重新部署' : '已关闭辅助码筛选，正在重新部署') : '保存失败';
+    if (ok) {
+      this.markDeploy();
+    }
+    this.notify(this.hint, ok);
   }
 
   private loadAuxTables(): void {
@@ -1482,8 +1764,11 @@ struct Settings {
     if (applyAuxDictSetting(this.ctx, name)) {
       this.auxDictName = name;
       this.auxHint = '已切换，正在重新部署';
+      this.markDeploy();
+      this.notify(this.auxHint);
     } else {
       this.auxHint = '切换失败';
+      this.notify(this.auxHint, false);
     }
   }
 
@@ -1501,13 +1786,18 @@ struct Settings {
     const r: AuxActionResult = saveAuxTable(this.ctx, this.auxEditName, this.auxEditText);
     if (!r.ok) {
       this.auxHint = r.message;
+      this.notify(this.auxHint, false);
       return;
     }
     this.loadAuxTables();
     if (this.auxEditName === this.auxDictName) {
       applyAuxDictSetting(this.ctx, this.auxEditName);
+      this.markDeploy();
+      this.auxHint = '已保存，正在重新部署';
+    } else {
+      this.auxHint = '已保存；当前未使用该码表，切换后生效';
     }
-    this.auxHint = '已保存，正在重新部署';
+    this.notify(this.auxHint);
   }
 
   /** 删除用户码表：若删的是当前表，切回默认（或第一张） */
@@ -1526,6 +1816,7 @@ struct Settings {
           const r: AuxActionResult = deleteAuxTable(this.ctx, name);
           if (!r.ok) {
             this.auxHint = r.message;
+            this.notify(this.auxHint, false);
             return;
           }
           if (this.auxEditName === name) {
@@ -1535,6 +1826,7 @@ struct Settings {
           this.loadAuxTables();
           if (this.auxDictName !== name) {
             this.auxHint = '已删除';
+            this.notify(this.auxHint);
             return;
           }
           let next: string = '';
@@ -1551,6 +1843,7 @@ struct Settings {
             this.useAuxTable(next);
           } else {
             this.auxHint = '已删除，暂无可用码表';
+            this.notify(this.auxHint);
           }
         }
       }
@@ -1571,17 +1864,21 @@ struct Settings {
       const r: AuxImportResult = importAuxTable(this.ctx, uri, fileNameFromUri(uri));
       if (!r.ok) {
         this.auxHint = r.message;
+        this.notify(this.auxHint, false);
         return;
       }
       this.loadAuxTables();
       if (applyAuxDictSetting(this.ctx, r.name)) {
         this.auxDictName = r.name;
+        this.markDeploy();
         this.auxHint = `${r.message}，正在重新部署`;
       } else {
         this.auxHint = r.message;
       }
+      this.notify(this.auxHint, this.auxHint.indexOf('失败') < 0);
     }).catch((e: Error) => {
       this.auxHint = '导入失败：' + e.message;
+      this.notify(this.auxHint, false);
     });
   }
 
@@ -1728,10 +2025,13 @@ struct Settings {
   private savePhrasesNow(): void {
     if (!savePhrases(this.ctx, this.phrasesText)) {
       this.phrasesHint = '保存失败';
+      this.notify(this.phrasesHint, false);
       return;
     }
     const n: number = countPhrases(this.phrasesText);
     this.apply(this.next(7, 0), `已保存 ${n} 条，正在重新部署`);
+    this.markDeploy();
+    this.notify(this.hint);
   }
 
 // ------------------------------------------------------------ 新版界面（HMOS 设计语言）
@@ -1911,7 +2211,7 @@ build() {
   /** 侧边导航：240vp，分组标题 + 5 项，选中态左侧 3vp 强调条 */
   @Builder sideNav() {
     Column() {
-      Text('Rime 输入法')
+      Text('橙子输入法')
         .fontSize($r('sys.float.ohos_id_text_size_body1'))
         .fontColor($r('sys.color.font_primary'))
         .width('100%')
@@ -1926,7 +2226,7 @@ build() {
         this.navItem(0)
         this.navItem(1)
         this.navItem(2)
-        this.navGroupHeader('维护')
+        this.navGroupHeader('系统')
         this.navItem(3)
         this.navItem(4)
       }
@@ -1935,6 +2235,20 @@ build() {
       .padding({ left: $r('sys.float.padding_level2'), right: $r('sys.float.padding_level2') })
       // 边界反馈：侧栏项少时一屏装得下，需要 alwaysEnabled 才有回弹
       .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+      if (this.imeEnabled === '未启用' || this.currentIme === '其他输入法') {
+        Row() {
+          Text(this.currentIme === '其他输入法' ? '当前输入法：其他输入法 · 去启用' : '输入法未启用 · 去启用')
+            .fontSize($r('sys.float.ohos_id_text_size_caption'))
+            .fontColor($r('sys.color.font_secondary'))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        .width('100%')
+        .height(40)
+        .padding({ left: $r('sys.float.padding_level6'), right: $r('sys.float.padding_level6') })
+        .borderRadius($r('sys.float.corner_radius_level8'))
+        .onClick(() => { this.openGuide(); })
+      }
     }
     .width('100%')
     .height('100%')
@@ -1962,28 +2276,23 @@ build() {
       .margin({ top: 2, bottom: 2 })
   }
 
-  /** 页头：应用名 + 版本 + 帮助入口（帮助 = 许可/隐私/协议子页） */
+  /** 页头：当前页名 + 帮助入口（帮助 = 帮助与排障子页） */
   @Builder titleBar() {
     Row() {
-      Text('Rime 输入法 设置')
+      Text(this.navLabels[this.category])
         .fontSize($r('sys.float.ohos_id_text_size_body1'))
         .fontColor($r('sys.color.font_primary'))
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
-      Text('v' + this.appVersion)
-        .fontSize($r('sys.float.ohos_id_text_size_caption'))
-        .fontColor($r('sys.color.font_secondary'))
-        .margin({ left: $r('sys.float.padding_level4') })
       Blank()
-      Text('帮助')
+      Button('帮助', { type: ButtonType.Normal, stateEffect: true })
         .fontSize($r('sys.float.ohos_id_text_size_body2'))
-        .fontColor($r('sys.color.comp_background_emphasize'))
-        .height(32)
+        .fontColor($r('sys.color.font_secondary'))
+        .backgroundColor(Color.Transparent)
+        .height(40)
         .padding({ left: $r('sys.float.padding_level4'), right: $r('sys.float.padding_level4') })
         .borderRadius($r('sys.float.corner_radius_level8'))
-        .textAlign(TextAlign.Center)
-        .focusable(true)
-        .onClick(() => { this.openSub('legal'); })
+        .onClick(() => { this.openSub('help'); })
     }
     .width('100%')
     .height(52)
@@ -2027,7 +2336,7 @@ build() {
       NavDestination() {
         this.dictPanel()
       }
-      .title('用户词典')
+      .title('用户词')
     } else if (name === 'phrases') {
       NavDestination() {
         this.phrasesPanel()
@@ -2037,7 +2346,7 @@ build() {
       NavDestination() {
         this.wordBankPanel()
       }
-      .title('词库')
+      .title('基础词库')
     } else if (name === 'fuzzy') {
       NavDestination() {
         this.fuzzyPanel()
@@ -2047,27 +2356,27 @@ build() {
       NavDestination() {
         this.legalPanel()
       }
-      .title('开源许可 / 隐私 / 用户协议')
+      .title('开源许可与隐私')
     } else if (name === 'terms') {
       NavDestination() {
         this.termsPanel()
       }
       .title('用户协议')
-    } else if (name === 'guide') {
+    } else if (name === 'help') {
       NavDestination() {
-        this.guidePanel()
+        this.helpPanel()
       }
-      .title('启用与排障')
+      .title('帮助与排障')
     } else if (name === 'schema') {
       NavDestination() {
         this.schemaPanel()
       }
-      .title('全部方案')
+      .title('输入方案')
     } else if (name === 'auxcode') {
       NavDestination() {
         this.auxTablesPanel()
       }
-      .title('辅助码表')
+      .title('辅助码')
     } else if (name === 'customdir') {
       NavDestination() {
         this.customFilesPanel()
@@ -2086,7 +2395,7 @@ build() {
       .fontColor($r('sys.color.font_secondary'))
       .width('100%')
       .padding({ left: 12 })
-      .margin({ top: 12, bottom: 6 })
+      .margin({ top: 20, bottom: 8 })
   }
 
   /** 行内分隔线：只在卡片内部、首末行不加 */
@@ -2107,34 +2416,62 @@ build() {
 
   // ================================================================ 分类 1：方案与词库
 
+  /** 部署状态条：真实进行中 / 完成 / 失败重试 */
+  @Builder pendingBanner() {
+    Row({ space: 12 }) {
+      if (!this.deployDone && this.deployError.length === 0) {
+        LoadingProgress()
+          .width(22)
+          .height(22)
+          .color(Color.White)
+      }
+      Column({ space: 2 }) {
+        Text(this.deployError.length > 0 ? '部署失败' : (this.deployDone ? '部署完成' : '正在应用更改…'))
+          .fontSize($r('sys.float.ohos_id_text_size_body2'))
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('sys.color.font_on_primary'))
+        Text(this.deployError.length > 0 ? this.deployError :
+          (this.deployDone ? '可以输入了' : '部署完成后自动生效'))
+          .fontSize($r('sys.float.ohos_id_text_size_caption'))
+          .fontColor($r('sys.color.font_on_primary'))
+          .maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+      if (this.deployError.length > 0) {
+        Button('重试')
+          .fontSize($r('sys.float.ohos_id_text_size_caption'))
+          .height(32)
+          .backgroundColor($r('sys.color.comp_background_tertiary'))
+          .fontColor($r('sys.color.font_primary'))
+          .onClick(() => { this.maintain('redeploy'); })
+      }
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 56 })
+    .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+    .borderRadius($r('sys.float.corner_radius_level12'))
+    .backgroundColor($r('sys.color.comp_background_emphasize'))
+  }
+
   @Builder catPlan() {
     List() {
+      if (this.pendingDeploy || this.deployDone || this.deployError.length > 0) {
+        ListItem() {
+          this.pendingBanner()
+        }
+      }
       ListItem() {
         this.sectionTitle('方案')
       }
       ListItem() {
         Column() {
-          // 一级：只显示当前方案，点开进二级「全部方案」列表（参考皮肤：一行 → 子页）
           PcLinkRow({
-            label: '当前方案',
+            label: '输入方案',
             value: this.currentSchemaDisplay(),
             onTap: () => { this.openSub('schema'); }
           })
-          this.rowSep()
-          PcLinkRow({
-            label: '导入方案',
-            value: 'zip / yaml / txt',
-            onTap: () => { this.importSchemes(); }
-          })
-          if (this.importHint.length > 0) {
-            this.rowSep()
-            Text(this.importHint)
-              .fontSize($r('sys.float.ohos_id_text_size_caption'))
-              .fontColor($r('sys.color.font_secondary'))
-              .width('100%')
-              .maxLines(3)
-              .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-          }
         }
         .width('100%')
         .cardShell()
@@ -2145,13 +2482,14 @@ build() {
       ListItem() {
         Column() {
           PcLinkRow({
-            label: '用户词典',
-            value: '导出 / 互导',
+            label: '用户词',
+            value: '导出 / 导入',
+            desc: '打字学到的词，导出/导入在此页',
             onTap: () => { this.openSub('dict'); }
           })
           this.rowSep()
           PcLinkRow({
-            label: '自定义词库',
+            label: '基础词库',
             value: this.dictStatus,
             onTap: () => { this.openWordBank(); }
           })
@@ -2167,6 +2505,7 @@ build() {
       }
     }
     .width('100%')
+    .constraintSize({ maxWidth: 840 })
     .height('100%')
     .padding({ left: 16, right: 16, bottom: 16 })
     .backgroundColor($r('app.color.hm_page_bg'))
@@ -2179,6 +2518,11 @@ build() {
 
   @Builder catInput() {
     List() {
+      if (this.pendingDeploy || this.deployDone || this.deployError.length > 0) {
+        ListItem() {
+          this.pendingBanner()
+        }
+      }
       ListItem() {
         this.sectionTitle('字形与标点')
       }
@@ -2222,7 +2566,7 @@ build() {
             })
           }
           this.rowSep()
-          PcRow({ label: '显示注释' }) {
+          PcRow({ label: '显示编码提示' }) {
             Toggle({ type: ToggleType.Switch, isOn: this.commentOn })
               .onChange((isOn: boolean) => {
                 if (isOn === this.commentOn) {
@@ -2232,7 +2576,7 @@ build() {
               })
           }
           this.rowSep()
-          PcRow({ label: '学习' }) {
+          PcRow({ label: '学习新词' }) {
             Toggle({ type: ToggleType.Switch, isOn: this.learnOn })
               .onChange((isOn: boolean) => {
                 if (isOn === this.learnOn) {
@@ -2252,24 +2596,9 @@ build() {
               })
           }
           this.rowSep()
-          PcRow({ label: '辅助码筛选', hint: '自然码 · ZRM_Aux-code_4.3' }) {
-            Toggle({ type: ToggleType.Switch, isOn: this.auxCodeOn })
-              .onChange((isOn: boolean) => {
-                if (isOn === this.auxCodeOn) {
-                  return;
-                }
-                this.setAuxCode(isOn);
-              })
-          }
-          Text('打拼音后按 ; 筛选，;; 不学习')
-            .fontSize($r('sys.float.ohos_id_text_size_caption'))
-            .fontColor($r('sys.color.font_secondary'))
-            .width('100%')
-            .padding({ left: 12, right: 12, bottom: 8 })
-          this.rowSep()
           PcLinkRow({
-            label: '辅助码表',
-            value: this.auxDictName,
+            label: '辅助码',
+            value: this.auxCodeOn ? '已开启 · ' + this.auxDictName : '关闭',
             onTap: () => this.openAuxTables()
           })
           this.rowSep()
@@ -2278,27 +2607,13 @@ build() {
             value: this.fuzzyValueText(),
             onTap: () => { this.openSub('fuzzy'); }
           })
-          this.rowSep()
-          PcLinkRow({
-            label: '导入 Rime 配置',
-            value: '.custom.yaml',
-            onTap: () => { this.importRimeConfig(); }
-          })
-          if (this.configHint.length > 0) {
-            this.rowSep()
-            Text(this.configHint)
-              .fontSize($r('sys.float.ohos_id_text_size_caption'))
-              .fontColor($r('sys.color.font_secondary'))
-              .width('100%')
-              .maxLines(3)
-              .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-          }
         }
         .width('100%')
         .cardShell()
       }
     }
     .width('100%')
+    .constraintSize({ maxWidth: 840 })
     .height('100%')
     .padding({ left: 16, right: 16, bottom: 16 })
     .backgroundColor($r('app.color.hm_page_bg'))
@@ -2387,6 +2702,7 @@ build() {
       }
     }
     .width('100%')
+    .constraintSize({ maxWidth: 840 })
     .height('100%')
     .padding({ left: 16, right: 16, bottom: 16 })
     .backgroundColor($r('app.color.hm_page_bg'))
@@ -2399,116 +2715,35 @@ build() {
 
   @Builder catData() {
     List() {
+      if (this.pendingDeploy || this.deployDone || this.deployError.length > 0) {
+        ListItem() {
+          this.pendingBanner()
+        }
+      }
       ListItem() {
-        this.sectionTitle('数据')
+        this.sectionTitle('维护')
       }
       ListItem() {
         Column() {
           PcLinkRow({
-            label: '导出整库目录',
-            value: 'rime-user',
-            onTap: () => {
-              const dir: string = exportUserDict(this.ctx);
-              this.hint = dir.length > 0 ? `已导出到 ${dir}` : '还没有学习记录（没有 .userdb）';
-            }
+            label: '高级配置',
+            value: '.custom.yaml',
+            onTap: () => { this.openCustomDirPanel(); }
           })
           this.rowSep()
           PcLinkRow({
             label: '重新部署',
-            value: '编译词库',
+            value: '使修改生效',
             onTap: () => { this.maintain('redeploy'); }
-          })
-        }
-        .width('100%')
-        .cardShell()
-      }
-      ListItem() {
-        this.sectionTitle('定制目录')
-      }
-      ListItem() {
-        Column() {
-          // 路径只读显示 + 打开：路径必须来自 extension 视角（engine-data 的 customDirView()），
-          // 未统一时显示提示，不自己拼 /data/storage/... 的绝对路径
-          // 「打开」不直接把沙箱路径交给文件管理器（它进不去沙箱）：自动导出到 Download/<包名>/ 再定位过去
-          Row({ space: 8 }) {
-            Text(this.customDirView().length > 0 ? this.customDirView() : '自定义目录未统一，请联系开发者')
-              .fontFamily('monospace')
-              .fontSize($r('sys.float.ohos_id_text_size_caption'))
-              .fontColor($r('sys.color.font_secondary'))
-              .layoutWeight(1)
-              .maxLines(2)
-              .wordBreak(WordBreak.BREAK_ALL)
-            Button('打开')
-              .fontSize($r('sys.float.ohos_id_text_size_caption'))
-              .height(28)
-              .onClick(() => { this.openCustomDirInFileManager(); })
-          }
-          .width('100%')
-          .padding({ left: $r('sys.float.padding_level6'), right: $r('sys.float.padding_level6'), top: 10, bottom: 4 })
-          Text('这里的 yaml 会直接覆盖默认配置，改错会导致候选异常；不确定就先「生成示例」再改。修改后需点「重新部署」才生效。')
-            .fontSize($r('sys.float.ohos_id_text_size_caption'))
-            .fontColor($r('sys.color.font_secondary'))
-            .width('100%')
-            .maxLines(3)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .padding({ left: $r('sys.float.padding_level6'), right: $r('sys.float.padding_level6'), bottom: 10 })
-          this.rowSep()
-          // 四个动作同一行、同尺寸、默认按钮样式
-          Row({ space: 8 }) {
-            Button('生成示例')
-              .fontSize($r('sys.float.ohos_id_text_size_caption'))
-              .height(32)
-              .layoutWeight(1)
-              .onClick(() => { this.ensureCustomSamples(); })
-            Button('查看文件')
-              .fontSize($r('sys.float.ohos_id_text_size_caption'))
-              .height(32)
-              .layoutWeight(1)
-              .onClick(() => { this.viewCustomFiles(); })
-            Button('导入')
-              .fontSize($r('sys.float.ohos_id_text_size_caption'))
-              .height(32)
-              .layoutWeight(1)
-              .onClick(() => { this.importCustomYaml(); })
-            Button('导出')
-              .fontSize($r('sys.float.ohos_id_text_size_caption'))
-              .height(32)
-              .layoutWeight(1)
-              .onClick(() => { this.exportCustomZip(); })
-          }
-          .width('100%')
-          .padding({ left: $r('sys.float.padding_level6'), right: $r('sys.float.padding_level6'), top: 10, bottom: 10 })
-        }
-        .width('100%')
-        .cardShell()
-      }
-      ListItem() {
-        this.sectionTitle('危险操作')
-      }
-      ListItem() {
-        Column() {
-          PcLinkRow({
-            label: '清空学习记录',
-            value: '不可恢复',
-            danger: true,
-            onTap: () => { this.confirmMaintain('clear', '清空学习记录'); }
-          })
-          this.rowSep()
-          PcLinkRow({
-            label: '重置并重装数据',
-            value: '重新拷贝随包词库',
-            danger: true,
-            onTap: () => { this.confirmMaintain('reset', '重置并重装数据'); }
           })
           this.rowSep()
           PcLinkRow({
             label: '恢复默认设置',
-            value: '清空自定义',
-            danger: true,
+            value: '保留词库与学习记录',
             onTap: () => {
               AlertDialog.show({
                 title: '恢复默认设置',
-                message: '会清空候选数/字号/皮肤/方案等所有自定义设置，确定继续？',
+                message: '会清空候选数/字号/皮肤/方案等设置；词库与学习记录保留。',
                 primaryButton: { value: '取消', action: () => {} },
                 secondaryButton: {
                   value: '恢复',
@@ -2526,6 +2761,28 @@ build() {
         .width('100%')
         .cardShell()
       }
+      ListItem() {
+        this.sectionTitle('危险操作')
+      }
+      ListItem() {
+        Column() {
+          PcLinkRow({
+            label: '清空学习记录',
+            value: '将删除学习记录，不可恢复',
+            danger: true,
+            onTap: () => { this.confirmMaintain('clear', '清空学习记录'); }
+          })
+          this.rowSep()
+          PcLinkRow({
+            label: '重置并重装数据',
+            value: '恢复随包词库',
+            danger: true,
+            onTap: () => { this.confirmMaintain('reset', '重置并重装数据'); }
+          })
+        }
+        .width('100%')
+        .cardShell()
+      }
       if (this.hint.length > 0) {
         ListItem() {
           Text(this.hint)
@@ -2538,6 +2795,7 @@ build() {
       }
     }
     .width('100%')
+    .constraintSize({ maxWidth: 840 })
     .height('100%')
     .padding({ left: 16, right: 16, bottom: 16 })
     .backgroundColor($r('app.color.hm_page_bg'))
@@ -2551,15 +2809,43 @@ build() {
   @Builder catAbout() {
     List() {
       ListItem() {
+        Column() {
+          Row({ space: $r('sys.float.padding_level4') }) {
+            Image($r('app.media.app_icon_opaque'))
+              .width(56)
+              .height(56)
+              .borderRadius($r('sys.float.corner_radius_level12'))
+              .objectFit(ImageFit.Cover)
+            Column({ space: 4 }) {
+              Text('橙子输入法')
+                .fontSize($r('sys.float.ohos_id_text_size_body1'))
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('sys.color.font_primary'))
+              Text('v' + this.appVersion)
+                .fontSize($r('sys.float.ohos_id_text_size_caption'))
+                .fontColor($r('sys.color.font_secondary'))
+              Text('基于 Rime 引擎')
+                .fontSize($r('sys.float.ohos_id_text_size_caption'))
+                .fontColor($r('sys.color.font_secondary'))
+            }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
+          }
+          .width('100%')
+          .padding($r('sys.float.padding_level6'))
+        }
+        .width('100%')
+        .cardShell()
+      }
+      ListItem() {
         this.sectionTitle('关于')
       }
       ListItem() {
         Column() {
-          PcRow({ label: '版本' }) {
-            Text(this.appVersion)
-              .fontSize($r('sys.float.ohos_id_text_size_body2'))
-              .fontColor($r('sys.color.font_secondary'))
-          }
+          PcLinkRow({
+            label: '帮助与排障',
+            onTap: () => { this.openGuide(); }
+          })
           this.rowSep()
           PcLinkRow({
             label: '开源许可与第三方声明',
@@ -2575,25 +2861,13 @@ build() {
             label: '用户协议',
             onTap: () => { this.openTerms(); }
           })
-          this.rowSep()
-          PcLinkRow({
-            label: '启用与排障',
-            onTap: () => { this.openGuide(); }
-          })
-          this.rowSep()
-          PcRow({ label: 'Lua 插件自检' }) {
-            Text(this.luaProbe)
-              .fontSize($r('sys.float.ohos_id_text_size_caption'))
-              .fontColor($r('sys.color.font_secondary'))
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-          }
         }
         .width('100%')
         .cardShell()
       }
     }
     .width('100%')
+    .constraintSize({ maxWidth: 840 })
     .height('100%')
     .padding({ left: 16, right: 16, bottom: 16 })
     .backgroundColor($r('app.color.hm_page_bg'))
@@ -2856,7 +3130,7 @@ build() {
     .alignItems(HorizontalAlign.Start)
   }
 
-  // ================================================================ 子页：用户词典
+  // ================================================================ 子页：用户词
 
   @Builder dictPanel() {
     Scroll() {
@@ -2906,11 +3180,27 @@ build() {
     .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
   }
 
-  // ================================================================ 子页：自定义词库
+  // ================================================================ 子页：基础词库
 
   @Builder wordBankPanel() {
     Scroll() {
       Column({ space: $r('sys.float.padding_level2') }) {
+        if (this.pendingDeploy || this.deployDone || this.deployError.length > 0) {
+          this.pendingBanner()
+        }
+        Row({ space: 8 }) {
+          Text('基础词库')
+            .fontSize($r('sys.float.ohos_id_text_size_body1'))
+            .fontColor($r('sys.color.font_primary'))
+            .layoutWeight(1)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          Button('导入基础词库')
+            .fontSize($r('sys.float.ohos_id_text_size_body2'))
+            .height(36)
+            .onClick(() => { this.importBaseDict(); })
+        }
+        .width('100%')
         this.sectionTitle('当前方案')
         Column() {
           PcLinkRow({ label: '方案', value: this.currentSchemaDisplay(), chevron: false })
@@ -2934,14 +3224,19 @@ build() {
 
         this.sectionTitle('已导入词库')
         if (this.importedDicts.length === 0) {
-          Column() {
+          Column({ space: 8 }) {
             Text('还没有导入词库')
               .fontSize($r('sys.float.ohos_id_text_size_body2'))
               .fontColor($r('sys.color.font_secondary'))
               .width('100%')
-              .padding({ left: 16, right: 16, top: 16, bottom: 16 })
+            Button('导入基础词库')
+              .fontSize($r('sys.float.ohos_id_text_size_body2'))
+              .height(36)
+              .onClick(() => { this.importBaseDict(); })
           }
           .width('100%')
+          .alignItems(HorizontalAlign.Start)
+          .padding({ left: 16, right: 16, top: 16, bottom: 16 })
           .cardShell()
         } else {
           Column() {
@@ -2993,10 +3288,6 @@ build() {
           .cardShell()
         }
 
-        Button('导入词库')
-          .fontSize($r('sys.float.ohos_id_text_size_body2'))
-          .height(32)
-          .onClick(() => { this.importSchemes(); })
         if (this.dictHint.length > 0) {
           Text(this.dictHint)
             .fontSize($r('sys.float.ohos_id_text_size_caption'))
@@ -3024,6 +3315,23 @@ build() {
   @Builder phrasesPanel() {
     Scroll() {
       Column({ space: $r('sys.float.padding_level2') }) {
+        if (this.pendingDeploy || this.deployDone || this.deployError.length > 0) {
+          this.pendingBanner()
+        }
+        if (countPhrases(this.phrasesText) === 0) {
+          Column({ space: 2 }) {
+            Text('还没有自定义短语')
+              .fontSize($r('sys.float.ohos_id_text_size_body2'))
+              .fontColor($r('sys.color.font_primary'))
+            Text('在下方新建')
+              .fontSize($r('sys.float.ohos_id_text_size_caption'))
+              .fontColor($r('sys.color.font_secondary'))
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+          .padding(12)
+          .cardShell()
+        }
         Text('每行一条：文字<Tab>编码[<Tab>权重]。例如「谢谢<Tab>shsh」；改完点下面按钮重新部署。')
           .fontSize($r('sys.float.ohos_id_text_size_caption'))
           .fontColor($r('sys.color.font_secondary'))
@@ -3059,11 +3367,47 @@ build() {
     .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
   }
 
-  // ================================================================ 子页：辅助码表
+  // ================================================================ 子页：辅助码
 
   @Builder auxTablesPanel() {
     Scroll() {
       Column({ space: $r('sys.float.padding_level4') }) {
+        if (this.pendingDeploy || this.deployDone || this.deployError.length > 0) {
+          this.pendingBanner()
+        }
+        this.sectionTitle('辅助码')
+        Column() {
+          PcRow({ label: '启用辅助码筛选', hint: '自然码 · ZRM_Aux-code_4.3' }) {
+            Toggle({ type: ToggleType.Switch, isOn: this.auxCodeOn })
+              .onChange((isOn: boolean) => {
+                if (isOn === this.auxCodeOn) {
+                  return;
+                }
+                this.setAuxCode(isOn);
+              })
+          }
+          Text('打拼音后按 ; 筛选，;; 不学习')
+            .fontSize($r('sys.float.ohos_id_text_size_caption'))
+            .fontColor($r('sys.color.font_secondary'))
+            .width('100%')
+            .padding({ left: 16, right: 16, bottom: 10 })
+        }
+        .width('100%')
+        .cardShell()
+
+        Row({ space: 8 }) {
+          Text('码表')
+            .fontSize($r('sys.float.ohos_id_text_size_body1'))
+            .fontColor($r('sys.color.font_primary'))
+            .layoutWeight(1)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          Button('导入码表')
+            .fontSize($r('sys.float.ohos_id_text_size_body2'))
+            .height(36)
+            .onClick(() => { this.importAuxTableFile(); })
+        }
+        .width('100%')
         this.sectionTitle('当前码表')
         Column() {
           PcLinkRow({ label: '码表', value: this.auxDictName, chevron: false })
@@ -3080,11 +3424,19 @@ build() {
         this.sectionTitle('码表列表')
         Column() {
           if (this.auxTables.length === 0) {
-            Text('没有找到码表')
-              .fontSize($r('sys.float.ohos_id_text_size_body2'))
-              .fontColor($r('sys.color.font_secondary'))
-              .width('100%')
-              .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+            Column({ space: 8 }) {
+              Text('没有找到码表')
+                .fontSize($r('sys.float.ohos_id_text_size_body2'))
+                .fontColor($r('sys.color.font_secondary'))
+                .width('100%')
+              Button('导入码表')
+                .fontSize($r('sys.float.ohos_id_text_size_body2'))
+                .height(36)
+                .onClick(() => { this.importAuxTableFile(); })
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start)
+            .padding({ left: 16, right: 16, top: 12, bottom: 12 })
           } else {
             ForEach(this.auxTables, (t: AuxTableInfo, i: number) => {
               if (i > 0) {
@@ -3166,10 +3518,6 @@ build() {
         }
 
         Row({ space: 8 }) {
-          Button('导入码表')
-            .fontSize($r('sys.float.ohos_id_text_size_body2'))
-            .height(32)
-            .onClick(() => { this.importAuxTableFile(); })
           Text(this.auxHint)
             .fontSize($r('sys.float.ohos_id_text_size_caption'))
             .fontColor($r('sys.color.font_secondary'))
@@ -3194,6 +3542,9 @@ build() {
   @Builder fuzzyPanel() {
     Scroll() {
       Column({ space: $r('sys.float.padding_level2') }) {
+        if (this.pendingDeploy || this.deployDone || this.deployError.length > 0) {
+          this.pendingBanner()
+        }
         PcRow({ label: '预设', hint: this.fuzzyDeploying ? '部署中…' : '' }) {
           SegChips({
             labels: ['关闭', '常用', '全部'],
@@ -3274,12 +3625,12 @@ build() {
     .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
   }
 
-  // ================================================================ 子页：定制目录文件查看
+  // ================================================================ 子页：高级配置文件查看
 
   /** 顶部一行：文件名 · 共 N 行 / 已截断 */
   private customFileHeader(): string {
     if (this.selectedFile.length === 0) {
-      return '定制目录文件';
+      return '高级配置';
     }
     const note: string = this.fileNote.length > 0 ? ' · ' + this.fileNote : '';
     return this.selectedFile + note;
@@ -3353,6 +3704,81 @@ build() {
   /** 查看文件子页：宽窗口左右两栏（列表 260vp + 内容占满），窄窗口上下排 */
   @Builder customFilesPanel() {
     Column() {
+      Column({ space: 8 }) {
+        Row({ space: $r('sys.float.padding_level2') }) {
+          Text(this.customDirView().length > 0 ? this.customDirView() : '高级配置目录未统一，请联系开发者')
+            .fontFamily('monospace')
+            .fontSize($r('sys.float.ohos_id_text_size_caption'))
+            .fontColor($r('sys.color.font_secondary'))
+            .layoutWeight(1)
+            .maxLines(2)
+            .wordBreak(WordBreak.BREAK_ALL)
+          Button('复制')
+            .fontSize($r('sys.float.ohos_id_text_size_body2'))
+            .height(36)
+            .backgroundColor($r('sys.color.comp_background_tertiary'))
+            .fontColor($r('sys.color.font_primary'))
+            .onClick(() => { this.copyCustomDirPath(); })
+        }
+        .width('100%')
+        Text('这里的 yaml 会直接覆盖默认配置，改错会导致候选异常；不确定就先「生成示例」再改。修改后需点「重新部署」才生效。')
+          .fontSize($r('sys.float.ohos_id_text_size_caption'))
+          .fontColor($r('sys.color.font_secondary'))
+          .width('100%')
+          .maxLines(3)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Flex({ wrap: FlexWrap.Wrap }) {
+          Button('打开')
+            .fontSize($r('sys.float.ohos_id_text_size_body2'))
+            .height(36)
+            .margin({ right: 8, bottom: 8 })
+            .onClick(() => { this.openCustomDirInFileManager(); })
+          Button('生成示例')
+            .fontSize($r('sys.float.ohos_id_text_size_body2'))
+            .height(36)
+            .margin({ right: 8, bottom: 8 })
+            .backgroundColor($r('sys.color.comp_background_tertiary'))
+            .fontColor($r('sys.color.font_primary'))
+            .onClick(() => { this.ensureCustomSamples(); })
+          Button('查看文件')
+            .fontSize($r('sys.float.ohos_id_text_size_body2'))
+            .height(36)
+            .margin({ right: 8, bottom: 8 })
+            .backgroundColor($r('sys.color.comp_background_tertiary'))
+            .fontColor($r('sys.color.font_primary'))
+            .onClick(() => { this.reloadCustomFileList(); })
+          Button('导入 .custom.yaml')
+            .fontSize($r('sys.float.ohos_id_text_size_body2'))
+            .height(36)
+            .margin({ right: 8, bottom: 8 })
+            .backgroundColor($r('sys.color.comp_background_tertiary'))
+            .fontColor($r('sys.color.font_primary'))
+            .onClick(() => { this.importCustomYaml(); })
+          Button('导出')
+            .fontSize($r('sys.float.ohos_id_text_size_body2'))
+            .height(36)
+            .margin({ right: 8, bottom: 8 })
+            .backgroundColor($r('sys.color.comp_background_tertiary'))
+            .fontColor($r('sys.color.font_primary'))
+            .onClick(() => { this.exportCustomZip(); })
+          Button('重新部署')
+            .fontSize($r('sys.float.ohos_id_text_size_body2'))
+            .height(36)
+            .margin({ right: 8, bottom: 8 })
+            .onClick(() => { this.maintain('redeploy'); })
+        }
+        .width('100%')
+        if (this.hint.length > 0) {
+          Text(this.hint)
+            .fontSize($r('sys.float.ohos_id_text_size_caption'))
+            .fontColor($r('sys.color.font_secondary'))
+            .width('100%')
+            .maxLines(3)
+        }
+      }
+      .width('100%')
+      .padding({ left: $r('sys.float.padding_level8'), right: $r('sys.float.padding_level8'), top: $r('sys.float.padding_level4'), bottom: $r('sys.float.padding_level2') })
+
       Row({ space: $r('sys.float.padding_level2') }) {
         Row() {
           // SDK 里没有可用的 BackButton 组件，用 SymbolGlyph 画返回箭头（与输入法面板一致）；实测 SymbolGlyph 的测量宽度只有 fontSize 的一半左右（px），所以必须显式给 .width()/.height()，否则上架检查判图标 <12vp
@@ -3507,10 +3933,40 @@ build() {
 
   // ================================================================ 子页：启用与排障
 
-  @Builder guidePanel() {
+  @Builder helpPanel() {
     Scroll() {
       Column({ space: $r('sys.float.padding_level2') }) {
-        this.sectionTitle('启用步骤')
+        this.sectionTitle('概念说明')
+        Column() {
+          ForEach(this.helpConcepts, (c: HelpConcept, i: number) => {
+            if (i > 0) {
+              this.rowSep()
+            }
+            Column({ space: 2 }) {
+              Text(c.name)
+                .fontSize($r('sys.float.ohos_id_text_size_body2'))
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('sys.color.font_primary'))
+              Text(c.what)
+                .fontSize($r('sys.float.ohos_id_text_size_caption'))
+                .fontColor($r('sys.color.font_secondary'))
+                .width('100%')
+                .maxLines(2)
+              Text(`在哪改：${c.where} · ${c.when}`)
+                .fontSize($r('sys.float.ohos_id_text_size_caption'))
+                .fontColor($r('sys.color.font_secondary'))
+                .width('100%')
+                .maxLines(2)
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start)
+            .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+          }, (c: HelpConcept) => c.name)
+        }
+        .width('100%')
+        .cardShell()
+
+        this.sectionTitle('启用与排障')
         Column() {
           Text(GUIDE_STEPS)
             .fontSize($r('sys.float.ohos_id_text_size_body2'))
@@ -3547,6 +4003,12 @@ build() {
           this.rowSep()
           PcRow({ label: '数据版本' }) {
             Text(this.dataVersion)
+              .fontSize($r('sys.float.ohos_id_text_size_body2'))
+              .fontColor($r('sys.color.font_secondary'))
+          }
+          this.rowSep()
+          PcRow({ label: 'Lua 扩展' }) {
+            Text(this.luaStatusText())
               .fontSize($r('sys.float.ohos_id_text_size_body2'))
               .fontColor($r('sys.color.font_secondary'))
           }
@@ -3614,6 +4076,19 @@ build() {
   @Builder schemaPanel() {
     Scroll() {
       Column({ space: $r('sys.float.padding_level2') }) {
+        Row({ space: 8 }) {
+          Text('输入方案')
+            .fontSize($r('sys.float.ohos_id_text_size_body1'))
+            .fontColor($r('sys.color.font_primary'))
+            .layoutWeight(1)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          Button('导入方案文件')
+            .fontSize($r('sys.float.ohos_id_text_size_body2'))
+            .height(36)
+            .onClick(() => { this.importSchemePackage(); })
+        }
+        .width('100%')
         Text('内置 / 随包方案不可删除；只有「已导入」方案可删（只删方案文件，码表保留）。点一行切换/启用。')
           .fontSize($r('sys.float.ohos_id_text_size_caption'))
           .fontColor($r('sys.color.font_secondary'))
@@ -3661,12 +4136,14 @@ build() {
               ? $r('sys.color.interactive_hover') : $r('app.color.hm_page_bg'))
           }, (sc: SchemaEntry) => sc.id)
         }
-        Button('导入方案')
-          .fontSize($r('sys.float.ohos_id_text_size_body2'))
-          .height(32)
-          .width('100%')
-          .margin({ top: $r('sys.float.padding_level4') })
-          .onClick(() => { this.importSchemes(); })
+        if (this.importHint.length > 0) {
+          Text(this.importHint)
+            .fontSize($r('sys.float.ohos_id_text_size_caption'))
+            .fontColor($r('sys.color.font_secondary'))
+            .width('100%')
+            .maxLines(3)
+            .margin({ top: 8 })
+        }
       }
       .width('100%')
       .alignItems(HorizontalAlign.Start)

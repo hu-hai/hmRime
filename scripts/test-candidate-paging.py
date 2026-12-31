@@ -332,7 +332,7 @@ def run_dict_import():
 
     # 6. Settings wiring
     has(settings, "name === 'wordbank'", "Settings: wordbank page registration missing")
-    has(settings, "'自定义词库'", 'Settings: 自定义词库 entry missing')
+    has(settings, "label: '基础词库'", 'Settings: 基础词库 entry missing')
     has(settings, 'applyImportedDict(', 'Settings: applyImportedDict call missing')
     has(settings, 'restoreSchemaDict(', 'Settings: restoreSchemaDict call missing')
 
@@ -522,11 +522,59 @@ console.log('ALL CANDIDATE-PAGING TESTS PASSED');
 """
 
 
+def builder_body(text, name):
+    """Return a `@Builder name(...) {...}` block, ending at the next @Builder."""
+    marker = '@Builder ' + name + '('
+    start = text.find(marker)
+    if start < 0:
+        return ''
+    nxt = text.find('\n  @Builder ', start + len(marker))
+    return text[start:nxt] if nxt >= 0 else text[start:]
+
+
+# ---------------------------------------------------------------- settings P0 rename
+def run_settings_p0():
+    section('设置页 P0 重命名 (2026-12-31)')
+    settings = read('entry/src/main/ets/pages/Settings.ets')
+
+    cat_plan = builder_body(settings, 'catPlan')
+    for lbl in ('输入方案', '用户词', '基础词库', '自定义短语'):
+        has(cat_plan, "label: '%s'" % lbl, 'Settings P0: catPlan missing label ' + lbl)
+
+    cat_input = builder_body(settings, 'catInput')
+    check(cat_input.count("label: '辅助码'") == 1,
+          'Settings P0: catInput must have exactly one 辅助码 link, got %d'
+          % cat_input.count("label: '辅助码'"))
+    hasnot(cat_input, "label: '辅助码筛选'", 'Settings P0: catInput must not keep 辅助码筛选 row')
+    hasnot(cat_input, "label: '辅助码表'", 'Settings P0: catInput must not keep 辅助码表 row')
+
+    cat_data = builder_body(settings, 'catData')
+    has(cat_data, "label: '高级配置'", 'Settings P0: catData missing 高级配置 link')
+    hasnot(cat_data, '导出整库目录', 'Settings P0: catData must not keep 导出整库目录 block')
+    hasnot(cat_data, '定制目录', 'Settings P0: catData must not keep 定制目录 block')
+
+    page_map = builder_body(settings, 'pageMap')
+    check(re.search(r"name === 'help'", page_map) is not None,
+          "Settings P0: pageMap missing name === 'help'")
+    hasnot(page_map, "name === 'guide'", "Settings P0: pageMap must not keep name === 'guide'")
+
+    side_nav = builder_body(settings, 'sideNav')
+    has(side_nav, '橙子输入法', 'Settings P0: sideNav missing 橙子输入法 brand')
+    has(side_nav, '输入设置', 'Settings P0: sideNav missing 输入设置 group')
+    has(side_nav, '系统', 'Settings P0: sideNav missing 系统 group')
+
+    cat_about = builder_body(settings, 'catAbout')
+    has(cat_about, 'app_icon_opaque', 'Settings P0: catAbout missing app_icon_opaque')
+    has(cat_about, 'openGuide(', 'Settings P0: catAbout missing help entry')
+    has(settings, "openSub('help')", "Settings P0: help entry must open 'help' subpage")
+
+
 def main():
     run_node_paging()
     run_static()
     run_experience_11()
     run_dict_import()
+    run_settings_p0()
     if FAILS:
         print('\nFAILED:')
         for f in FAILS:
