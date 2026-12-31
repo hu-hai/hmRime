@@ -541,6 +541,12 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     if (sym < 0) {
       return false;
     }
+    // Shift+Enter 交给宿主（思源笔记的软换行）；同时避免被当成 Shift 单击切中英。
+    if (sym === XK_RETURN && this.shiftDownAt > 0) {
+      this.otherKeyDuringShift = true;
+      hilog.info(DOMAIN, TAG, 'shift+enter thin key pass through');
+      return false;
+    }
     // 该键刚被识别为 Ctrl/Alt 组合（keyEvent 通道先到），这里放行给宿主
     if (sym === this.ctrlSuppressSym && Date.now() < this.ctrlSuppressUntil) {
       return false;
@@ -975,6 +981,13 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
     }
     const sym: number = this.toKeysym(event);
     if (sym < 0) {
+      return false;
+    }
+    // Shift+Enter 是宿主的「软换行/特殊提交」语义（思源笔记等），不能由输入法
+    // 统一改成普通换行；原样交给宿主，并标记本次 Shift 不是单击切换。
+    if (event.shiftKey && sym === XK_RETURN) {
+      this.otherKeyDuringShift = true;
+      hilog.info(DOMAIN, TAG, 'shift+enter pass through to host');
       return false;
     }
     return this.processSymbol(sym);
@@ -1470,36 +1483,38 @@ export default class InputMethodExtAbility extends InputMethodExtensionAbility {
       const before: number = await this.readCursorIndex(client);
       await this.deletePreeditAsync(client);
       let via: string = '';
+      let hostAccepted: boolean = false;
       try {
-        const ok: boolean = await client.sendKeyFunction(inputMethodEngine.ENTER_KEY_TYPE_NEWLINE);
-        hilog.info(DOMAIN, TAG, 'enter sendKeyFunction newline ok=%{public}s', String(ok));
-        if (ok) {
+        hostAccepted = await client.sendKeyFunction(inputMethodEngine.ENTER_KEY_TYPE_NEWLINE);
+        hilog.info(DOMAIN, TAG, 'enter sendKeyFunction newline ok=%{public}s', String(hostAccepted));
+        if (hostAccepted) {
           via = 'host';
         }
       } catch (e) {
         hilog.warn(DOMAIN, TAG, 'sendKeyFunction newline failed: %{public}s', (e as Error).message);
       }
-      let after: number = await this.waitCursorChange(client, before, 5, 50);
-      if (before >= 0 && after === before) {
+      // sendKeyFunction 返回 true 就表示宿主已接受这次回车。WPS 等宿主的异步排版
+      // 会让光标索引暂时不变，此时再 insertText 会变成「宿主一次 + 补插一次/两次」
+      // （真机 WPS Word 回车连续三行）。只有宿主明确拒绝时才走补插，且最多补一次。
+      if (!hostAccepted) {
         try {
           client.insertTextSync('\n');
           via = 'sync';
         } catch (e) {
           hilog.warn(DOMAIN, TAG, 'insertTextSync newline failed: %{public}s', (e as Error).message);
         }
-        after = await this.waitCursorChange(client, before, 3, 40);
-      }
-      if (before >= 0 && after === before) {
-        try {
-          await client.insertText('\n');
-          via = 'async';
-        } catch (e) {
-          hilog.warn(DOMAIN, TAG, 'insertText newline failed: %{public}s', (e as Error).message);
+        const after: number = await this.waitCursorChange(client, before, 3, 40);
+        if (via === '' && before >= 0 && after === before) {
+          try {
+            await client.insertText('\n');
+            via = 'async';
+          } catch (e) {
+            hilog.warn(DOMAIN, TAG, 'insertText newline failed: %{public}s', (e as Error).message);
+          }
         }
-        after = await this.waitCursorChange(client, before, 3, 40);
       }
-      hilog.info(DOMAIN, TAG, 'enter newline via=%{public}s before=%{public}d after=%{public}d',
-        via, before, after);
+      hilog.info(DOMAIN, TAG, 'enter newline via=%{public}s before=%{public}d',
+        via, before);
     });
   }
 
